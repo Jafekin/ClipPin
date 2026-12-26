@@ -325,7 +325,8 @@ enum DemoPreviewHelper {
                         ("clipboard_preview_image", 1),  // @2x Retina Image + OCR text card
                         ("clipboard_preview_color", 2),  // #0A84FF Hero Color Swatch + specs
                         ("clipboard_preview_url", 3),    // Safari Link Inspector card
-                        ("clipboard_preview_file", 5)    // Finder Local Files Inspector card
+                        ("clipboard_preview_file", 5),   // Finder Local Files Inspector card
+                        ("clipboard_preview_json", 7)    // Minified JSON Pretty-Print Inspector card
                     ]
                     for variant in rowVariants {
                         ClipboardPanelController.shared.selectRow(variant.row)
@@ -781,6 +782,11 @@ enum DemoPreviewHelper {
         print("命中记录：\\(items.count) 条 · 常驻内存：\\(footprint)")
         """
 
+        let minifiedJSON = #"{"app":"ClipPin","macos":"14.0+","physFootprintMB":10.4,"modules":["Clipboard","Capture","Annotation","Pinning"]}"#
+        let hasXcodeInstalled = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.dt.Xcode") != nil
+        let jsonSourceBundleID = hasXcodeInstalled ? "com.apple.dt.Xcode" : "com.apple.Terminal"
+        let jsonSourceAppName = hasXcodeInstalled ? "Xcode" : "终端"
+
         return [
             ClipboardItemRecord(
                 id: 101,
@@ -877,6 +883,19 @@ enum DemoPreviewHelper {
                 firstCopiedAt: now.addingTimeInterval(-26000),
                 lastCopiedAt: now.addingTimeInterval(-4200),
                 copyCount: 4,
+                isPinned: false
+            ),
+            ClipboardItemRecord(
+                id: 108,
+                contentType: .text,
+                textContent: minifiedJSON,
+                contentHash: "demo-108",
+                byteSize: Data(minifiedJSON.utf8).count,
+                sourceAppBundleID: jsonSourceBundleID,
+                sourceAppName: jsonSourceAppName,
+                firstCopiedAt: now.addingTimeInterval(-32000),
+                lastCopiedAt: now.addingTimeInterval(-5400),
+                copyCount: 2,
                 isPinned: false
             )
         ]
@@ -1228,7 +1247,311 @@ enum DemoPreviewHelper {
                 hostWindow.orderOut(nil)
             }
         }
+
+        // 3. Render live Smart Magnetic Alignment Guides showcase (`annotation_magnetic_guides_showcase.png`)
+        //    driving `session.canvasView` (`activeTool = .select`) with real synthetic `mouseDown` + `mouseDragged`
+        //    `NSEvent`s within <= 2pt of sibling edges & canvas center, then releasing cleanly via `mouseUp`.
+        if let magneticURL = renderMagneticAlignmentGuidesShowcasePNG(
+            into: outputDir,
+            logicalSize: canvasLogical,
+            dpiScale: dpiScale
+        ) {
+            written.append(magneticURL)
+        }
+
         return written
+    }
+
+    private static func renderMagneticAlignmentGuidesShowcasePNG(
+        into outputDir: URL,
+        logicalSize: CGSize,
+        dpiScale: CGFloat
+    ) -> String? {
+        guard let splitBackdropCG = renderMagneticGuidesShowcaseBackdrop(
+            logicalSize: logicalSize,
+            dpiScale: dpiScale
+        ) else {
+            return nil
+        }
+
+        let magneticDoc = AnnotationDocument(
+            items: [
+                // Reference item A on the bright white card (`minY = 0.22`, `height = 0.34`)
+                AnnotationItem(
+                    payload: .shape(
+                        kind: .rectangle,
+                        rect: NormalizedRect(x: 0.06, y: 0.22, width: 0.28, height: 0.34),
+                        color: .red,
+                        lineWidth: 3.0,
+                        isFilled: false,
+                        isRounded: true
+                    )
+                ),
+                // Reference serial badge centered horizontally on canvas (`midX = 0.50`)
+                AnnotationItem(
+                    payload: .serial(
+                        center: NormalizedPoint(x: 0.50, y: 0.115),
+                        number: 1,
+                        radiusPoints: 14.0,
+                        color: .red,
+                        isFilled: true
+                    )
+                ),
+                // Reference callout arrow pointing cleanly below the rectangles
+                AnnotationItem(
+                    payload: .arrow(
+                        start: NormalizedPoint(x: 0.20, y: 0.68),
+                        end: NormalizedPoint(x: 0.36, y: 0.52),
+                        color: .red,
+                        lineWidth: 3.5,
+                        hasArrowhead: true
+                    )
+                ),
+                // Explanatory caption pill at bottom
+                AnnotationItem(
+                    payload: .text(
+                        origin: NormalizedPoint(x: 0.06, y: 0.82),
+                        text: "智能磁吸参考线 · 4pt 自动对齐边缘与画布中心（按住 ⌃ 临时禁用）",
+                        fontSize: 13.5,
+                        isBold: true,
+                        color: .yellow,
+                        hasPillBackground: true
+                    )
+                ),
+                // Actively dragged blue rounded rectangle (`width = 0.26`, `height = 0.26`, distinct height so `minY = 0.22` top-edge guide is unique!)
+                AnnotationItem(
+                    payload: .shape(
+                        kind: .rectangle,
+                        rect: NormalizedRect(x: 0.62, y: 0.36, width: 0.26, height: 0.26),
+                        color: .blue,
+                        lineWidth: 3.0,
+                        isFilled: false,
+                        isRounded: true
+                    )
+                )
+            ],
+            watermark: nil,
+            serialNextNumber: 2
+        )
+
+        let session = AnnotationSessionController(
+            baseImage: splitBackdropCG,
+            dpiScale: dpiScale,
+            document: magneticDoc,
+            showCaptureActions: false
+        )
+        session.activeTool = .select
+
+        let hostPanel = NSPanel(
+            contentRect: NSRect(origin: .zero, size: logicalSize),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        hostPanel.isOpaque = true
+        hostPanel.hasShadow = false
+
+        let canvasView = session.canvasView
+        canvasView.removeFromSuperview()
+        canvasView.frame = NSRect(origin: .zero, size: logicalSize)
+        hostPanel.contentView = canvasView
+        centerWindowOnMainScreen(hostPanel)
+        hostPanel.orderFrontRegardless()
+        hostPanel.makeFirstResponder(canvasView)
+        invalidateViewHierarchy(canvasView)
+        pumpRunLoop(seconds: 0.04)
+
+        // Grab top-edge midpoint of dragged blue rectangle `(0.75, 0.36)` (far from corner resize handles, right on stroke)
+        // and drag within `+1.8pt` horizontally of canvas/serial center `x = 0.50` (`rect.x = 0.37`) and `+1.5pt` vertically
+        // of reference red rectangle's top edge `y = 0.22` (`rect.y = 0.22`), lighting up dual-axis dashed cyan/halo guides!
+        let downViewPt = NSPoint(x: 0.75 * logicalSize.width, y: 0.36 * logicalSize.height)
+        let dragViewPt = NSPoint(
+            x: 0.50 * logicalSize.width + 1.8,
+            y: 0.22 * logicalSize.height + 1.5
+        )
+        let downWinPt = canvasView.convert(downViewPt, to: nil)
+        let dragWinPt = canvasView.convert(dragViewPt, to: nil)
+        let uptime = ProcessInfo.processInfo.systemUptime
+
+        if let downEvent = NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: downWinPt,
+            modifierFlags: [],
+            timestamp: uptime,
+            windowNumber: hostPanel.windowNumber,
+            context: nil,
+            eventNumber: 9001,
+            clickCount: 1,
+            pressure: 1.0
+        ) {
+            canvasView.mouseDown(with: downEvent)
+        }
+
+        if let dragEvent = NSEvent.mouseEvent(
+            with: .leftMouseDragged,
+            location: dragWinPt,
+            modifierFlags: [],
+            timestamp: uptime + 0.016,
+            windowNumber: hostPanel.windowNumber,
+            context: nil,
+            eventNumber: 9002,
+            clickCount: 1,
+            pressure: 1.0
+        ) {
+            canvasView.mouseDragged(with: dragEvent)
+        }
+
+        canvasView.needsDisplay = true
+        canvasView.displayIfNeeded()
+
+        let pxW = max(1, Int((logicalSize.width * dpiScale).rounded()))
+        let pxH = max(1, Int((logicalSize.height * dpiScale).rounded()))
+        var writtenPath: String?
+        if let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pxW,
+            pixelsHigh: pxH,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) {
+            rep.size = logicalSize
+            NSAppearance(named: .aqua)?.performAsCurrentDrawingAppearance {
+                canvasView.cacheDisplay(in: canvasView.bounds, to: rep)
+            }
+            let outURL = outputDir.appendingPathComponent("annotation_magnetic_guides_showcase.png")
+            if let cg = rep.cgImage,
+               let pngData = ImageCodec.encodePNGData(from: cg, dpiScale: dpiScale),
+               (try? pngData.write(to: outURL, options: .atomic)) != nil {
+                writtenPath = outURL.path
+            }
+        }
+
+        if let upEvent = NSEvent.mouseEvent(
+            with: .leftMouseUp,
+            location: dragWinPt,
+            modifierFlags: [],
+            timestamp: uptime + 0.032,
+            windowNumber: hostPanel.windowNumber,
+            context: nil,
+            eventNumber: 9003,
+            clickCount: 1,
+            pressure: 0.0
+        ) {
+            canvasView.mouseUp(with: upEvent)
+        }
+
+        canvasView.removeFromSuperview()
+        hostPanel.orderOut(nil)
+        return writtenPath
+    }
+
+    private static func renderMagneticGuidesShowcaseBackdrop(
+        logicalSize: CGSize,
+        dpiScale: CGFloat
+    ) -> CGImage? {
+        let pxW = Int(logicalSize.width * dpiScale)
+        let pxH = Int(logicalSize.height * dpiScale)
+        let cs = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: pxW,
+            height: pxH,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+        ctx.scaleBy(x: dpiScale, y: dpiScale)
+
+        // Right/base dark slate backdrop (`#141822` -> `#1B283D`) so guides prove dark-surface glow
+        let darkColors = [
+            CGColor(srgbRed: 0.08, green: 0.095, blue: 0.135, alpha: 1.0),
+            CGColor(srgbRed: 0.11, green: 0.16, blue: 0.25, alpha: 1.0)
+        ] as CFArray
+        if let grad = CGGradient(colorsSpace: cs, colors: darkColors, locations: [0.0, 1.0]) {
+            ctx.drawLinearGradient(
+                grad,
+                start: CGPoint(x: 0, y: logicalSize.height),
+                end: CGPoint(x: logicalSize.width, y: 0),
+                options: []
+            )
+        }
+
+        // Subtle dark grid
+        ctx.setStrokeColor(red: 1, green: 1, blue: 1, alpha: 0.05)
+        ctx.setLineWidth(1)
+        for x in stride(from: 24, to: logicalSize.width, by: 24) {
+            ctx.move(to: CGPoint(x: x, y: 0))
+            ctx.addLine(to: CGPoint(x: x, y: logicalSize.height))
+        }
+        for y in stride(from: 24, to: logicalSize.height, by: 24) {
+            ctx.move(to: CGPoint(x: 0, y: y))
+            ctx.addLine(to: CGPoint(x: logicalSize.width, y: y))
+        }
+        ctx.strokePath()
+
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+
+        // Left pure-white macOS document card (`#FFFFFF`) so the horizontal guide rail clearly demonstrates
+        // its dual-contrast dark halo over pure white AND bright cyan dashes over dark slate!
+        let whiteCardRect = NSRect(x: 24, y: 112, width: 320, height: 280)
+        let whiteCardPath = NSBezierPath(roundedRect: whiteCardRect, xRadius: 10, yRadius: 10)
+        NSColor.white.setFill()
+        whiteCardPath.fill()
+        NSColor(white: 0.0, alpha: 0.10).setStroke()
+        whiteCardPath.lineWidth = 1
+        whiteCardPath.stroke()
+
+        let lightTitleAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 13.5, weight: .bold),
+            .foregroundColor: NSColor(white: 0.10, alpha: 1.0)
+        ]
+        ("Light Card (#FFFFFF)" as NSString).draw(
+            at: NSPoint(x: 44, y: logicalSize.height - 62),
+            withAttributes: lightTitleAttrs
+        )
+        // Positioned cleanly inside red rectangle (`x: 43..245`, `y_bottom: 185..328`) with generous margins
+        let lightBodyAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: 11.0, weight: .semibold),
+            .foregroundColor: NSColor(white: 0.24, alpha: 1.0)
+        ]
+        ("4pt Magnetic Snap" as NSString).draw(
+            at: NSPoint(x: 62, y: logicalSize.height - 144),
+            withAttributes: lightBodyAttrs
+        )
+        ("Dual-Contrast Halo Rail" as NSString).draw(
+            at: NSPoint(x: 62, y: logicalSize.height - 168),
+            withAttributes: lightBodyAttrs
+        )
+
+        let darkTitleAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 13.5, weight: .bold),
+            .foregroundColor: NSColor(srgbRed: 0.62, green: 0.86, blue: 1.0, alpha: 0.94)
+        ]
+        ("Dark Canvas (#141822)" as NSString).draw(
+            at: NSPoint(x: 472, y: logicalSize.height - 62),
+            withAttributes: darkTitleAttrs
+        )
+        // Positioned cleanly below dragged blue rectangle (`y_bottom < 200`) with zero stroke overlap
+        let darkBodyAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: 11.0, weight: .medium),
+            .foregroundColor: NSColor.white.withAlphaComponent(0.76)
+        ]
+        ("x = 0.50 画布中心吸附 · y = 0.22 顶边对齐" as NSString).draw(
+            at: NSPoint(x: 404, y: logicalSize.height - 266),
+            withAttributes: darkBodyAttrs
+        )
+
+        NSGraphicsContext.restoreGraphicsState()
+        return ctx.makeImage()
     }
 
     private static func renderVectorShowcaseBackdrop(logicalSize: CGSize, dpiScale: CGFloat) -> CGImage? {
