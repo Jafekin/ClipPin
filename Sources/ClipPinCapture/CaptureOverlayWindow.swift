@@ -164,6 +164,27 @@ final class CaptureOverlayView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override var acceptsFirstResponder: Bool { true }
+
+    override func keyDown(with event: NSEvent) {
+        let flags = event.modifierFlags.intersection([.command, .control])
+        if event.keyCode == 49 && flags.isEmpty && (isActivelyDraggingSelection || phase == .editing) {
+            if !event.isARepeat {
+                isSpaceHeld = true
+            }
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func keyUp(with event: NSEvent) {
+        if event.keyCode == 49 {
+            isSpaceHeld = false
+            return
+        }
+        super.keyUp(with: event)
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let existing = trackingArea {
@@ -218,6 +239,7 @@ final class CaptureOverlayView: NSView {
 
         switch dragOp {
         case .creating(let anchor, _):
+            guard !isSpaceHeld else { break }
             let rect = CaptureGeometry.selectionRect(
                 from: anchor,
                 to: lastCursorLocalPoint,
@@ -576,26 +598,29 @@ final class CaptureOverlayView: NSView {
 
         switch dragOp {
         case .creating(var anchor, let lastPoint):
+            let rect: CGRect
             if isSpaceHeld {
                 let dx = local.x - lastPoint.x
                 let dy = local.y - lastPoint.y
-                anchor = CGPoint(
-                    x: min(max(anchor.x + dx, bounds.minX), bounds.maxX),
-                    y: min(max(anchor.y + dy, bounds.minY), bounds.maxY)
-                )
+                let baseRect = selectionLocalRect ?? CGRect(origin: anchor, size: .zero)
+                let panned = CaptureGeometry.clampRect(baseRect.offsetBy(dx: dx, dy: dy), to: bounds)
+                let actualDX = panned.origin.x - baseRect.origin.x
+                let actualDY = panned.origin.y - baseRect.origin.y
+                anchor = CGPoint(x: anchor.x + actualDX, y: anchor.y + actualDY)
+                rect = panned
                 NSCursor.closedHand.set()
             } else {
+                rect = CaptureGeometry.selectionRect(
+                    from: anchor,
+                    to: local,
+                    within: bounds,
+                    constrainSquare: activeModifiers.contains(.shift),
+                    expandFromCenter: activeModifiers.contains(.option)
+                )
                 NSCursor.crosshair.set()
             }
             dragOp = .creating(anchor: anchor, lastPoint: local)
 
-            let rect = CaptureGeometry.selectionRect(
-                from: anchor,
-                to: local,
-                within: bounds,
-                constrainSquare: activeModifiers.contains(.shift),
-                expandFromCenter: activeModifiers.contains(.option)
-            )
             if rect.width >= 3 || rect.height >= 3 {
                 phase = .draggingNew
             }
@@ -632,14 +657,23 @@ final class CaptureOverlayView: NSView {
         activeModifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
 
         switch dragOp {
-        case .creating(let anchor, _):
-            let dragged = CaptureGeometry.selectionRect(
-                from: anchor,
-                to: local,
-                within: bounds,
-                constrainSquare: activeModifiers.contains(.shift),
-                expandFromCenter: activeModifiers.contains(.option)
-            )
+        case .creating(let anchor, let lastPoint):
+            let dragged: CGRect
+            if isSpaceHeld, let current = selectionLocalRect {
+                let dx = local.x - lastPoint.x
+                let dy = local.y - lastPoint.y
+                dragged = CaptureGeometry.clampRect(current.offsetBy(dx: dx, dy: dy), to: bounds)
+            } else if local == lastPoint, let current = selectionLocalRect, phase == .draggingNew {
+                dragged = current
+            } else {
+                dragged = CaptureGeometry.selectionRect(
+                    from: anchor,
+                    to: local,
+                    within: bounds,
+                    constrainSquare: activeModifiers.contains(.shift),
+                    expandFromCenter: activeModifiers.contains(.option)
+                )
+            }
             dragOp = .none
             let chosen: CGRect
             if dragged.width >= 4 && dragged.height >= 4 {
@@ -773,7 +807,7 @@ final class CaptureOverlayView: NSView {
         for win in windowSnapshots {
             if win.appKitFrame.contains(globalPoint) {
                 let intersected = win.appKitFrame.intersection(snapshot.frame)
-                if intersected.width >= 36 && intersected.height >= 28 {
+                if intersected.width >= 36 && intersected.height >= 36 {
                     let localRect = intersected.offsetBy(dx: -snapshot.frame.origin.x, dy: -snapshot.frame.origin.y)
                     return (win, localRect)
                 }

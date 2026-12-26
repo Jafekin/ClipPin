@@ -14,15 +14,28 @@ struct DisplayCaptureSnapshot {
 enum ScreenSnapshotService {
     private static let ignoredSystemOwners: Set<String> = [
         "Window Server",
+        "WindowServer",
         "Dock",
         "Wallpaper",
+        "WallpaperAgent",
+        "WallpaperVideoExtension",
+        "loginwindow",
+        "talagent",
+        "CoreServicesUIAgent",
+        "UIKitSystem",
         "TextInputMenuAgent",
         "TextInputSwitcher",
+        "IMKLaunchAgent",
+        "SCIM",
+        "PressAndHold",
         "CursorUIViewService",
         "UniversalControl",
         "AirPlayUIAgent",
         "AutoFillPanelService",
-        "ScreenCaptureKit"
+        "AccessibilityVisualsAgent",
+        "ScreenCaptureKit",
+        "Screenshot",
+        "screencapture"
     ]
 
     private static let backdropOnlySystemOwners: Set<String> = [
@@ -34,6 +47,102 @@ enum ScreenSnapshotService {
         "Spotlight",
         "聚焦"
     ]
+
+    struct ValidatedWindowEntry {
+        let windowID: CGWindowID
+        let ownerPID: pid_t
+        let rawOwner: String
+        let title: String
+        let appKitFrame: CGRect
+        let isFullDisplayBackdrop: Bool
+    }
+
+    /// Pure filtering predicate for `CGWindowListCopyWindowInfo` dictionaries, rejecting phantom/invisible
+    /// helper windows (`kCGWindowAlpha <= 0.01`, `< 36×36pt` micro helper rects, non-layer-0 overlays,
+    /// `kCGWindowSharingNone` ghosts, `Window Server` / `Dock` / wallpaper layers, and ClipPin's own `excludingPID`).
+    static func validateWindowInfo(
+        _ info: [String: Any],
+        excludingPID: pid_t,
+        screenFrames: [CGRect],
+        primaryHeight: CGFloat
+    ) -> ValidatedWindowEntry? {
+        guard let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue, layer == 0 else {
+            return nil
+        }
+        if let isOnscreen = (info[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue, !isOnscreen {
+            return nil
+        }
+        let alpha = (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
+        guard alpha > 0.01, alpha > 0.05 else {
+            return nil
+        }
+        if let sharingState = (info[kCGWindowSharingState as String] as? NSNumber)?.intValue, sharingState == 0 {
+            return nil
+        }
+        guard let pidNum = info[kCGWindowOwnerPID as String] as? NSNumber else {
+            return nil
+        }
+        let pid = pid_t(pidNum.int32Value)
+        guard pid > 0, pid != excludingPID else {
+            return nil
+        }
+        guard let idNum = info[kCGWindowNumber as String] as? NSNumber else {
+            return nil
+        }
+        guard let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
+              let quartzRect = CGRect(dictionaryRepresentation: boundsDict) else {
+            return nil
+        }
+        // Reject `< 36×36pt` micro helper rects (and narrow `< 44×36pt` invisible system utility anchors).
+        guard quartzRect.width >= 44, quartzRect.height >= 36 else {
+            return nil
+        }
+
+        let rawOwner = ((info[kCGWindowOwnerName as String] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = ((info[kCGWindowName as String] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if ignoredSystemOwners.contains(rawOwner) {
+            return nil
+        }
+
+        let appKitRect = CaptureGeometry.quartzToAppKit(rect: quartzRect, primaryHeight: primaryHeight)
+
+        // Require at least a `36×36pt` visible intersection on an active display (rejects off-screen parked XPC ghosts).
+        if !screenFrames.isEmpty {
+            let hasVisibleOnScreenRegion = screenFrames.contains { sFrame in
+                let inter = appKitRect.intersection(sFrame)
+                return !inter.isNull && inter.width >= 36 && inter.height >= 36
+            }
+            guard hasVisibleOnScreenRegion else {
+                return nil
+            }
+        }
+
+        let isFullDisplayBackdrop = screenFrames.contains { sFrame in
+            let inter = appKitRect.intersection(sFrame)
+            guard !inter.isNull else { return false }
+            let areaRatio = (inter.width * inter.height) / max(1, sFrame.width * sFrame.height)
+            return areaRatio >= 0.97
+        }
+
+        if backdropOnlySystemOwners.contains(rawOwner) && (title.isEmpty || isFullDisplayBackdrop) {
+            return nil
+        }
+        if (rawOwner == "Finder" || rawOwner == "访达") && title.isEmpty && isFullDisplayBackdrop {
+            return nil
+        }
+
+        return ValidatedWindowEntry(
+            windowID: CGWindowID(idNum.uint32Value),
+            ownerPID: pid,
+            rawOwner: rawOwner,
+            title: title,
+            appKitFrame: appKitRect,
+            isFullDisplayBackdrop: isFullDisplayBackdrop
+        )
+    }
 
     static func checkOrRequestPermission() -> Bool {
         if CGPreflightScreenCaptureAccess() {
@@ -58,7 +167,7 @@ enum ScreenSnapshotService {
         return false
     }
 
-    static func captureVisibleWindows(excludingPID: pid_t = ProcessInfo.processInfo.processIdentifier) -> [WindowSnapshot] {
+    static func listOnScreenWindows(excludingPID: pid_t = ProcessInfo.processInfo.processIdentifier) -> [WindowSnapshot] {
         guard let rawList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return []
         }
@@ -67,49 +176,20 @@ enum ScreenSnapshotService {
         var results: [WindowSnapshot] = []
         results.reserveCapacity(rawList.count)
 
-        var appMetaCache: [pid_t: (name: String?, icon: NSImage?)] = [:]
+        var appMetaCache: [pid_t: (name: String?, icon: NSImage?, policy: NSApplication.ActivationPolicy?)] = [:]
 
         for info in rawList {
-            guard let layer = info[kCGWindowLayer as String] as? Int, layer == 0 else { continue }
-            if let isOnscreen = info[kCGWindowIsOnscreen as String] as? Bool, !isOnscreen { continue }
-            guard let alpha = info[kCGWindowAlpha as String] as? Double, alpha > 0.05 else { continue }
-            guard let pidNum = info[kCGWindowOwnerPID as String] as? NSNumber else { continue }
-            let pid = pid_t(pidNum.int32Value)
-            if pid == excludingPID { continue }
-            guard let idNum = info[kCGWindowNumber as String] as? NSNumber else { continue }
-            guard let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
-                  let quartzRect = CGRect(dictionaryRepresentation: boundsDict) else {
+            guard let validated = validateWindowInfo(
+                info,
+                excludingPID: excludingPID,
+                screenFrames: screenFrames,
+                primaryHeight: primaryHeight
+            ) else {
                 continue
             }
-            // Filter out tiny invisible/helper utility windows (< 44×36pt) so window snapping feels effortless.
-            guard quartzRect.width >= 44, quartzRect.height >= 36 else { continue }
+            let pid = validated.ownerPID
 
-            let rawOwner = ((info[kCGWindowOwnerName as String] as? String) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let title = ((info[kCGWindowName as String] as? String) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-
-            if ignoredSystemOwners.contains(rawOwner) {
-                continue
-            }
-
-            let appKitRect = CaptureGeometry.quartzToAppKit(rect: quartzRect, primaryHeight: primaryHeight)
-
-            let isFullDisplayBackdrop = screenFrames.contains { sFrame in
-                let inter = appKitRect.intersection(sFrame)
-                guard !inter.isNull else { return false }
-                let areaRatio = (inter.width * inter.height) / max(1, sFrame.width * sFrame.height)
-                return areaRatio >= 0.97
-            }
-
-            if backdropOnlySystemOwners.contains(rawOwner) && (title.isEmpty || isFullDisplayBackdrop) {
-                continue
-            }
-            if (rawOwner == "Finder" || rawOwner == "访达") && title.isEmpty && isFullDisplayBackdrop {
-                continue
-            }
-
-            let meta: (name: String?, icon: NSImage?)
+            let meta: (name: String?, icon: NSImage?, policy: NSApplication.ActivationPolicy?)
             if let cached = appMetaCache[pid] {
                 meta = cached
             } else {
@@ -128,29 +208,41 @@ enum ScreenSnapshotService {
                     }
                     iconCopy = small
                 }
-                let entry = (running?.localizedName, iconCopy)
+                let entry = (running?.localizedName, iconCopy, running?.activationPolicy)
                 appMetaCache[pid] = entry
                 meta = entry
             }
 
+            // Filter out untitled background XPC daemon helper windows (.prohibited) and untitled non-.regular full-screen backdrops.
+            if meta.policy == .prohibited && validated.title.isEmpty {
+                continue
+            }
+            if validated.isFullDisplayBackdrop && validated.title.isEmpty && meta.policy != nil && meta.policy != .regular {
+                continue
+            }
+
             let resolvedOwner = (meta.name?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
                 $0.isEmpty ? nil : $0
-            } ?? rawOwner
+            } ?? validated.rawOwner
 
-            if resolvedOwner.isEmpty && title.isEmpty {
+            if resolvedOwner.isEmpty && validated.title.isEmpty {
                 continue
             }
 
             results.append(WindowSnapshot(
-                windowID: CGWindowID(idNum.uint32Value),
+                windowID: validated.windowID,
                 ownerPID: pid,
                 ownerName: resolvedOwner,
-                title: title,
+                title: validated.title,
                 appIcon: meta.icon,
-                appKitFrame: appKitRect
+                appKitFrame: validated.appKitFrame
             ))
         }
         return results
+    }
+
+    static func captureVisibleWindows(excludingPID: pid_t = ProcessInfo.processInfo.processIdentifier) -> [WindowSnapshot] {
+        listOnScreenWindows(excludingPID: excludingPID)
     }
 
     static func captureAllDisplays(

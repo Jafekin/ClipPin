@@ -47,7 +47,7 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
 
         mode = immediateCopy ? .immediateCopy : .edit
         isCapturing = true
-        cachedWindows = ScreenSnapshotService.captureVisibleWindows()
+        cachedWindows = ScreenSnapshotService.listOnScreenWindows()
 
         ScreenSnapshotService.captureAllDisplays { [weak self] snapshots in
             guard let self else { return }
@@ -355,7 +355,8 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
         }
 
         // Space hold to pan selection rect cleanly (works both while dragging a new selection and while editing!).
-        if keyCode == 49 && (annotationController != nil || (activePanel?.overlayView.isActivelyDraggingSelection ?? false)) {
+        if keyCode == 49 && !flags.contains(.command) && !flags.contains(.control) &&
+            (annotationController != nil || (activePanel?.overlayView.isActivelyDraggingSelection ?? false)) {
             if !event.isARepeat {
                 isSpaceHeld = true
                 activePanel?.overlayView.isSpaceHeld = true
