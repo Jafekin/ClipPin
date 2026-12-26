@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import CoreText
 import Foundation
 
 public enum AnnotationHandleKind: Equatable, Sendable {
@@ -44,13 +45,89 @@ public enum AnnotationGeometry {
         hasPillBackground: Bool
     ) -> (padX: CGFloat, padY: CGFloat, cornerRadius: CGFloat) {
         if hasPillBackground {
-            let padX = max(7.0, fontSize * 0.42)
-            let padY = max(4.0, fontSize * 0.22)
-            let corner = max(6.0, min(10.0, fontSize * 0.36))
+            let padX = max(7.5, fontSize * 0.46)
+            let padY = max(4.2, fontSize * 0.26)
+            let corner = max(6.0, min(10.5, fontSize * 0.42))
             return (padX, padY, corner)
         } else {
             return (2.0, 1.0, 5.0)
         }
+    }
+
+    /// Computes exact TextKit + CoreText glyph-ink vertical bounds `[inkMinY, inkMaxY]` inside the
+    /// layout rect starting at `(0, 0)`, anchored against a canonical cap+CJK reference (`"H中8"`) so
+    /// single-line & multi-line CJK/Latin pills stay optically dead-centered vertically with 0.0pt jump
+    /// between live `NSTextView` editing and committed CoreGraphics rendering.
+    public static func textOpticalPillRect(
+        text: String,
+        originPt: CGPoint,
+        fontSize: CGFloat,
+        isBold: Bool,
+        hasPillBackground: Bool,
+        maxTextWidth: CGFloat,
+        minimumTextWidth: CGFloat = 0
+    ) -> (pillRect: CGRect, textDrawRect: CGRect) {
+        let clampedFont = max(8.0, fontSize)
+        let effectiveText = text.isEmpty ? "H中8" : text
+        let attrs = textAttributes(fontSize: clampedFont, isBold: isBold, color: .white)
+        let metrics = textPillMetrics(fontSize: clampedFont, hasPillBackground: hasPillBackground)
+
+        let storage = NSTextStorage(string: effectiveText, attributes: attrs)
+        let container = NSTextContainer(size: CGSize(width: max(32.0, maxTextWidth), height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        let layoutManager = NSLayoutManager()
+        layoutManager.usesFontLeading = true
+        layoutManager.addTextContainer(container)
+        storage.addLayoutManager(layoutManager)
+        layoutManager.ensureLayout(for: container)
+
+        let used = layoutManager.usedRect(for: container)
+        let numGlyphs = layoutManager.numberOfGlyphs
+
+        // Canonical cap + CJK ideograph reference ink bounds above/below baseline so lowercase-only or live typing stays steady
+        let refLine = CTLineCreateWithAttributedString(NSAttributedString(string: "H中8", attributes: attrs))
+        let refBounds = CTLineGetBoundsWithOptions(refLine, [.useGlyphPathBounds])
+
+        var inkMinY: CGFloat = 0
+        var inkMaxY: CGFloat = max(ceil(used.height), ceil(clampedFont * 1.25))
+
+        if numGlyphs > 0 {
+            var firstLineGlyphRange = NSRange(location: 0, length: 0)
+            let firstFrag = layoutManager.lineFragmentUsedRect(forGlyphAt: 0, effectiveRange: &firstLineGlyphRange)
+            let firstBaselineY = firstFrag.minY + layoutManager.location(forGlyphAt: 0).y
+            let firstCharRange = layoutManager.characterRange(forGlyphRange: firstLineGlyphRange, actualGlyphRange: nil)
+            let firstSub = (effectiveText as NSString).substring(with: firstCharRange)
+            let firstCT = CTLineCreateWithAttributedString(NSAttributedString(string: firstSub.isEmpty ? "H中8" : firstSub, attributes: attrs))
+            let firstInk = CTLineGetBoundsWithOptions(firstCT, [.useGlyphPathBounds])
+            let ascAboveBaseline = max(refBounds.maxY, firstInk.maxY)
+            inkMinY = firstBaselineY - ascAboveBaseline
+
+            let lastGlyphIdx = numGlyphs - 1
+            var lastLineGlyphRange = NSRange(location: 0, length: 0)
+            let lastFrag = layoutManager.lineFragmentUsedRect(forGlyphAt: lastGlyphIdx, effectiveRange: &lastLineGlyphRange)
+            let lastBaselineY = lastFrag.minY + layoutManager.location(forGlyphAt: lastGlyphIdx).y
+            let lastCharRange = layoutManager.characterRange(forGlyphRange: lastLineGlyphRange, actualGlyphRange: nil)
+            let lastSub = (effectiveText as NSString).substring(with: lastCharRange)
+            let lastCT = CTLineCreateWithAttributedString(NSAttributedString(string: lastSub.isEmpty ? "H中8" : lastSub, attributes: attrs))
+            let lastInk = CTLineGetBoundsWithOptions(lastCT, [.useGlyphPathBounds])
+            let descBelowBaseline = min(refBounds.minY, lastInk.minY)
+            inkMaxY = lastBaselineY - descBelowBaseline
+        }
+
+        let contentW = max(minimumTextWidth, ceil(used.width))
+        let textDrawRect = CGRect(
+            x: originPt.x,
+            y: originPt.y,
+            width: contentW + 4.0,
+            height: max(ceil(used.height) + 2.0, inkMaxY + 2.0)
+        )
+        let pillRect = CGRect(
+            x: originPt.x - metrics.padX,
+            y: originPt.y + inkMinY - metrics.padY,
+            width: contentW + metrics.padX * 2.0,
+            height: max(clampedFont * 0.9, inkMaxY - inkMinY) + metrics.padY * 2.0
+        )
+        return (pillRect, textDrawRect)
     }
 
     public static func textBoundsPoints(
@@ -61,23 +138,19 @@ public enum AnnotationGeometry {
         hasPillBackground: Bool,
         imagePointSize: CGSize
     ) -> CGRect {
-        let displayText = text.isEmpty ? " " : text
         let scaledFont = max(8.0, CGFloat(fontSize))
-        let attrs = textAttributes(fontSize: scaledFont, isBold: isBold, color: .white)
         let originPt = origin.cgPoint(in: imagePointSize)
         let maxTextWidth = max(imagePointSize.width - originPt.x - 4.0, scaledFont * 4.0, 120.0)
-        let measured = (displayText as NSString).boundingRect(
-            with: CGSize(width: maxTextWidth, height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: attrs
+        let layout = textOpticalPillRect(
+            text: text,
+            originPt: originPt,
+            fontSize: scaledFont,
+            isBold: isBold,
+            hasPillBackground: hasPillBackground,
+            maxTextWidth: maxTextWidth,
+            minimumTextWidth: scaledFont * 0.6
         )
-        let metrics = textPillMetrics(fontSize: scaledFont, hasPillBackground: hasPillBackground)
-        return CGRect(
-            x: originPt.x - metrics.padX,
-            y: originPt.y - metrics.padY,
-            width: max(ceil(measured.width) + 2.0, scaledFont * 0.6) + metrics.padX * 2.0,
-            height: max(ceil(measured.height) + 2.0, scaledFont * 1.2) + metrics.padY * 2.0
-        )
+        return layout.pillRect
     }
 
     // MARK: - Tapered Modern Arrow Geometry
