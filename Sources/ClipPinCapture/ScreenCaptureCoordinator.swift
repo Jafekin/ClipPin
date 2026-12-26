@@ -345,6 +345,15 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
             return nil
         }
 
+        // Space in idle .hover phase: confirm currently snapped hoverLocalRect (or full screen if over desktop) directly into .editing mode!
+        if keyCode == 49 && flags.isEmpty && annotationController == nil &&
+            !(activePanel?.overlayView.isActivelyDraggingSelection ?? false) {
+            if !event.isARepeat {
+                confirmHoveredWindowOnActivePanel()
+            }
+            return nil
+        }
+
         // Space hold to pan selection rect cleanly (works both while dragging a new selection and while editing!).
         if keyCode == 49 && (annotationController != nil || (activePanel?.overlayView.isActivelyDraggingSelection ?? false)) {
             if !event.isARepeat {
@@ -570,6 +579,37 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
         }
     }
 
+    private func confirmHoveredWindowOnActivePanel() {
+        let mouseLoc = NSEvent.mouseLocation
+        if let hoveredPanel = panels.first(where: { $0.snapshot.frame.contains(mouseLoc) }),
+           hoveredPanel !== activePanel {
+            switchActivePanel(to: hoveredPanel)
+            let local = CGPoint(
+                x: mouseLoc.x - hoveredPanel.snapshot.frame.origin.x,
+                y: mouseLoc.y - hoveredPanel.snapshot.frame.origin.y
+            )
+            hoveredPanel.overlayView.seedHover(atLocalPoint: local)
+        }
+        guard let panel = activePanel, panel.overlayView.phase == .hover else { return }
+        let chosenRect = panel.overlayView.confirmCurrentHoverSelection()
+        guard chosenRect.width >= 4, chosenRect.height >= 4 else {
+            panel.overlayView.clearSelectionBackToHover()
+            return
+        }
+        if mode == .immediateCopy {
+            mode = .edit
+        }
+        guard let crop = CaptureImageHelper.crop(
+            image: panel.snapshot.image,
+            localRect: chosenRect,
+            screenFrame: panel.snapshot.frame
+        ) else {
+            panel.overlayView.clearSelectionBackToHover()
+            return
+        }
+        mountAnnotationSession(on: panel, baseImage: crop, dpiScale: panel.snapshot.scaleFactor)
+    }
+
     private func stepBackOrCancel(from clickedPanel: CaptureOverlayPanel? = nil, atLocalPoint localPoint: CGPoint? = nil) {
         guard isCapturing, !isSavePanelOpen else { return }
 
@@ -750,7 +790,13 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
         guard let info = currentCroppedBaseImage() else { return }
         let composite = annotationController?.renderCompositeCGImage() ?? info.image
         isSavePanelOpen = true
-        let allOverlays: [NSWindow] = panels
+        var allOverlays: [NSWindow] = panels
+        if let ocrWin = ocrPopover.window, ocrWin.isVisible {
+            allOverlays.append(ocrWin)
+        }
+        if NSColorPanel.sharedColorPanelExists, NSColorPanel.shared.isVisible {
+            allOverlays.append(NSColorPanel.shared)
+        }
         CaptureSavePanel.saveWithPanel(
             image: composite,
             dpiScale: info.scale,

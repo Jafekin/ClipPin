@@ -41,12 +41,14 @@ enum ScreenSnapshotService {
         }
         _ = CGRequestScreenCaptureAccess()
         DispatchQueue.main.async {
+            NSApp.activate(ignoringOtherApps: true)
             let alert = NSAlert()
             alert.alertStyle = .informational
             alert.messageText = "需要录屏权限"
             alert.informativeText = "请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中勾选 ClipPin，然后重新发起截图。"
             alert.addButton(withTitle: "打开系统设置")
             alert.addButton(withTitle: "好")
+            alert.window.level = .floating
             let response = alert.runModal()
             if response == .alertFirstButtonReturn,
                let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
@@ -114,16 +116,16 @@ enum ScreenSnapshotService {
                 let running = NSRunningApplication(processIdentifier: pid)
                 var iconCopy: NSImage?
                 if let appIcon = running?.icon {
-                    let small = NSImage(size: NSSize(width: 16, height: 16))
-                    small.lockFocus()
-                    NSGraphicsContext.current?.imageInterpolation = .high
-                    appIcon.draw(
-                        in: NSRect(x: 0, y: 0, width: 16, height: 16),
-                        from: .zero,
-                        operation: .sourceOver,
-                        fraction: 1.0
-                    )
-                    small.unlockFocus()
+                    let small = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { rect in
+                        NSGraphicsContext.current?.imageInterpolation = .high
+                        appIcon.draw(
+                            in: rect,
+                            from: .zero,
+                            operation: .sourceOver,
+                            fraction: 1.0
+                        )
+                        return true
+                    }
                     iconCopy = small
                 }
                 let entry = (running?.localizedName, iconCopy)

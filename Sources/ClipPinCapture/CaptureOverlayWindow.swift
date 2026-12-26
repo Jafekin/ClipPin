@@ -408,6 +408,31 @@ final class CaptureOverlayView: NSView {
         updateCursor(at: lastCursorLocalPoint, allowCanvasPassThrough: true)
     }
 
+    @discardableResult
+    func confirmCurrentHoverSelection() -> CGRect {
+        dragOp = .none
+        let candidate: CGRect
+        if let hovered = hoverLocalRect, hovered.width >= 4, hovered.height >= 4 {
+            candidate = hovered.integral
+        } else {
+            let detected = detectWindow(atLocalPoint: lastCursorLocalPoint)
+            if detected.localRect.width >= 4, detected.localRect.height >= 4 {
+                candidate = detected.localRect.integral
+            } else {
+                candidate = bounds
+            }
+        }
+        let chosen = CaptureGeometry.clampRect(candidate.intersection(bounds), to: bounds)
+        selectionLocalRect = chosen
+        phase = .editing
+        hoveredWindow = nil
+        hoverLocalRect = nil
+        magnifierView.isHidden = true
+        updateCursor(at: lastCursorLocalPoint, allowCanvasPassThrough: false)
+        needsDisplay = true
+        return chosen
+    }
+
     func applySelectionForShowcase(_ rect: CGRect, asActiveDrag: Bool = false) {
         let clamped = CaptureGeometry.clampRect(rect, to: bounds)
         hoveredWindow = nil
