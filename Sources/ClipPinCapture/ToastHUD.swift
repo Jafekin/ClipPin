@@ -61,8 +61,9 @@ public final class ToastHUD {
                 targetOrigin = CGPoint(x: 420, y: 140)
             }
 
+            let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
             let targetFrame = NSRect(x: targetOrigin.x, y: targetOrigin.y, width: width, height: height)
-            let startFrame = targetFrame.offsetBy(dx: 0, dy: -6)
+            let startFrame = reduceMotion ? targetFrame : targetFrame.offsetBy(dx: 0, dy: -6)
 
             panel.setFrame(startFrame, display: true)
             panel.alphaValue = 0
@@ -71,20 +72,25 @@ public final class ToastHUD {
             activeWindows.append(panel)
 
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.16
+                ctx.duration = reduceMotion ? 0.08 : 0.16
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 panel.animator().alphaValue = 1.0
-                panel.animator().setFrame(targetFrame, display: true)
+                if !reduceMotion {
+                    panel.animator().setFrame(targetFrame, display: true)
+                }
             }
 
             DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
                 guard activeWindows.contains(where: { $0 === panel }) else { return }
-                let exitFrame = targetFrame.offsetBy(dx: 0, dy: -4)
+                let reduceOut = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+                let exitFrame = reduceOut ? targetFrame : targetFrame.offsetBy(dx: 0, dy: -4)
                 NSAnimationContext.runAnimationGroup({ ctx in
-                    ctx.duration = 0.18
+                    ctx.duration = reduceOut ? 0.08 : 0.18
                     ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
                     panel.animator().alphaValue = 0
-                    panel.animator().setFrame(exitFrame, display: true)
+                    if !reduceOut {
+                        panel.animator().setFrame(exitFrame, display: true)
+                    }
                 }, completionHandler: {
                     panel.orderOut(nil)
                     panel.contentView = nil
