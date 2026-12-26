@@ -111,9 +111,9 @@ enum ResizeHandle: CaseIterable {
         case .topLeft, .topRight, .bottomLeft, .bottomRight:
             return true
         case .top, .bottom:
-            return rect.width >= 26
+            return rect.width >= 72
         case .left, .right:
-            return rect.height >= 26
+            return rect.height >= 72
         }
     }
 

@@ -309,7 +309,7 @@ final class CaptureOverlayView: NSView {
 
         let safe = safeVisibleBounds
         let margin: CGFloat = 12
-        let gap: CGFloat = 10
+        let gap: CGFloat = 13
         let fullInset: CGFloat = 16
 
         let maxW = max(160, safe.width - margin * 2)
@@ -675,8 +675,11 @@ final class CaptureOverlayView: NSView {
 
     private func isOnMoveBorderBand(point: CGPoint, rect: CGRect) -> Bool {
         let outer = rect.insetBy(dx: -6, dy: -6)
-        let inner = rect.insetBy(dx: 6, dy: 6)
-        return outer.contains(point) && !inner.contains(point)
+        guard outer.contains(point) else { return false }
+        if rect.width > 14 && rect.height > 14 {
+            return !rect.insetBy(dx: 5, dy: 5).contains(point)
+        }
+        return !rect.insetBy(dx: 2, dy: 2).contains(point)
     }
 
     private func detectWindow(atLocalPoint local: CGPoint) -> (window: WindowSnapshot?, localRect: CGRect) {
@@ -934,25 +937,44 @@ final class CaptureOverlayView: NSView {
         let textSize = (text as NSString).size(withAttributes: attrs)
         let pillW = ceil(textSize.width) + 16
         let pillH: CGFloat = 22
-        return placeTopLeftPill(size: CGSize(width: pillW, height: pillH), for: rect, safeBounds: safeBounds, gap: 8)
+        return placeTopLeftPill(size: CGSize(width: pillW, height: pillH), for: rect, safeBounds: safeBounds, gap: 11)
     }
 
-    private func placeTopLeftPill(size: CGSize, for rect: CGRect, safeBounds: CGRect, gap: CGFloat = 8) -> CGRect {
+    private func placeTopLeftPill(size: CGSize, for rect: CGRect, safeBounds: CGRect, gap: CGFloat = 11) -> CGRect {
         let margin: CGFloat = 8
 
         let aboveY = rect.maxY + gap
-        let fitsAbove = (aboveY + size.height <= safeBounds.maxY - 6)
-
-        let rawX = fitsAbove ? rect.minX : max(rect.minX + 10, safeBounds.minX + margin)
-        let x = min(max(rawX, safeBounds.minX + margin), max(safeBounds.minX + margin, safeBounds.maxX - size.width - margin))
-
-        let y: CGFloat
-        if fitsAbove {
-            y = max(safeBounds.minY + margin, aboveY)
-        } else {
-            let insideTopY = min(rect.maxY - 10 - size.height, safeBounds.maxY - margin - size.height)
-            y = max(safeBounds.minY + margin, insideTopY)
+        if aboveY + size.height <= safeBounds.maxY - 6 {
+            let preferredX = (rect.width < size.width) ? (rect.midX - size.width * 0.5) : rect.minX
+            let x = min(
+                max(preferredX, safeBounds.minX + margin),
+                max(safeBounds.minX + margin, safeBounds.maxX - size.width - margin)
+            )
+            let y = max(safeBounds.minY + margin, aboveY)
+            return CGRect(x: round(x), y: round(y), width: size.width, height: size.height)
         }
+
+        // Near top of safeVisibleBounds: if selection is compact (e.g. 56×56 icon capture), place pill
+        // beside top-right / top-left exterior so it NEVER covers the small selection or its corner handles!
+        if rect.height < 84 || rect.width < size.width + 24 {
+            let sideY = min(
+                max(rect.maxY - size.height, safeBounds.minY + margin),
+                safeBounds.maxY - margin - size.height
+            )
+            let rightX = rect.maxX + 11
+            let leftX = rect.minX - 11 - size.width
+            if rightX + size.width <= safeBounds.maxX - margin {
+                return CGRect(x: round(rightX), y: round(sideY), width: size.width, height: size.height)
+            } else if leftX >= safeBounds.minX + margin {
+                return CGRect(x: round(leftX), y: round(sideY), width: size.width, height: size.height)
+            }
+        }
+
+        // Large / full-screen selection: smoothly inset inside top-left, clearing the top-left corner handle by 12pt.
+        let rawX = max(rect.minX + 12, safeBounds.minX + margin)
+        let x = min(rawX, max(safeBounds.minX + margin, safeBounds.maxX - size.width - margin))
+        let insideTopY = min(rect.maxY - 12 - size.height, safeBounds.maxY - margin - size.height)
+        let y = max(safeBounds.minY + margin, insideTopY)
 
         return CGRect(x: round(x), y: round(y), width: size.width, height: size.height)
     }
