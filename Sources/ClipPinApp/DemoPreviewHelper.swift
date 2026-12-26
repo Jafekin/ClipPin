@@ -10,10 +10,125 @@ import Foundation
 
 enum DemoPreviewHelper {
     private static var tempAssetsDirectory: URL?
+    private static var savedSettingsBackup: IsolatedSettingsBackup?
+
+    private struct IsolatedSettingsBackup {
+        let rawDefaultsValues: [String: Any?]
+        let maxHistoryItems: Int
+        let filterConcealedPasswords: Bool
+        let ignoredBundleIDs: [String]
+        let ignoredPasteboardTypes: [String]
+        let autoOCRClipboardImages: Bool
+        let autoSaveScreenshots: Bool
+        let autoSaveDirectoryPath: String
+        let clipboardPreviewExpanded: Bool
+        let colorFormatIsRGB: Bool
+        let hotkeys: [HotkeyAction: KeyCombo]
+
+        private static var trackedDefaultsKeys: [String] {
+            var keys = [
+                "ClipPin.maxHistoryItems",
+                "ClipPin.filterConcealedPasswords",
+                "ClipPin.ignoredBundleIDs",
+                "ClipPin.ignoredPasteboardTypes",
+                "ClipPin.autoOCRClipboardImages",
+                "ClipPin.autoSaveScreenshots",
+                "ClipPin.autoSaveDirectoryPath",
+                "ClipPin.clipboardPreviewExpanded",
+                "ClipPin.colorFormatIsRGB"
+            ]
+            for action in HotkeyAction.allCases {
+                keys.append("ClipPin.hotkey.\(action.rawValue)")
+            }
+            return keys
+        }
+
+        static func captureCurrent() -> IsolatedSettingsBackup {
+            let defaults = UserDefaults.standard
+            let settings = AppSettings.shared
+            var raw: [String: Any?] = [:]
+            for key in trackedDefaultsKeys {
+                raw[key] = defaults.object(forKey: key)
+            }
+            var combos: [HotkeyAction: KeyCombo] = [:]
+            for action in HotkeyAction.allCases {
+                combos[action] = settings.hotkey(for: action)
+            }
+            return IsolatedSettingsBackup(
+                rawDefaultsValues: raw,
+                maxHistoryItems: settings.maxHistoryItems,
+                filterConcealedPasswords: settings.filterConcealedPasswords,
+                ignoredBundleIDs: settings.ignoredBundleIDs,
+                ignoredPasteboardTypes: settings.ignoredPasteboardTypes,
+                autoOCRClipboardImages: settings.autoOCRClipboardImages,
+                autoSaveScreenshots: settings.autoSaveScreenshots,
+                autoSaveDirectoryPath: settings.autoSaveDirectoryPath,
+                clipboardPreviewExpanded: settings.clipboardPreviewExpanded,
+                colorFormatIsRGB: settings.colorFormatIsRGB,
+                hotkeys: combos
+            )
+        }
+
+        static func applyDeterministicDefaults() {
+            let settings = AppSettings.shared
+            settings.maxHistoryItems = 200
+            settings.filterConcealedPasswords = true
+            settings.ignoredBundleIDs = AppSettings.defaultIgnoredBundleIDs
+            settings.ignoredPasteboardTypes = []
+            settings.autoOCRClipboardImages = true
+            settings.autoSaveScreenshots = false
+            settings.autoSaveDirectoryPath = "~/Pictures/截图"
+            settings.clipboardPreviewExpanded = false
+            settings.colorFormatIsRGB = false
+            for action in HotkeyAction.allCases {
+                settings.setHotkey(AppSettings.defaultHotkey(for: action), for: action)
+            }
+        }
+
+        func restore() {
+            let settings = AppSettings.shared
+            settings.maxHistoryItems = maxHistoryItems
+            settings.filterConcealedPasswords = filterConcealedPasswords
+            settings.ignoredBundleIDs = ignoredBundleIDs
+            settings.ignoredPasteboardTypes = ignoredPasteboardTypes
+            settings.autoOCRClipboardImages = autoOCRClipboardImages
+            settings.autoSaveScreenshots = autoSaveScreenshots
+            settings.autoSaveDirectoryPath = autoSaveDirectoryPath
+            settings.clipboardPreviewExpanded = clipboardPreviewExpanded
+            settings.colorFormatIsRGB = colorFormatIsRGB
+            for (action, combo) in hotkeys {
+                settings.setHotkey(combo, for: action)
+            }
+            // Restore exact original UserDefaults keys (removing any key that was originally unset).
+            let defaults = UserDefaults.standard
+            for (key, originalValue) in rawDefaultsValues {
+                if let val = originalValue {
+                    defaults.set(val, forKey: key)
+                } else {
+                    defaults.removeObject(forKey: key)
+                }
+            }
+        }
+    }
+
+    private static func installIsolatedSettingsDefaultsIfNeeded() {
+        if savedSettingsBackup == nil {
+            savedSettingsBackup = IsolatedSettingsBackup.captureCurrent()
+        }
+        IsolatedSettingsBackup.applyDeterministicDefaults()
+    }
+
+    private static func restoreIsolatedSettingsIfNeeded() {
+        if let backup = savedSettingsBackup {
+            backup.restore()
+            savedSettingsBackup = nil
+        }
+    }
 
     // MARK: - Interactive Demo Preview (`--demo-preview`)
 
     static func launch(settingsController: SettingsWindowController) {
+        installIsolatedSettingsDefaultsIfNeeded()
         let demoRecords = buildRichDemoRecords()
 
         let visible = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
@@ -62,6 +177,8 @@ enum DemoPreviewHelper {
         outputDirectoryPath: String,
         settingsController: SettingsWindowController
     ) {
+        installIsolatedSettingsDefaultsIfNeeded()
+
         // Show the initial Settings window immediately during launch, then let applicationDidFinishLaunching
         // return completely to NSApp.run() before capturing so WindowServer grants full active key/main state.
         settingsController.showWindow(tab: .about, animated: false)
@@ -122,23 +239,56 @@ enum DemoPreviewHelper {
             settingsController.window?.orderOut(nil)
             pumpRunLoop(seconds: 0.05)
 
-            // 2. Clipboard Collapsed & Expanded (Light & Dark)
-            for (modeName, expanded) in [("clipboard_collapsed", false), ("clipboard_expanded", true)] {
-                autoreleasepool {
-                    ClipboardPanelController.shared.closePanel()
-                    pumpRunLoop(seconds: 0.06)
+            // 2. Clipboard Collapsed, Expanded Code, and Rich Preview Cards (Image+OCR, Color, URL, File)
+            autoreleasepool {
+                ClipboardPanelController.shared.closePanel()
+                pumpRunLoop(seconds: 0.06)
 
-                    ClipboardPanelController.shared.showPanel(
-                        withRecordsOverride: demoRecords,
-                        forcePreviewExpanded: expanded
-                    )
-                    pumpRunLoop(seconds: 0.16)
+                ClipboardPanelController.shared.showPanel(
+                    withRecordsOverride: demoRecords,
+                    forcePreviewExpanded: false
+                )
+                pumpRunLoop(seconds: 0.16)
 
-                    if let clipWindow = findClipboardWindow(excluding: settingsController.window) {
-                        centerWindowOnMainScreen(clipWindow)
+                if let clipWindow = findClipboardWindow(excluding: settingsController.window) {
+                    centerWindowOnMainScreen(clipWindow)
+                    for theme in themes {
+                        let destURL = outputDir.appendingPathComponent("clipboard_collapsed_\(theme.suffix).png")
+                        if captureWindowSnapshot(
+                            window: clipWindow,
+                            appearanceName: theme.appearanceName,
+                            destinationURL: destURL,
+                            preferScreenCapture: canUseScreenCapture
+                        ) {
+                            generatedFiles.append(destURL.path)
+                        }
+                    }
+                }
+                ClipboardPanelController.shared.closePanel()
+                pumpRunLoop(seconds: 0.05)
+            }
+
+            autoreleasepool {
+                ClipboardPanelController.shared.showPanel(
+                    withRecordsOverride: demoRecords,
+                    forcePreviewExpanded: true
+                )
+                pumpRunLoop(seconds: 0.16)
+
+                if let clipWindow = findClipboardWindow(excluding: settingsController.window) {
+                    centerWindowOnMainScreen(clipWindow)
+                    let rowVariants: [(baseName: String, row: Int)] = [
+                        ("clipboard_expanded", 0),       // Swift Code with syntax highlighting & gutter
+                        ("clipboard_preview_image", 1),  // @2x Retina Image + OCR text card
+                        ("clipboard_preview_color", 2),  // #0A84FF Hero Color Swatch + specs
+                        ("clipboard_preview_url", 3),    // Safari Link Inspector card
+                        ("clipboard_preview_file", 5)    // Finder Local Files Inspector card
+                    ]
+                    for variant in rowVariants {
+                        ClipboardPanelController.shared.selectRow(variant.row)
+                        pumpRunLoop(seconds: 0.08)
                         for theme in themes {
-                            let filename = "\(modeName)_\(theme.suffix).png"
-                            let destURL = outputDir.appendingPathComponent(filename)
+                            let destURL = outputDir.appendingPathComponent("\(variant.baseName)_\(theme.suffix).png")
                             if captureWindowSnapshot(
                                 window: clipWindow,
                                 appearanceName: theme.appearanceName,
@@ -149,9 +299,9 @@ enum DemoPreviewHelper {
                             }
                         }
                     }
-                    ClipboardPanelController.shared.closePanel()
-                    pumpRunLoop(seconds: 0.05)
                 }
+                ClipboardPanelController.shared.closePanel()
+                pumpRunLoop(seconds: 0.05)
             }
 
             // 3. Floating Image Pin with Live Vector Annotations (Light & Dark)
@@ -219,36 +369,34 @@ enum DemoPreviewHelper {
                 }
             }
 
-            // 5. Capture Overlay, Magnifier, Window Snap, LongShot & OCR Showcases
+            // 4b. Floating Pin Showcase States (Mini Capsules, Hover Strip + Glow, Click-Through Lock, Code Pin)
             autoreleasepool {
-                try? CaptureShowcaseRenderer.renderShowcasePNGs(into: outputDir)
-                let captureNames = [
-                    "capture_magnifier_hex.png",
-                    "capture_magnifier_rgb.png",
-                    "capture_toast_hud.png",
-                    "capture_window_snap.png",
-                    "capture_dragging_thirds.png",
-                    "capture_selection_editing.png",
-                    "capture_fullscreen_notch_safe.png",
-                    "capture_longshot_hud.png",
-                    "capture_ocr_popover.png",
-                    "capture_ocr_popover_dark.png"
-                ]
-                for name in captureNames {
-                    let fileURL = outputDir.appendingPathComponent(name)
-                    if FileManager.default.fileExists(atPath: fileURL.path) {
-                        generatedFiles.append(fileURL.path)
-                    }
+                if let pinShowcaseURLs = try? PinShowcaseRenderer.renderShowcasePNGs(into: outputDir) {
+                    generatedFiles.append(contentsOf: pinShowcaseURLs.map(\.path))
                 }
             }
 
-            // 6. Annotation Two-Tier Toolbar (Light & Dark) + Full Vector Primitives Showcase
+            // 5. Capture Overlay, Magnifier, Window Snap, LongShot & OCR Showcases
+            autoreleasepool {
+                let existingBeforeCapture = Set(
+                    (try? FileManager.default.contentsOfDirectory(atPath: outputDir.path)) ?? []
+                )
+                try? CaptureShowcaseRenderer.renderShowcasePNGs(into: outputDir)
+                let afterCapture = ((try? FileManager.default.contentsOfDirectory(atPath: outputDir.path)) ?? [])
+                    .sorted()
+                for name in afterCapture where !existingBeforeCapture.contains(name) && name.hasSuffix(".png") {
+                    generatedFiles.append(outputDir.appendingPathComponent(name).path)
+                }
+            }
+
+            // 6. Annotation Two-Tier Toolbar (Light & Dark, activeTool = .arrow) + Full Vector Primitives Showcase
             autoreleasepool {
                 generatedFiles.append(contentsOf: renderAnnotationShowcasePNGs(into: outputDir))
             }
 
-            // Reset appearance before exit
+            // Reset appearance and restore user's untouched AppSettings / UserDefaults before exit
             NSApp.appearance = nil
+            restoreIsolatedSettingsIfNeeded()
 
             let summary: [String: Any] = [
                 "outputDirectory": outputDir.path,
@@ -268,6 +416,7 @@ enum DemoPreviewHelper {
     }
 
     static func cleanupTemporaryAssets() {
+        restoreIsolatedSettingsIfNeeded()
         if let dir = tempAssetsDirectory {
             try? FileManager.default.removeItem(at: dir)
             tempAssetsDirectory = nil
