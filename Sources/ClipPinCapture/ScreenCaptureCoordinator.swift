@@ -21,8 +21,10 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
 
     private var localKeyMonitor: Any?
     private var localMouseMonitor: Any?
+    private var colorPanelObserver: NSObjectProtocol?
     private var isShiftHeld = false
     private var otherKeyDuringShift = false
+    private var didDragDuringShift = false
     private var isSpaceHeld = false
     private var isSavePanelOpen = false
 
@@ -83,7 +85,10 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
 
         // Seed initial hover highlight + magnifier at current mouse position.
         if let active = activePanel {
-            let local = CGPoint(x: mouseLoc.x - active.snapshot.frame.origin.x, y: mouseLoc.y - active.snapshot.frame.origin.y)
+            let local = CGPoint(
+                x: mouseLoc.x - active.snapshot.frame.origin.x,
+                y: mouseLoc.y - active.snapshot.frame.origin.y
+            )
             active.overlayView.seedHover(atLocalPoint: local)
         }
 
@@ -92,12 +97,25 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
 
     private func installEventMonitors() {
         removeEventMonitors()
+
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] event in
             guard let self, self.isCapturing else { return event }
             return self.handleLocalEvent(event)
         }
-        localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] event in
-            guard let self, self.isCapturing, !self.isSavePanelOpen, !self.ocrPopover.isVisible else { return event }
+
+        localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
+            guard let self, self.isCapturing else { return event }
+            if self.isShiftHeld && (event.type == .leftMouseDown || event.type == .leftMouseDragged) {
+                self.didDragDuringShift = true
+            }
+            if event.type == .leftMouseUp {
+                self.elevateColorPanelIfVisible()
+            }
+            guard event.type == .leftMouseDown,
+                  !self.isSavePanelOpen,
+                  !self.ocrPopover.isVisible else {
+                return event
+            }
             if event.clickCount == 2,
                let annot = self.annotationController,
                let panel = self.activePanel,
@@ -113,6 +131,30 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
             }
             return event
         }
+
+        // Ensure NSColorPanel.shared ALWAYS stays above `.screenSaver` capture overlays whenever opened!
+        colorPanelObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let self, self.isCapturing else { return }
+            if let win = note.object as? NSColorPanel {
+                let minLevel = NSWindow.Level.screenSaver.rawValue + 6
+                if win.level.rawValue < minLevel {
+                    win.level = NSWindow.Level(rawValue: minLevel)
+                }
+            }
+        }
+    }
+
+    private func elevateColorPanelIfVisible() {
+        guard isCapturing, NSColorPanel.sharedColorPanelExists else { return }
+        let colorPanel = NSColorPanel.shared
+        let minLevel = NSWindow.Level.screenSaver.rawValue + 6
+        if colorPanel.level.rawValue < minLevel {
+            colorPanel.level = NSWindow.Level(rawValue: minLevel)
+        }
     }
 
     private func removeEventMonitors() {
@@ -124,6 +166,26 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
             NSEvent.removeMonitor(monitor)
             localMouseMonitor = nil
         }
+        if let obs = colorPanelObserver {
+            NotificationCenter.default.removeObserver(obs)
+            colorPanelObserver = nil
+        }
+    }
+
+    private func activeEditableTextView(in eventWindow: NSWindow? = nil) -> NSTextView? {
+        if let responder = activePanel?.firstResponder as? NSTextView, responder.isEditable {
+            return responder
+        }
+        if let responder = eventWindow?.firstResponder as? NSTextView, responder.isEditable {
+            return responder
+        }
+        if NSColorPanel.sharedColorPanelExists,
+           NSColorPanel.shared.isKeyWindow,
+           let responder = NSColorPanel.shared.firstResponder as? NSTextView,
+           responder.isEditable {
+            return responder
+        }
+        return nil
     }
 
     private func isEditingTextInAnnotation() -> Bool {
@@ -146,16 +208,19 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
         }
 
         if event.type == .flagsChanged {
+            activePanel?.overlayView.handleModifierFlagsChanged(event.modifierFlags)
+
             let shiftNow = event.modifierFlags.contains(.shift)
             if shiftNow && !isShiftHeld {
                 isShiftHeld = true
                 otherKeyDuringShift = false
-                if annotationController == nil {
-                    toggleColorFormatLive()
-                }
+                didDragDuringShift = activePanel?.overlayView.isActivelyDraggingSelection ?? false
             } else if !shiftNow && isShiftHeld {
+                let cleanShiftTap = !otherKeyDuringShift &&
+                    !didDragDuringShift &&
+                    !(activePanel?.overlayView.isActivelyDraggingSelection ?? false)
                 isShiftHeld = false
-                if annotationController != nil && !otherKeyDuringShift {
+                if cleanShiftTap && annotationController == nil {
                     toggleColorFormatLive()
                 }
             }
@@ -173,26 +238,36 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
             if keyCode == 49 { // Space
                 isSpaceHeld = false
                 activePanel?.overlayView.isSpaceHeld = false
-                return isEditingTextInAnnotation() ? event : nil
+                return activeEditableTextView(in: event.window) != nil ? event : nil
             }
             return event
         }
 
         guard event.type == .keyDown else { return event }
 
-        // Always let ESC step back gracefully even during text editing.
+        // CRITICAL Chinese Pinyin IME safety: when composing marked text, NEVER intercept ESC, Return, Space, or numbers!
+        if let activeTV = activeEditableTextView(in: event.window), activeTV.hasMarkedText() {
+            return event
+        }
+
+        // ESC: close floating NSColorPanel first if key, otherwise step back or cancel capture.
         if keyCode == 53 { // ESC
+            if NSColorPanel.sharedColorPanelExists, NSColorPanel.shared.isVisible, NSColorPanel.shared.isKeyWindow {
+                NSColorPanel.shared.orderOut(nil)
+                activePanel?.makeKeyAndOrderFront(nil)
+                return nil
+            }
             handleEscape()
             return nil
         }
 
-        // If user is typing inside an annotation text box, let normal text keys pass through.
-        if isEditingTextInAnnotation() {
+        // If user is typing inside an annotation text box, watermark field, or NSColorPanel hex input, pass keys through!
+        if activeEditableTextView(in: event.window) != nil {
             return event
         }
 
-        // Space hold to pan selection rect cleanly.
-        if keyCode == 49 && annotationController != nil {
+        // Space hold to pan selection rect cleanly (works both while dragging a new selection and while editing!).
+        if keyCode == 49 && (annotationController != nil || (activePanel?.overlayView.isActivelyDraggingSelection ?? false)) {
             if !event.isARepeat {
                 isSpaceHeld = true
                 activePanel?.overlayView.isSpaceHeld = true
@@ -208,6 +283,14 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
                 annotationController?.undo()
             }
             return nil
+        }
+
+        // Cmd+C: Finish & copy composite @2x image when in annotation mode.
+        if flags == .command && keyCode == 8 { // C
+            if annotationController != nil {
+                finishCopyCurrentSelection()
+                return nil
+            }
         }
 
         // Cmd+T: Convert selection (with vector AnnotationDocument!) into a floating Pin.
@@ -238,8 +321,9 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
             return nil
         }
 
-        // Arrow keys: nudge selection rect by 1px (Shift for 10px).
-        if annotationController != nil {
+        // Arrow keys: nudge selection rect by 1px (Shift for 10px) when no annotation item is selected,
+        // or nudge hovered cursor during hover mode.
+        if let annot = annotationController, !annot.hasSelectedItem {
             let step: CGFloat = flags.contains(.shift) ? 10 : 1
             switch keyCode {
             case 123: activePanel?.overlayView.nudgeSelection(dxPixels: -step, dyPixels: 0); return nil // Left
@@ -267,11 +351,14 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
         let color = panel.overlayView.currentSampledColor
         let text = color.formatted(asRGB: AppSettings.shared.colorFormatIsRGB)
         let localPt = panel.overlayView.currentCursorLocalPoint
-        let globalPt = CGPoint(x: localPt.x + panel.snapshot.frame.origin.x, y: localPt.y + panel.snapshot.frame.origin.y)
+        let globalPt = CGPoint(
+            x: localPt.x + panel.snapshot.frame.origin.x,
+            y: localPt.y + panel.snapshot.frame.origin.y
+        )
 
         PasteboardService.shared.copyTextToClipboard(text, recordInHistory: true)
         teardownSession()
-        ToastHUD.show(message: "已复制 \(text)", near: globalPt)
+        ToastHUD.show(message: "已复制色值 \(text)", near: globalPt)
     }
 
     private func handleEscape() {
@@ -415,7 +502,13 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
         guard let info = currentCroppedBaseImage() else { return }
         let composite = annotationController?.renderCompositeCGImage() ?? info.image
         isSavePanelOpen = true
-        CaptureSavePanel.saveWithPanel(image: composite, dpiScale: info.scale, parentWindow: activePanel) { [weak self] saved in
+        let allOverlays: [NSWindow] = panels
+        CaptureSavePanel.saveWithPanel(
+            image: composite,
+            dpiScale: info.scale,
+            parentWindow: activePanel,
+            overlayWindows: allOverlays
+        ) { [weak self] saved in
             guard let self else { return }
             self.isSavePanelOpen = false
             if saved {
@@ -427,7 +520,14 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
     private func runOCRForCurrentSelection() {
         guard let info = currentCroppedBaseImage() else { return }
         let composite = annotationController?.renderCompositeCGImage() ?? info.image
-        ToastHUD.show(message: "正在识别文字与二维码...", near: CGPoint(x: info.appKitRect.midX, y: info.appKitRect.maxY), duration: 0.9)
+        ToastHUD.show(
+            message: "正在识别文字与二维码...",
+            near: CGPoint(x: info.appKitRect.midX, y: info.appKitRect.maxY),
+            duration: 0.9
+        )
+        ocrPopover.onClose = { [weak self] in
+            self?.activePanel?.makeKeyAndOrderFront(nil)
+        }
         VisionService.analyzeImageAsync(composite) { [weak self] result in
             guard let self, self.isCapturing else { return }
             self.ocrPopover.show(result: result, anchorRect: info.appKitRect, onScreen: info.screen)
@@ -459,12 +559,21 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
         isCapturing = false
         isShiftHeld = false
         otherKeyDuringShift = false
+        didDragDuringShift = false
         isSpaceHeld = false
         isSavePanelOpen = false
 
         autoreleasepool {
             removeEventMonitors()
+            ocrPopover.onClose = nil
             ocrPopover.close()
+            if NSColorPanel.sharedColorPanelExists {
+                let cp = NSColorPanel.shared
+                if cp.level.rawValue >= NSWindow.Level.screenSaver.rawValue {
+                    cp.level = .floating
+                }
+                cp.orderOut(nil)
+            }
             annotationController = nil
             for panel in panels {
                 panel.teardown()

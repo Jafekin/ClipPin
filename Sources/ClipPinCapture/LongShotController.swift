@@ -103,7 +103,6 @@ final class VerticalStripStitcher {
         var bestScore = Float.greatestFiniteMagnitude
         var secondBestScore = Float.greatestFiniteMagnitude
 
-        // Choose evenly spaced high-variance sample rows inside the overlapping comparison band to prune fast.
         let stride = max(1, activeH / 36)
         var scratchRowDiff = [Float](repeating: 0, count: gray.width)
         for dy in minShift...maxShift {
@@ -132,7 +131,6 @@ final class VerticalStripStitcher {
             }
         }
 
-        // Verify top candidate against ALL rows in the overlap band so we don't lock onto repeated text lines.
         guard bestDy >= minShift, bestScore < 18.0 else { return false }
 
         // Refine shift around bestDy * ds in full-pixel space.
@@ -156,7 +154,6 @@ final class VerticalStripStitcher {
             return false
         }
 
-        // Reject poor matches (e.g., upward scroll, tab switch, video animation).
         if refined.mad > 15.0 {
             return false
         }
@@ -167,7 +164,6 @@ final class VerticalStripStitcher {
         let dyPx = refined.shift
         guard dyPx >= 4 else { return false }
 
-        // Compute body cut line accounting for optional sticky footer.
         let effectiveFooterPx = hasRealStickyFooter ? footerPx : 0
         let remainingCap = Self.maxHeightPixels - (bodyHeight + effectiveFooterPx)
         guard remainingCap > 0 else {
@@ -175,8 +171,6 @@ final class VerticalStripStitcher {
             return false
         }
 
-        // If the previous frame had a sticky footer committed inside `bodySegments` earlier, keep `bodyHeight`
-        // strictly above `activeFooterHeight`, and replace `activeFooterImage` with the fresh footer.
         let bodyEnd = frame.height - effectiveFooterPx
         let stripStart = max(0, bodyEnd - dyPx)
         let rawStripH = bodyEnd - stripStart
@@ -186,12 +180,9 @@ final class VerticalStripStitcher {
         let cropRect = CGRect(x: 0, y: stripStart, width: frame.width, height: stripH)
         guard let newStrip = frame.cropping(to: cropRect) else { return false }
 
-        // If we previously didn't have a footer split off, but now detect a sticky footer, trim it off
-        // the bottom of the last segment so content flows smoothly behind the sticky footer.
         if activeFooterHeight == 0 && effectiveFooterPx > 0 && bodyHeight > effectiveFooterPx {
             trimBottomFromBody(pixels: effectiveFooterPx)
         } else if activeFooterHeight > 0 && effectiveFooterPx == 0 {
-            // Sticky footer disappeared — commit the last footer before appending new rows.
             if let oldFooter = activeFooterImage {
                 bodySegments.append(StripSegment(image: oldFooter, height: activeFooterHeight))
                 bodyHeight += activeFooterHeight
@@ -231,7 +222,6 @@ final class VerticalStripStitcher {
         prevGray = gray
         cachedComposite = nil
 
-        // Consolidate segments periodically so we never hold dozens of small CGImages.
         if bodySegments.count >= 12 {
             consolidateBodySegments()
         }
@@ -262,7 +252,6 @@ final class VerticalStripStitcher {
             }
             ctx.interpolationQuality = .none
 
-            // CGContext origin is bottom-left; draw first segment at top.
             var cursorY = totalH
             for seg in bodySegments {
                 let drawH = min(seg.height, cursorY)
@@ -464,7 +453,6 @@ final class VerticalStripStitcher {
         let bandH = bandBottom - bandTop
         guard w > 0, bandH > 16 else { return nil }
 
-        // Convert only the active horizontal band into compact grayscale width <= 256 for crisp sub-ds refinement.
         let sampleW = min(256, max(64, w / 4))
         guard let prevBand = extractGrayBand(prev, yStart: bandTop, height: bandH, targetWidth: sampleW),
               let currBand = extractGrayBand(curr, yStart: bandTop, height: bandH, targetWidth: sampleW) else {
@@ -539,12 +527,15 @@ final class LongShotController: NSObject {
 
     private var borderPanel: NSPanel?
     private var controlPanel: NSPanel?
-    private var toggleButton: NSButton?
+    private var toggleButton: LongShotCapsuleButton?
     private var sizeLabel: NSTextField?
     private var statusLabel: NSTextField?
+    private var statusDotView: NSView?
     private var previewImageView: NSImageView?
 
     private var captureTimer: Timer?
+    private var localKeyMonitor: Any?
+    private var globalKeyMonitor: Any?
     private var cachedFilter: SCContentFilter?
     private var isCaptureInFlight = false
     private var isStitching = false
@@ -557,6 +548,10 @@ final class LongShotController: NSObject {
         borderPanel != nil
     }
 
+    var controlContentViewForShowcase: NSView? {
+        controlPanel?.contentView
+    }
+
     func start(screenRect: CGRect, initialImage: CGImage, screen: NSScreen, dpiScale: CGFloat) {
         stopAndCleanup()
 
@@ -566,8 +561,9 @@ final class LongShotController: NSObject {
         self.stitcher.reset()
         _ = self.stitcher.ingest(frame: initialImage)
 
-        buildBorderOverlay(around: self.targetRect)
+        buildBorderOverlay(around: self.targetRect, on: screen)
         buildControlBar(beside: self.targetRect, on: screen, initialPreview: initialImage)
+        installKeyMonitors()
 
         let excluded = Set([borderPanel?.windowNumber, controlPanel?.windowNumber].compactMap { num -> CGWindowID? in
             guard let n = num, n > 0 else { return nil }
@@ -584,9 +580,47 @@ final class LongShotController: NSObject {
         }
     }
 
-    private func buildBorderOverlay(around rect: CGRect) {
+    private func installKeyMonitors() {
+        removeKeyMonitors()
+        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, self.isActive else { return event }
+            if event.keyCode == 53 { // ESC
+                self.handleCancel()
+                return nil
+            }
+            if event.keyCode == 36 || event.keyCode == 76 { // Return / Enter
+                self.handleCopy()
+                return nil
+            }
+            return event
+        }
+        globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, self.isActive else { return }
+            if event.keyCode == 53 { // ESC while scrolling an underlying app
+                DispatchQueue.main.async { [weak self] in
+                    self?.handleCancel()
+                }
+            }
+        }
+    }
+
+    private func removeKeyMonitors() {
+        if let local = localKeyMonitor {
+            NSEvent.removeMonitor(local)
+            localKeyMonitor = nil
+        }
+        if let global = globalKeyMonitor {
+            NSEvent.removeMonitor(global)
+            globalKeyMonitor = nil
+        }
+    }
+
+    private func buildBorderOverlay(around rect: CGRect, on screen: NSScreen) {
         let pad: CGFloat = 4
-        let frame = rect.insetBy(dx: -pad, dy: -pad)
+        let rawFrame = rect.insetBy(dx: -pad, dy: -pad)
+        let clampedFrame = rawFrame.intersection(screen.frame)
+        let frame = clampedFrame.isNull ? rawFrame : clampedFrame
+
         let panel = NSPanel(
             contentRect: frame,
             styleMask: [.borderless, .nonactivatingPanel],
@@ -601,26 +635,28 @@ final class LongShotController: NSObject {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
 
         let borderView = DashedBorderView(frame: NSRect(origin: .zero, size: frame.size))
-        borderView.insetAmount = pad
+        borderView.targetInnerRect = rect.offsetBy(dx: -frame.origin.x, dy: -frame.origin.y)
         panel.contentView = borderView
         panel.orderFrontRegardless()
         borderPanel = panel
     }
 
     private func buildControlBar(beside rect: CGRect, on screen: NSScreen, initialPreview: CGImage) {
-        let width: CGFloat = 176
-        let height: CGFloat = 310
+        let width: CGFloat = 196
+        let height: CGFloat = 338
 
-        let sFrame = screen.visibleFrame
-        var x = rect.maxX + 12
-        if x + width > sFrame.maxX - 8 {
-            x = rect.minX - width - 12
+        // Strictly clamp control capsule inside Notch/MenuBar/Dock-safe bounds!
+        let sFrame = CaptureGeometry.safeScreenFrame(for: screen)
+        let edgeMargin: CGFloat = 12
+        var x = rect.maxX + 14
+        if x + width > sFrame.maxX - edgeMargin {
+            x = rect.minX - width - 14
         }
-        if x < sFrame.minX + 8 {
-            x = sFrame.maxX - width - 12
+        if x < sFrame.minX + edgeMargin {
+            x = max(sFrame.minX + edgeMargin, sFrame.maxX - width - edgeMargin)
         }
         var y = rect.maxY - height
-        y = min(max(y, sFrame.minY + 12), sFrame.maxY - height - 12)
+        y = min(max(y, sFrame.minY + edgeMargin), sFrame.maxY - height - edgeMargin)
 
         let panel = NSPanel(
             contentRect: NSRect(x: round(x), y: round(y), width: width, height: height),
@@ -638,71 +674,126 @@ final class LongShotController: NSObject {
         let effect = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: width, height: height))
         effect.material = .hudWindow
         effect.state = .active
-        effect.blendingMode = .withinWindow
+        effect.blendingMode = .behindWindow
         effect.appearance = NSAppearance(named: .darkAqua)
         effect.wantsLayer = true
-        effect.layer?.cornerRadius = 12
+        effect.layer?.cornerRadius = 14
+        effect.layer?.cornerCurve = .continuous
         effect.layer?.masksToBounds = true
         effect.layer?.borderWidth = 0.75
-        effect.layer?.borderColor = NSColor(white: 1.0, alpha: 0.18).cgColor
+        effect.layer?.borderColor = NSColor.white.withAlphaComponent(0.20).cgColor
         panel.contentView = effect
 
+        let veil = NSView()
+        veil.wantsLayer = true
+        veil.layer?.backgroundColor = NSColor(srgbRed: 0.08, green: 0.09, blue: 0.12, alpha: 0.56).cgColor
+        veil.translatesAutoresizingMaskIntoConstraints = false
+        effect.addSubview(veil)
+
         let header = NSTextField(labelWithString: "滚动长截图")
-        header.font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+        header.font = NSFont.systemFont(ofSize: 13.0, weight: .semibold)
         header.textColor = .white
         header.alignment = .center
         header.translatesAutoresizingMaskIntoConstraints = false
 
-        let status = NSTextField(labelWithString: "拼接中 · 向下滚动页面")
-        status.font = NSFont.systemFont(ofSize: 10.5, weight: .regular)
-        status.textColor = NSColor(calibratedRed: 0.42, green: 0.88, blue: 0.60, alpha: 1.0)
-        status.alignment = .center
+        let statusRow = NSStackView()
+        statusRow.orientation = .horizontal
+        statusRow.alignment = .centerY
+        statusRow.spacing = 5
+        statusRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let dot = NSView()
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = 3.5
+        dot.layer?.backgroundColor = NSColor(srgbRed: 0.30, green: 0.88, blue: 0.54, alpha: 1.0).cgColor
+        dot.translatesAutoresizingMaskIntoConstraints = false
+        dot.widthAnchor.constraint(equalToConstant: 7).isActive = true
+        dot.heightAnchor.constraint(equalToConstant: 7).isActive = true
+        statusDotView = dot
+
+        let status = NSTextField(labelWithString: "正在拼接 · 请向下滚动")
+        status.font = NSFont.systemFont(ofSize: 11.0, weight: .medium)
+        status.textColor = NSColor(srgbRed: 0.44, green: 0.90, blue: 0.62, alpha: 1.0)
         status.translatesAutoresizingMaskIntoConstraints = false
         statusLabel = status
 
+        statusRow.addArrangedSubview(dot)
+        statusRow.addArrangedSubview(status)
+
+        let sizePill = NSView()
+        sizePill.wantsLayer = true
+        sizePill.layer?.cornerRadius = 6
+        sizePill.layer?.cornerCurve = .continuous
+        sizePill.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.09).cgColor
+        sizePill.translatesAutoresizingMaskIntoConstraints = false
+
         let sizeBadge = NSTextField(labelWithString: "\(initialPreview.width) × \(initialPreview.height) px")
-        sizeBadge.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
-        sizeBadge.textColor = NSColor(white: 0.90, alpha: 1.0)
+        sizeBadge.font = NSFont.monospacedDigitSystemFont(ofSize: 11.0, weight: .semibold)
+        sizeBadge.textColor = NSColor(white: 0.92, alpha: 1.0)
         sizeBadge.alignment = .center
         sizeBadge.translatesAutoresizingMaskIntoConstraints = false
+        sizePill.addSubview(sizeBadge)
         sizeLabel = sizeBadge
 
         let previewContainer = NSView()
         previewContainer.wantsLayer = true
-        previewContainer.layer?.backgroundColor = NSColor(white: 0, alpha: 0.35).cgColor
-        previewContainer.layer?.cornerRadius = 6
-        previewContainer.layer?.borderWidth = 0.5
-        previewContainer.layer?.borderColor = NSColor(white: 1, alpha: 0.14).cgColor
+        previewContainer.layer?.backgroundColor = NSColor(srgbRed: 0.04, green: 0.05, blue: 0.07, alpha: 0.58).cgColor
+        previewContainer.layer?.cornerRadius = 8
+        previewContainer.layer?.cornerCurve = .continuous
+        previewContainer.layer?.borderWidth = 0.75
+        previewContainer.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
         previewContainer.translatesAutoresizingMaskIntoConstraints = false
 
         let imgView = NSImageView()
         imgView.imageScaling = .scaleProportionallyDown
         imgView.imageAlignment = .alignTop
-        imgView.image = NSImage(cgImage: initialPreview, size: NSSize(width: initialPreview.width, height: initialPreview.height))
+        imgView.image = makeThumbnail(from: initialPreview, maxDimension: 320)
         imgView.translatesAutoresizingMaskIntoConstraints = false
         previewContainer.addSubview(imgView)
         previewImageView = imgView
 
-        let toggleBtn = NSButton(title: "暂停拼接", target: self, action: #selector(handleToggle))
-        toggleBtn.bezelStyle = .rounded
-        toggleBtn.controlSize = .regular
-        toggleBtn.translatesAutoresizingMaskIntoConstraints = false
+        let toggleBtn = LongShotCapsuleButton(
+            title: "暂停拼接",
+            symbolName: "pause.fill",
+            style: .secondary,
+            target: self,
+            action: #selector(handleToggle)
+        )
         toggleButton = toggleBtn
 
-        let copyBtn = NSButton(title: "复制", target: self, action: #selector(handleCopy))
-        copyBtn.bezelStyle = .rounded
-        copyBtn.keyEquivalent = "\r"
+        let doneBtn = LongShotCapsuleButton(
+            title: "完成",
+            symbolName: "checkmark",
+            style: .primaryAccent,
+            target: self,
+            action: #selector(handleCopy)
+        )
 
-        let pinBtn = NSButton(title: "贴图", target: self, action: #selector(handlePin))
-        pinBtn.bezelStyle = .rounded
+        let pinBtn = LongShotCapsuleButton(
+            title: "贴图",
+            symbolName: "pin",
+            style: .secondary,
+            target: self,
+            action: #selector(handlePin)
+        )
 
-        let saveBtn = NSButton(title: "保存", target: self, action: #selector(handleSave))
-        saveBtn.bezelStyle = .rounded
+        let saveBtn = LongShotCapsuleButton(
+            title: "保存",
+            symbolName: "square.and.arrow.down",
+            style: .secondary,
+            target: self,
+            action: #selector(handleSave)
+        )
 
-        let cancelBtn = NSButton(title: "取消", target: self, action: #selector(handleCancel))
-        cancelBtn.bezelStyle = .rounded
+        let cancelBtn = LongShotCapsuleButton(
+            title: "取消",
+            symbolName: "xmark",
+            style: .destructive,
+            target: self,
+            action: #selector(handleCancel)
+        )
 
-        let row1 = NSStackView(views: [copyBtn, pinBtn])
+        let row1 = NSStackView(views: [doneBtn, pinBtn])
         row1.orientation = .horizontal
         row1.distribution = .fillEqually
         row1.spacing = 6
@@ -714,42 +805,53 @@ final class LongShotController: NSObject {
         row2.spacing = 6
         row2.translatesAutoresizingMaskIntoConstraints = false
 
-        [header, status, sizeBadge, previewContainer, toggleBtn, row1, row2].forEach { effect.addSubview($0) }
+        [header, statusRow, sizePill, previewContainer, toggleBtn, row1, row2].forEach { effect.addSubview($0) }
 
         NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: effect.topAnchor, constant: 10),
-            header.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: 10),
-            header.trailingAnchor.constraint(equalTo: effect.trailingAnchor, constant: -10),
+            veil.topAnchor.constraint(equalTo: effect.topAnchor),
+            veil.bottomAnchor.constraint(equalTo: effect.bottomAnchor),
+            veil.leadingAnchor.constraint(equalTo: effect.leadingAnchor),
+            veil.trailingAnchor.constraint(equalTo: effect.trailingAnchor),
 
-            status.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 2),
-            status.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: 8),
-            status.trailingAnchor.constraint(equalTo: effect.trailingAnchor, constant: -8),
+            header.topAnchor.constraint(equalTo: effect.topAnchor, constant: 12),
+            header.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: 12),
+            header.trailingAnchor.constraint(equalTo: effect.trailingAnchor, constant: -12),
 
-            sizeBadge.topAnchor.constraint(equalTo: status.bottomAnchor, constant: 4),
-            sizeBadge.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: 8),
-            sizeBadge.trailingAnchor.constraint(equalTo: effect.trailingAnchor, constant: -8),
+            statusRow.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 4),
+            statusRow.centerXAnchor.constraint(equalTo: effect.centerXAnchor),
 
-            previewContainer.topAnchor.constraint(equalTo: sizeBadge.bottomAnchor, constant: 8),
-            previewContainer.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: 10),
-            previewContainer.trailingAnchor.constraint(equalTo: effect.trailingAnchor, constant: -10),
+            sizePill.topAnchor.constraint(equalTo: statusRow.bottomAnchor, constant: 6),
+            sizePill.centerXAnchor.constraint(equalTo: effect.centerXAnchor),
+            sizePill.heightAnchor.constraint(equalToConstant: 20),
+
+            sizeBadge.leadingAnchor.constraint(equalTo: sizePill.leadingAnchor, constant: 9),
+            sizeBadge.trailingAnchor.constraint(equalTo: sizePill.trailingAnchor, constant: -9),
+            sizeBadge.centerYAnchor.constraint(equalTo: sizePill.centerYAnchor),
+
+            previewContainer.topAnchor.constraint(equalTo: sizePill.bottomAnchor, constant: 8),
+            previewContainer.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: 12),
+            previewContainer.trailingAnchor.constraint(equalTo: effect.trailingAnchor, constant: -12),
             previewContainer.bottomAnchor.constraint(equalTo: toggleBtn.topAnchor, constant: -10),
 
-            imgView.topAnchor.constraint(equalTo: previewContainer.topAnchor, constant: 4),
-            imgView.bottomAnchor.constraint(equalTo: previewContainer.bottomAnchor, constant: -4),
-            imgView.leadingAnchor.constraint(equalTo: previewContainer.leadingAnchor, constant: 4),
-            imgView.trailingAnchor.constraint(equalTo: previewContainer.trailingAnchor, constant: -4),
+            imgView.topAnchor.constraint(equalTo: previewContainer.topAnchor, constant: 5),
+            imgView.bottomAnchor.constraint(equalTo: previewContainer.bottomAnchor, constant: -5),
+            imgView.leadingAnchor.constraint(equalTo: previewContainer.leadingAnchor, constant: 5),
+            imgView.trailingAnchor.constraint(equalTo: previewContainer.trailingAnchor, constant: -5),
 
-            toggleBtn.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: 10),
-            toggleBtn.trailingAnchor.constraint(equalTo: effect.trailingAnchor, constant: -10),
+            toggleBtn.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: 12),
+            toggleBtn.trailingAnchor.constraint(equalTo: effect.trailingAnchor, constant: -12),
+            toggleBtn.heightAnchor.constraint(equalToConstant: 28),
             toggleBtn.bottomAnchor.constraint(equalTo: row1.topAnchor, constant: -6),
 
-            row1.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: 10),
-            row1.trailingAnchor.constraint(equalTo: effect.trailingAnchor, constant: -10),
+            row1.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: 12),
+            row1.trailingAnchor.constraint(equalTo: effect.trailingAnchor, constant: -12),
+            row1.heightAnchor.constraint(equalToConstant: 28),
             row1.bottomAnchor.constraint(equalTo: row2.topAnchor, constant: -6),
 
-            row2.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: 10),
-            row2.trailingAnchor.constraint(equalTo: effect.trailingAnchor, constant: -10),
-            row2.bottomAnchor.constraint(equalTo: effect.bottomAnchor, constant: -10)
+            row2.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: 12),
+            row2.trailingAnchor.constraint(equalTo: effect.trailingAnchor, constant: -12),
+            row2.heightAnchor.constraint(equalToConstant: 28),
+            row2.bottomAnchor.constraint(equalTo: effect.bottomAnchor, constant: -12)
         ])
 
         panel.orderFrontRegardless()
@@ -758,9 +860,12 @@ final class LongShotController: NSObject {
 
     private func startStitchLoop() {
         isStitching = true
-        toggleButton?.title = "暂停拼接"
-        statusLabel?.stringValue = "拼接中 · 向下滚动页面"
-        statusLabel?.textColor = NSColor(calibratedRed: 0.42, green: 0.88, blue: 0.60, alpha: 1.0)
+        toggleButton?.updateLabel(title: "暂停拼接", symbolName: "pause.fill")
+        toggleButton?.isEnabled = true
+        statusLabel?.stringValue = "正在拼接 · 请向下滚动"
+        let activeGreen = NSColor(srgbRed: 0.44, green: 0.90, blue: 0.62, alpha: 1.0)
+        statusLabel?.textColor = activeGreen
+        statusDotView?.layer?.backgroundColor = activeGreen.cgColor
         (borderPanel?.contentView as? DashedBorderView)?.isActive = true
 
         captureTimer?.invalidate()
@@ -776,12 +881,17 @@ final class LongShotController: NSObject {
         isStitching = false
         captureTimer?.invalidate()
         captureTimer = nil
-        toggleButton?.title = reachedCap ? "已达上限" : "开始拼接"
+        toggleButton?.updateLabel(
+            title: reachedCap ? "已达高度上限" : "继续拼接",
+            symbolName: reachedCap ? "exclamationmark.circle" : "play.fill"
+        )
         toggleButton?.isEnabled = !reachedCap
-        statusLabel?.stringValue = reachedCap ? "已达最大高度 16000 px" : "已暂停"
-        statusLabel?.textColor = reachedCap
-            ? NSColor(calibratedRed: 1.0, green: 0.72, blue: 0.30, alpha: 1.0)
-            : NSColor(white: 0.70, alpha: 1.0)
+        statusLabel?.stringValue = reachedCap ? "已达上限 16000 px" : "已暂停 · 点击继续或完成"
+        let stateColor = reachedCap
+            ? NSColor(srgbRed: 1.0, green: 0.74, blue: 0.30, alpha: 1.0)
+            : NSColor(white: 0.72, alpha: 1.0)
+        statusLabel?.textColor = stateColor
+        statusDotView?.layer?.backgroundColor = stateColor.cgColor
         (borderPanel?.contentView as? DashedBorderView)?.isActive = false
     }
 
@@ -889,10 +999,12 @@ final class LongShotController: NSObject {
             stopAndCleanup()
             return
         }
-        let logicalHeight = min(CGFloat(final.height) / dpiScale, (targetScreen?.visibleFrame.height ?? 900) * 0.78)
+        let safe = targetScreen.map { CaptureGeometry.safeScreenFrame(for: $0) }
+            ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let logicalHeight = min(CGFloat(final.height) / dpiScale, safe.height * 0.78)
         let pinFrame = CGRect(
-            x: targetRect.origin.x,
-            y: max((targetScreen?.visibleFrame.minY ?? 0) + 20, targetRect.maxY - logicalHeight),
+            x: min(max(targetRect.origin.x, safe.minX + 12), max(safe.minX + 12, safe.maxX - targetRect.width - 12)),
+            y: max(safe.minY + 16, min(targetRect.maxY - logicalHeight, safe.maxY - logicalHeight - 12)),
             width: targetRect.width,
             height: logicalHeight
         )
@@ -911,7 +1023,13 @@ final class LongShotController: NSObject {
     @objc private func handleSave() {
         pauseStitchLoop()
         guard let final = stitcher.makeStitchedImage() else { return }
-        CaptureSavePanel.saveWithPanel(image: final, dpiScale: dpiScale) { [weak self] saved in
+        let overlays = [borderPanel, controlPanel].compactMap { $0 as NSWindow? }
+        CaptureSavePanel.saveWithPanel(
+            image: final,
+            dpiScale: dpiScale,
+            parentWindow: controlPanel,
+            overlayWindows: overlays
+        ) { [weak self] saved in
             if saved {
                 self?.stopAndCleanup()
             }
@@ -923,6 +1041,7 @@ final class LongShotController: NSObject {
     }
 
     func stopAndCleanup() {
+        removeKeyMonitors()
         captureTimer?.invalidate()
         captureTimer = nil
         isStitching = false
@@ -935,6 +1054,7 @@ final class LongShotController: NSObject {
             toggleButton = nil
             sizeLabel = nil
             statusLabel = nil
+            statusDotView = nil
             borderPanel?.orderOut(nil)
             borderPanel?.contentView = nil
             borderPanel = nil
@@ -948,20 +1068,178 @@ final class LongShotController: NSObject {
     }
 }
 
+private final class LongShotCapsuleButton: NSControl {
+    enum ButtonStyle {
+        case primaryAccent
+        case secondary
+        case destructive
+    }
+
+    private let style: ButtonStyle
+    private let iconView = NSImageView()
+    private let titleField = NSTextField(labelWithString: "")
+    private var trackingRef: NSTrackingArea?
+    private var isHovered = false
+    private var isPressed = false
+
+    override var isEnabled: Bool {
+        didSet { updateAppearance() }
+    }
+
+    init(title: String, symbolName: String, style: ButtonStyle, target: AnyObject?, action: Selector) {
+        self.style = style
+        super.init(frame: .zero)
+        self.target = target
+        self.action = action
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = 7
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 4
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        titleField.font = NSFont.systemFont(ofSize: 12.0, weight: style == .primaryAccent ? .semibold : .medium)
+        titleField.translatesAutoresizingMaskIntoConstraints = false
+
+        row.addArrangedSubview(iconView)
+        row.addArrangedSubview(titleField)
+
+        NSLayoutConstraint.activate([
+            row.centerXAnchor.constraint(equalTo: centerXAnchor),
+            row.centerYAnchor.constraint(equalTo: centerYAnchor),
+            iconView.widthAnchor.constraint(lessThanOrEqualToConstant: 14),
+            iconView.heightAnchor.constraint(lessThanOrEqualToConstant: 14)
+        ])
+
+        updateLabel(title: title, symbolName: symbolName)
+        updateAppearance()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func updateLabel(title: String, symbolName: String) {
+        titleField.stringValue = title
+        let cfg = NSImage.SymbolConfiguration(pointSize: 11.0, weight: .semibold)
+        iconView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: title)?
+            .withSymbolConfiguration(cfg)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingRef {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingRef = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        updateAppearance()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        isPressed = false
+        updateAppearance()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled else { return }
+        isPressed = true
+        updateAppearance()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard isEnabled else { return }
+        let inside = bounds.contains(convert(event.locationInWindow, from: nil))
+        isPressed = false
+        updateAppearance()
+        if inside, let action = self.action {
+            NSApp.sendAction(action, to: self.target, from: self)
+        }
+    }
+
+    private func updateAppearance() {
+        if !isEnabled {
+            layer?.backgroundColor = NSColor.white.withAlphaComponent(0.05).cgColor
+            layer?.borderWidth = 0
+            titleField.textColor = NSColor(white: 0.48, alpha: 1.0)
+            iconView.contentTintColor = NSColor(white: 0.48, alpha: 1.0)
+            return
+        }
+
+        switch style {
+        case .primaryAccent:
+            let alpha: CGFloat = isPressed ? 0.78 : (isHovered ? 0.90 : 1.0)
+            let accent = NSColor.controlAccentColor.usingColorSpace(.sRGB)
+                ?? NSColor(srgbRed: 0.04, green: 0.52, blue: 1.0, alpha: 1.0)
+            layer?.backgroundColor = accent.withAlphaComponent(alpha).cgColor
+            layer?.borderWidth = 0
+            titleField.textColor = .white
+            iconView.contentTintColor = .white
+
+        case .secondary:
+            let alpha: CGFloat = isPressed ? 0.22 : (isHovered ? 0.16 : 0.10)
+            layer?.backgroundColor = NSColor.white.withAlphaComponent(alpha).cgColor
+            layer?.borderWidth = 0.5
+            layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
+            titleField.textColor = NSColor(white: 0.94, alpha: 1.0)
+            iconView.contentTintColor = NSColor(white: 0.90, alpha: 1.0)
+
+        case .destructive:
+            let bgAlpha: CGFloat = isPressed ? 0.28 : (isHovered ? 0.20 : 0.10)
+            layer?.backgroundColor = (isHovered || isPressed
+                ? NSColor.systemRed.withAlphaComponent(bgAlpha)
+                : NSColor.white.withAlphaComponent(0.10)).cgColor
+            layer?.borderWidth = 0.5
+            layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
+            let fg = (isHovered || isPressed)
+                ? NSColor(srgbRed: 1.0, green: 0.48, blue: 0.45, alpha: 1.0)
+                : NSColor(white: 0.88, alpha: 1.0)
+            titleField.textColor = fg
+            iconView.contentTintColor = fg
+        }
+    }
+}
+
 private final class DashedBorderView: NSView {
-    var insetAmount: CGFloat = 4
+    var targetInnerRect: CGRect?
     var isActive: Bool = true {
         didSet { needsDisplay = true }
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let rect = bounds.insetBy(dx: insetAmount - 1.5, dy: insetAmount - 1.5)
-        let path = NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4)
-        path.lineWidth = 2.5
+        let baseRect = targetInnerRect ?? bounds.insetBy(dx: 4, dy: 4)
+        let strokeRect = baseRect.insetBy(dx: -1.5, dy: -1.5)
+
+        let haloPath = NSBezierPath(roundedRect: strokeRect, xRadius: 5, yRadius: 5)
+        haloPath.lineWidth = 3.6
+        NSColor.black.withAlphaComponent(0.32).setStroke()
+        haloPath.stroke()
+
+        let path = NSBezierPath(roundedRect: strokeRect, xRadius: 5, yRadius: 5)
+        path.lineWidth = 2.2
         path.setLineDash([8, 5], count: 2, phase: 0)
         let color = isActive
-            ? NSColor(calibratedRed: 0.20, green: 0.85, blue: 0.48, alpha: 0.95)
-            : NSColor(calibratedRed: 0.30, green: 0.62, blue: 1.0, alpha: 0.90)
+            ? NSColor(srgbRed: 0.24, green: 0.88, blue: 0.52, alpha: 0.96)
+            : NSColor(srgbRed: 0.32, green: 0.65, blue: 1.0, alpha: 0.92)
         color.setStroke()
         path.stroke()
     }

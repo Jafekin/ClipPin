@@ -12,6 +12,29 @@ struct DisplayCaptureSnapshot {
 }
 
 enum ScreenSnapshotService {
+    private static let ignoredSystemOwners: Set<String> = [
+        "Window Server",
+        "Dock",
+        "Wallpaper",
+        "TextInputMenuAgent",
+        "TextInputSwitcher",
+        "CursorUIViewService",
+        "UniversalControl",
+        "AirPlayUIAgent",
+        "AutoFillPanelService",
+        "ScreenCaptureKit"
+    ]
+
+    private static let backdropOnlySystemOwners: Set<String> = [
+        "SystemUIServer",
+        "Control Center",
+        "控制中心",
+        "Notification Center",
+        "通知中心",
+        "Spotlight",
+        "聚焦"
+    ]
+
     static func checkOrRequestPermission() -> Bool {
         if CGPreflightScreenCaptureAccess() {
             return true
@@ -38,12 +61,16 @@ enum ScreenSnapshotService {
             return []
         }
         let primaryHeight = CaptureGeometry.primaryDisplayHeight()
+        let screenFrames = NSScreen.screens.map(\.frame)
         var results: [WindowSnapshot] = []
         results.reserveCapacity(rawList.count)
 
+        var appMetaCache: [pid_t: (name: String?, icon: NSImage?)] = [:]
+
         for info in rawList {
             guard let layer = info[kCGWindowLayer as String] as? Int, layer == 0 else { continue }
-            guard let alpha = info[kCGWindowAlpha as String] as? Double, alpha > 0.01 else { continue }
+            if let isOnscreen = info[kCGWindowIsOnscreen as String] as? Bool, !isOnscreen { continue }
+            guard let alpha = info[kCGWindowAlpha as String] as? Double, alpha > 0.05 else { continue }
             guard let pidNum = info[kCGWindowOwnerPID as String] as? NSNumber else { continue }
             let pid = pid_t(pidNum.int32Value)
             if pid == excludingPID { continue }
@@ -52,21 +79,72 @@ enum ScreenSnapshotService {
                   let quartzRect = CGRect(dictionaryRepresentation: boundsDict) else {
                 continue
             }
-            guard quartzRect.width >= 10, quartzRect.height >= 10 else { continue }
+            // Filter out tiny invisible/helper utility windows (< 44×36pt) so window snapping feels effortless.
+            guard quartzRect.width >= 44, quartzRect.height >= 36 else { continue }
 
-            let ownerName = (info[kCGWindowOwnerName as String] as? String) ?? ""
-            let title = (info[kCGWindowName as String] as? String) ?? ""
-            // Skip tiny utility/status overlays owned by WindowServer if any slip onto layer 0.
-            if ownerName == "Window Server" && title.isEmpty && quartzRect.width < 40 && quartzRect.height < 40 {
+            let rawOwner = ((info[kCGWindowOwnerName as String] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = ((info[kCGWindowName as String] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if ignoredSystemOwners.contains(rawOwner) {
                 continue
             }
 
             let appKitRect = CaptureGeometry.quartzToAppKit(rect: quartzRect, primaryHeight: primaryHeight)
+
+            let isFullDisplayBackdrop = screenFrames.contains { sFrame in
+                let inter = appKitRect.intersection(sFrame)
+                guard !inter.isNull else { return false }
+                let areaRatio = (inter.width * inter.height) / max(1, sFrame.width * sFrame.height)
+                return areaRatio >= 0.97
+            }
+
+            if backdropOnlySystemOwners.contains(rawOwner) && (title.isEmpty || isFullDisplayBackdrop) {
+                continue
+            }
+            if (rawOwner == "Finder" || rawOwner == "访达") && title.isEmpty && isFullDisplayBackdrop {
+                continue
+            }
+
+            let meta: (name: String?, icon: NSImage?)
+            if let cached = appMetaCache[pid] {
+                meta = cached
+            } else {
+                let running = NSRunningApplication(processIdentifier: pid)
+                var iconCopy: NSImage?
+                if let appIcon = running?.icon {
+                    let small = NSImage(size: NSSize(width: 16, height: 16))
+                    small.lockFocus()
+                    NSGraphicsContext.current?.imageInterpolation = .high
+                    appIcon.draw(
+                        in: NSRect(x: 0, y: 0, width: 16, height: 16),
+                        from: .zero,
+                        operation: .sourceOver,
+                        fraction: 1.0
+                    )
+                    small.unlockFocus()
+                    iconCopy = small
+                }
+                let entry = (running?.localizedName, iconCopy)
+                appMetaCache[pid] = entry
+                meta = entry
+            }
+
+            let resolvedOwner = (meta.name?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
+                $0.isEmpty ? nil : $0
+            } ?? rawOwner
+
+            if resolvedOwner.isEmpty && title.isEmpty {
+                continue
+            }
+
             results.append(WindowSnapshot(
                 windowID: CGWindowID(idNum.uint32Value),
                 ownerPID: pid,
-                ownerName: ownerName,
+                ownerName: resolvedOwner,
                 title: title,
+                appIcon: meta.icon,
                 appKitFrame: appKitRect
             ))
         }

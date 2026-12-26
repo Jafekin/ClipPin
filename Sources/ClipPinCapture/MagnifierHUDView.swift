@@ -2,7 +2,8 @@ import AppKit
 import CoreGraphics
 
 final class MagnifierHUDView: NSView {
-    static let hudSize = NSSize(width: 154, height: 196)
+    /// Exact 11 × 14pt = 154×154 square pixel grid + 8pt side margins + 76pt info footer -> zero Moiré & zero truncation.
+    static let hudSize = NSSize(width: 170, height: 238)
     static let gridSize = 11
 
     private var patchImage: CGImage?
@@ -16,15 +17,14 @@ final class MagnifierHUDView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.cornerRadius = 11
+        layer?.cornerRadius = 12
+        layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
-        layer?.borderWidth = 1.0
-        layer?.borderColor = NSColor(white: 1.0, alpha: 0.22).cgColor
         shadow = {
             let s = NSShadow()
-            s.shadowBlurRadius = 16
-            s.shadowOffset = NSSize(width: 0, height: -4)
-            s.shadowColor = NSColor(white: 0, alpha: 0.45)
+            s.shadowBlurRadius = 18
+            s.shadowOffset = NSSize(width: 0, height: -5)
+            s.shadowColor = NSColor(white: 0, alpha: 0.48)
             return s
         }()
     }
@@ -52,44 +52,85 @@ final class MagnifierHUDView: NSView {
         patchImage = nil
     }
 
-    /// Computes a smart frame next to `localPoint` that flips horizontally/vertically near screen edges.
-    static func suggestedFrame(aroundLocalPoint point: CGPoint, in containerBounds: CGRect) -> CGRect {
+    /// Computes a smart frame next to `localPoint` strictly clamped inside `safeBounds`
+    /// (never hiding under Menu Bar, MacBook Notch, or Dock, and avoiding `avoidRect` & cursor).
+    static func suggestedFrame(
+        aroundLocalPoint point: CGPoint,
+        in safeBounds: CGRect,
+        avoiding avoidRect: CGRect? = nil
+    ) -> CGRect {
         let size = hudSize
-        let offsetX: CGFloat = 18
-        let offsetY: CGFloat = 18
+        let offsetX: CGFloat = 20
+        let offsetY: CGFloat = 20
         let edgeMargin: CGFloat = 8
 
+        let minX = safeBounds.minX + edgeMargin
+        let maxX = max(minX, safeBounds.maxX - size.width - edgeMargin)
+        let minY = safeBounds.minY + edgeMargin
+        let maxY = max(minY, safeBounds.maxY - size.height - edgeMargin)
+
         var x = point.x + offsetX
-        if x + size.width + edgeMargin > containerBounds.maxX {
+        if x + size.width + edgeMargin > safeBounds.maxX {
             x = point.x - offsetX - size.width
         }
         var y = point.y - offsetY - size.height
-        if y < containerBounds.minY + edgeMargin {
+        if y < minY {
             y = point.y + offsetY
         }
 
-        x = min(max(x, containerBounds.minX + edgeMargin), containerBounds.maxX - size.width - edgeMargin)
-        y = min(max(y, containerBounds.minY + edgeMargin), containerBounds.maxY - size.height - edgeMargin)
-        return CGRect(x: round(x), y: round(y), width: size.width, height: size.height)
+        x = min(max(x, minX), maxX)
+        y = min(max(y, minY), maxY)
+
+        var candidate = CGRect(x: round(x), y: round(y), width: size.width, height: size.height)
+
+        // Avoid overlapping the window header / dimensions pill when hovering near top of a window.
+        if let pill = avoidRect, candidate.intersects(pill.insetBy(dx: -6, dy: -6)) {
+            let belowPillY = pill.minY - 10 - size.height
+            let rightOfPillX = pill.maxX + 12
+            if rightOfPillX <= maxX && !(CGRect(x: rightOfPillX, y: candidate.minY, width: size.width, height: size.height)
+                .insetBy(dx: -8, dy: -8).contains(point)) {
+                candidate.origin.x = round(rightOfPillX)
+            } else if belowPillY >= minY {
+                candidate.origin.y = round(belowPillY)
+            }
+        }
+
+        // If clamping near corners pushed the HUD onto the cursor itself, flip horizontally away.
+        if candidate.insetBy(dx: -10, dy: -10).contains(point) {
+            let altLeft = point.x - offsetX - size.width
+            let altRight = point.x + offsetX
+            if altLeft >= minX {
+                candidate.origin.x = round(altLeft)
+            } else if altRight <= maxX {
+                candidate.origin.x = round(altRight)
+            }
+        }
+        return candidate
     }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
 
-        // Dark translucent slate backing
-        let bgPath = NSBezierPath(roundedRect: bounds, xRadius: 11, yRadius: 11)
-        NSColor(calibratedRed: 0.09, green: 0.10, blue: 0.13, alpha: 0.90).setFill()
-        bgPath.fill()
-
-        let gridRect = CGRect(x: 6, y: bounds.height - 6 - 110, width: bounds.width - 12, height: 110)
-
-        // Draw 11×11 nearest-neighbor zoomed pixel grid
+        // 1. Dark slate frosted glass card backing with continuous corners
+        let cardPath = CaptureGeometry.continuousRoundedPath(in: bounds, radius: 12)
         ctx.saveGState()
-        let clipPath = CGPath(roundedRect: gridRect, cornerWidth: 6, cornerHeight: 6, transform: nil)
-        ctx.addPath(clipPath)
+        ctx.addPath(cardPath)
+        ctx.setFillColor(NSColor(srgbRed: 0.08, green: 0.09, blue: 0.12, alpha: 0.93).cgColor)
+        ctx.fillPath()
+        ctx.restoreGState()
+
+        // Exact 11 × 14.0pt = 154×154 square grid
+        let pad: CGFloat = 8
+        let gridDim: CGFloat = 154
+        let gridRect = CGRect(x: pad, y: bounds.height - pad - gridDim, width: gridDim, height: gridDim)
+        let gridPath = CaptureGeometry.continuousRoundedPath(in: gridRect, radius: 7)
+
+        // 2. 11×11 nearest-neighbor zoomed pixel grid
+        ctx.saveGState()
+        ctx.addPath(gridPath)
         ctx.clip()
 
-        ctx.setFillColor(red: 0.06, green: 0.06, blue: 0.08, alpha: 1.0)
+        ctx.setFillColor(red: 0.05, green: 0.06, blue: 0.08, alpha: 1.0)
         ctx.fill(gridRect)
 
         if let img = patchImage {
@@ -97,102 +138,158 @@ final class MagnifierHUDView: NSView {
             ctx.draw(img, in: gridRect)
         }
 
-        // Subtle pixel gridlines
-        let cellW = gridRect.width / CGFloat(Self.gridSize)
-        let cellH = gridRect.height / CGFloat(Self.gridSize)
-        ctx.setStrokeColor(red: 1, green: 1, blue: 1, alpha: 0.08)
+        let cellSize = gridDim / CGFloat(Self.gridSize) // Exact 14.0pt
+
+        // Subtle pixel gridlines on crisp half-pixel boundaries
+        ctx.setStrokeColor(red: 1, green: 1, blue: 1, alpha: 0.10)
         ctx.setLineWidth(0.5)
         for i in 1..<Self.gridSize {
-            let x = gridRect.minX + CGFloat(i) * cellW
+            let x = gridRect.minX + CGFloat(i) * cellSize
             ctx.move(to: CGPoint(x: x, y: gridRect.minY))
             ctx.addLine(to: CGPoint(x: x, y: gridRect.maxY))
-            let y = gridRect.minY + CGFloat(i) * cellH
+            let y = gridRect.minY + CGFloat(i) * cellSize
             ctx.move(to: CGPoint(x: gridRect.minX, y: y))
             ctx.addLine(to: CGPoint(x: gridRect.maxX, y: y))
         }
         ctx.strokePath()
 
-        // Crosshair bands & highlighted center pixel
+        // Subtle crosshair row & column highlight bands (excluding center pixel itself so sampled color stays pure)
         let centerIdx = CGFloat(Self.gridSize / 2)
         let centerCell = CGRect(
-            x: gridRect.minX + centerIdx * cellW,
-            y: gridRect.minY + centerIdx * cellH,
-            width: cellW,
-            height: cellH
+            x: gridRect.minX + centerIdx * cellSize,
+            y: gridRect.minY + centerIdx * cellSize,
+            width: cellSize,
+            height: cellSize
         )
-        ctx.setFillColor(red: 0.25, green: 0.62, blue: 1.0, alpha: 0.20)
-        ctx.fill(CGRect(x: gridRect.minX, y: centerCell.minY, width: gridRect.width, height: cellH))
-        ctx.fill(CGRect(x: centerCell.minX, y: gridRect.minY, width: cellW, height: gridRect.height))
+        let bandColor = NSColor(srgbRed: 0.25, green: 0.65, blue: 1.0, alpha: 0.14).cgColor
+        ctx.setFillColor(bandColor)
+        ctx.fill(CGRect(x: gridRect.minX, y: centerCell.minY, width: centerCell.minX - gridRect.minX, height: cellSize))
+        ctx.fill(CGRect(x: centerCell.maxX, y: centerCell.minY, width: gridRect.maxX - centerCell.maxX, height: cellSize))
+        ctx.fill(CGRect(x: centerCell.minX, y: gridRect.minY, width: cellSize, height: centerCell.minY - gridRect.minY))
+        ctx.fill(CGRect(x: centerCell.minX, y: centerCell.maxY, width: cellSize, height: gridRect.maxY - centerCell.maxY))
 
-        ctx.setStrokeColor(red: 1, green: 1, blue: 1, alpha: 0.95)
-        ctx.setLineWidth(1.8)
-        ctx.stroke(centerCell)
-        ctx.setStrokeColor(red: 0.16, green: 0.56, blue: 1.0, alpha: 1.0)
-        ctx.setLineWidth(1.0)
-        ctx.stroke(centerCell.insetBy(dx: -0.9, dy: -0.9))
+        // High-contrast double-ring center pixel reticle (legible on both pure white and pure black pixels)
+        ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.88).cgColor)
+        ctx.setLineWidth(1.2)
+        ctx.stroke(centerCell.insetBy(dx: -1.1, dy: -1.1))
+
+        ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.98).cgColor)
+        ctx.setLineWidth(1.6)
+        ctx.stroke(centerCell.insetBy(dx: 0.2, dy: 0.2))
         ctx.restoreGState()
 
-        // Grid frame stroke
-        ctx.setStrokeColor(red: 1, green: 1, blue: 1, alpha: 0.18)
+        // Crisp grid rim border
+        ctx.saveGState()
+        ctx.addPath(gridPath)
+        ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.18).cgColor)
         ctx.setLineWidth(0.75)
-        ctx.addPath(clipPath)
         ctx.strokePath()
+        ctx.restoreGState()
 
-        // Row 1: Coordinates (X, Y) and optional selection W × H
-        let monoFont = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
-        let infoColor = NSColor(white: 0.92, alpha: 1.0)
-        let dimColor = NSColor(white: 0.65, alpha: 1.0)
-
-        let posStr = "(\(Int(cursorPixelPos.x)), \(Int(cursorPixelPos.y)))"
-        let posAttrs: [NSAttributedString.Key: Any] = [.font: monoFont, .foregroundColor: infoColor]
-        (posStr as NSString).draw(at: NSPoint(x: 9, y: 58), withAttributes: posAttrs)
+        // 3. Row 1 (y = 53): Cursor pixel coordinates + optional selection W×H
+        let coordFont = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
+        let coordAttrs: [NSAttributedString.Key: Any] = [
+            .font: coordFont,
+            .foregroundColor: NSColor(white: 0.86, alpha: 1.0)
+        ]
+        let posStr = "X \(Int(cursorPixelPos.x))  Y \(Int(cursorPixelPos.y))"
+        (posStr as NSString).draw(at: NSPoint(x: 10, y: 54), withAttributes: coordAttrs)
 
         if let sel = selectionPixelSize, sel.width >= 1, sel.height >= 1 {
             let sizeStr = "\(Int(round(sel.width)))×\(Int(round(sel.height)))"
             let sizeAttrs: [NSAttributedString.Key: Any] = [
                 .font: NSFont.monospacedDigitSystemFont(ofSize: 10.0, weight: .semibold),
-                .foregroundColor: NSColor(calibratedRed: 0.42, green: 0.76, blue: 1.0, alpha: 1.0)
+                .foregroundColor: NSColor(srgbRed: 0.45, green: 0.78, blue: 1.0, alpha: 1.0)
             ]
-            let sWidth = (sizeStr as NSString).size(withAttributes: sizeAttrs).width
-            (sizeStr as NSString).draw(at: NSPoint(x: bounds.width - 9 - sWidth, y: 58.5), withAttributes: sizeAttrs)
+            let sWidth = ceil((sizeStr as NSString).size(withAttributes: sizeAttrs).width)
+            (sizeStr as NSString).draw(at: NSPoint(x: bounds.width - 10 - sWidth, y: 54.5), withAttributes: sizeAttrs)
         }
 
-        // Row 2: Live color swatch + HEX / RGB text
-        let swatchRect = CGRect(x: 9, y: 34, width: 14, height: 14)
-        let swatchPath = NSBezierPath(roundedRect: swatchRect, xRadius: 3.5, yRadius: 3.5)
-        sampledColor.nsColor.setFill()
-        swatchPath.fill()
-        NSColor(white: 1.0, alpha: 0.35).setStroke()
-        swatchPath.lineWidth = 0.75
-        swatchPath.stroke()
+        // 4. Row 2 (y = 30): Live color swatch + Color value + HEX/RGB format badge
+        let swatchRect = CGRect(x: 10, y: 30, width: 15, height: 15)
+        let swatchPath = CaptureGeometry.continuousRoundedPath(in: swatchRect, radius: 4)
+        let innerSwatchPath = CaptureGeometry.continuousRoundedPath(in: swatchRect.insetBy(dx: 0.75, dy: 0.75), radius: 3.3)
+        ctx.saveGState()
+        ctx.addPath(swatchPath)
+        ctx.setFillColor(sampledColor.nsColor.cgColor)
+        ctx.fillPath()
+        ctx.addPath(innerSwatchPath)
+        ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.28).cgColor)
+        ctx.setLineWidth(0.6)
+        ctx.strokePath()
+        ctx.addPath(swatchPath)
+        ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.46).cgColor)
+        ctx.setLineWidth(1.0)
+        ctx.strokePath()
+        ctx.restoreGState()
 
-        let colorText = sampledColor.formatted(asRGB: useRGBFormat)
-        let colorAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedSystemFont(ofSize: 11.0, weight: .semibold),
+        let valueText = useRGBFormat ? sampledColor.compactRGBChannels : sampledColor.hexString
+        let valueAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: useRGBFormat ? 10.5 : 11.5, weight: .semibold),
             .foregroundColor: NSColor.white
         ]
-        (colorText as NSString).draw(at: NSPoint(x: 28, y: 34.5), withAttributes: colorAttrs)
+        let valueSize = (valueText as NSString).size(withAttributes: valueAttrs)
+        (valueText as NSString).draw(
+            at: NSPoint(x: 31, y: 30 + round((15 - valueSize.height) * 0.5)),
+            withAttributes: valueAttrs
+        )
 
-        // Divider
-        ctx.setStrokeColor(red: 1, green: 1, blue: 1, alpha: 0.10)
-        ctx.setLineWidth(0.5)
-        ctx.move(to: CGPoint(x: 9, y: 25))
-        ctx.addLine(to: CGPoint(x: bounds.width - 9, y: 25))
+        // Format badge pill ("HEX" or "RGB") on right
+        let badgeLabel = useRGBFormat ? "RGB" : "HEX"
+        let badgeAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 9.0, weight: .bold),
+            .foregroundColor: NSColor(srgbRed: 0.54, green: 0.82, blue: 1.0, alpha: 1.0)
+        ]
+        let badgeTextSize = (badgeLabel as NSString).size(withAttributes: badgeAttrs)
+        let badgeW = max(30, ceil(badgeTextSize.width) + 10)
+        let badgeH: CGFloat = 15
+        let badgeRect = CGRect(x: bounds.width - 10 - badgeW, y: 30, width: badgeW, height: badgeH)
+        let badgePath = CaptureGeometry.continuousRoundedPath(in: badgeRect, radius: 4.5)
+        ctx.saveGState()
+        ctx.addPath(badgePath)
+        ctx.setFillColor(NSColor(srgbRed: 0.16, green: 0.54, blue: 1.0, alpha: 0.24).cgColor)
+        ctx.fillPath()
+        ctx.addPath(badgePath)
+        ctx.setStrokeColor(NSColor(srgbRed: 0.42, green: 0.75, blue: 1.0, alpha: 0.36).cgColor)
+        ctx.setLineWidth(0.6)
         ctx.strokePath()
+        ctx.restoreGState()
 
-        // Row 3: Concise hotkey hints
-        let hintText = "Shift \(useRGBFormat ? "HEX" : "RGB") · C 复制色值"
+        (badgeLabel as NSString).draw(
+            at: NSPoint(
+                x: badgeRect.minX + (badgeW - badgeTextSize.width) * 0.5,
+                y: badgeRect.minY + round((badgeH - badgeTextSize.height) * 0.5)
+            ),
+            withAttributes: badgeAttrs
+        )
+
+        // 5. Hairline divider
+        ctx.saveGState()
+        ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.11).cgColor)
+        ctx.setLineWidth(0.5)
+        ctx.move(to: CGPoint(x: 10, y: 23.5))
+        ctx.addLine(to: CGPoint(x: bounds.width - 10, y: 23.5))
+        ctx.strokePath()
+        ctx.restoreGState()
+
+        // 6. Row 3 Footer: Clean hotkey hint with zero truncation
+        let hintText = "Shift 切换 · C 复制色值"
         let hintAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 9.5, weight: .regular),
-            .foregroundColor: dimColor
+            .font: NSFont.systemFont(ofSize: 10.0, weight: .medium),
+            .foregroundColor: NSColor(white: 0.64, alpha: 1.0)
         ]
         let hintSize = (hintText as NSString).size(withAttributes: hintAttrs)
-        (hintText as NSString).draw(at: NSPoint(x: (bounds.width - hintSize.width) / 2, y: 8.5), withAttributes: hintAttrs)
+        (hintText as NSString).draw(
+            at: NSPoint(x: round((bounds.width - hintSize.width) * 0.5), y: 6.5),
+            withAttributes: hintAttrs
+        )
 
-        // Outer hairline border
-        ctx.setStrokeColor(red: 1, green: 1, blue: 1, alpha: 0.18)
+        // 7. Outer glass rim border
+        ctx.saveGState()
+        ctx.addPath(CaptureGeometry.continuousRoundedPath(in: bounds.insetBy(dx: 0.5, dy: 0.5), radius: 11.5))
+        ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.20).cgColor)
         ctx.setLineWidth(1.0)
-        ctx.addPath(CGPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), cornerWidth: 11, cornerHeight: 11, transform: nil))
         ctx.strokePath()
+        ctx.restoreGState()
     }
 }
