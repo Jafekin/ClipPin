@@ -49,7 +49,7 @@ final class ShortcutRecorderControl: NSView {
     private var localKeyMonitor: Any?
 
     override var acceptsFirstResponder: Bool { true }
-    override var intrinsicContentSize: NSSize { NSSize(width: 144, height: 28) }
+    override var intrinsicContentSize: NSSize { NSSize(width: 120, height: 28) }
 
     private var showsInlineClearButton: Bool {
         isHovered && !isRecording && !currentCombo.isDisabled
@@ -240,13 +240,13 @@ final class ShortcutRecorderControl: NSView {
         }
 
         let tokens = keycapTokens(for: currentCombo)
-        let capFont = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
-        let capHeight: CGFloat = 19.5
-        let capSpacing: CGFloat = 3.0
+        let capFont = NSFont.systemFont(ofSize: 12.0, weight: .semibold)
+        let capHeight: CGFloat = 20.5
+        let capSpacing: CGFloat = 3.2
 
         let capWidths: [CGFloat] = tokens.map { token in
             let textW = (token as NSString).size(withAttributes: [.font: capFont]).width
-            return max(20.0, ceil(textW) + 9.0)
+            return max(21.0, ceil(textW) + 9.5)
         }
         let totalCapsWidth = capWidths.reduce(0, +) + CGFloat(max(0, tokens.count - 1)) * capSpacing
 

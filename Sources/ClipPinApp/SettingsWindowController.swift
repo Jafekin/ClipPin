@@ -183,7 +183,7 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate {
         if let origin {
             window.setFrameOrigin(origin)
         }
-        NSApp.activate()
+        NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
         window.orderFrontRegardless()
     }
