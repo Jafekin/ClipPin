@@ -1132,6 +1132,13 @@ final class ClipboardRowCellView: NSTableCellView {
 
     private var isRowSelected = false
     private var currentShortcutText: String = ""
+    private var currentSearchQuery: String = ""
+    private var currentTitleText: String = ""
+    private var currentTitlePointSize: CGFloat = 13.0
+    private var currentTitleIsMonospaced: Bool = false
+    private var currentTitleBaseWeight: NSFont.Weight = .regular
+    private var currentInlineSubtitleText: String = ""
+    private var currentImageTitleText: String = ""
     private var currentSemantic: ClipboardSemanticContent = .text(flavor: .prose, charCount: 0, lineCount: 1)
     private var leadingIconIsTemplate = true
     private var leadingIconUsesAccentWhenUnselected = false
@@ -1327,6 +1334,10 @@ final class ClipboardRowCellView: NSTableCellView {
         imageTitleLabel.stringValue = ""
         imageMetaLabel.stringValue = ""
         currentShortcutText = ""
+        currentSearchQuery = ""
+        currentTitleText = ""
+        currentInlineSubtitleText = ""
+        currentImageTitleText = ""
         shortcutLabel.stringValue = ""
         pinIconView.isHidden = true
     }
@@ -1335,12 +1346,17 @@ final class ClipboardRowCellView: NSTableCellView {
         record: ClipboardItemRecord,
         semantic: ClipboardSemanticContent,
         rowIndex: Int,
+        searchQuery: String,
         thumbnail: NSImage?,
         sourceAppIcon: NSImage,
         fileIcon: NSImage?,
         isSelected: Bool
     ) {
         currentSemantic = semantic
+        currentSearchQuery = searchQuery
+        currentTitleText = ""
+        currentInlineSubtitleText = ""
+        currentImageTitleText = ""
 
         // Trailing cluster
         pinIconView.isHidden = !record.isPinned
@@ -1374,9 +1390,15 @@ final class ClipboardRowCellView: NSTableCellView {
 
             let ocrText = record.ocrText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if !ocrText.isEmpty {
-                imageTitleLabel.stringValue = ClipboardFormatting.collapseWhitespace(ocrText)
+                let collapsedOCR = ClipboardFormatting.collapseWhitespace(ocrText)
+                currentImageTitleText = ClipboardFormatting.searchWindowedPreview(
+                    collapsedOCR,
+                    query: searchQuery,
+                    visibleLeadThreshold: 11,
+                    leadContextChars: 6
+                )
             } else {
-                imageTitleLabel.stringValue = "图像截图"
+                currentImageTitleText = "图像截图"
             }
             if let meta = ClipboardFormatting.imageMetadataSummary(for: record) {
                 imageMetaLabel.stringValue = meta
@@ -1396,10 +1418,12 @@ final class ClipboardRowCellView: NSTableCellView {
             colorSwatchView.isHidden = false
             colorSwatchView.parsedColor = color
 
-            titleLabel.font = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .medium)
+            currentTitlePointSize = 12.5
+            currentTitleIsMonospaced = true
+            currentTitleBaseWeight = .medium
             titleLabel.lineBreakMode = .byTruncatingTail
-            titleLabel.stringValue = color.rawText
-            inlineSubtitlePill.stringValue = color.compactRGBBadge
+            currentTitleText = color.rawText
+            currentInlineSubtitleText = color.compactRGBBadge
             inlineSubtitlePill.isHidden = false
 
         case .file:
@@ -1414,14 +1438,17 @@ final class ClipboardRowCellView: NSTableCellView {
             leadingIconIsTemplate = fileIcon?.isTemplate ?? false
             leadingIconUsesAccentWhenUnselected = false
 
-            titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .regular)
+            currentTitlePointSize = 13.0
+            currentTitleIsMonospaced = false
+            currentTitleBaseWeight = .regular
             titleLabel.lineBreakMode = .byTruncatingMiddle
-            titleLabel.stringValue = ClipboardFormatting.singleLinePreview(for: record, semantic: semantic)
+            currentTitleText = ClipboardFormatting.singleLinePreview(for: record, semantic: semantic)
 
             if let sub = ClipboardFormatting.rowInlineSubtitle(for: record, semantic: semantic) {
-                inlineSubtitlePill.stringValue = sub
+                currentInlineSubtitleText = sub
                 inlineSubtitlePill.isHidden = false
             } else {
+                currentInlineSubtitleText = ""
                 inlineSubtitlePill.stringValue = ""
                 inlineSubtitlePill.isHidden = true
             }
@@ -1440,9 +1467,12 @@ final class ClipboardRowCellView: NSTableCellView {
             leadingIconIsTemplate = true
             leadingIconUsesAccentWhenUnselected = true
 
-            titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .regular)
+            currentTitlePointSize = 13.0
+            currentTitleIsMonospaced = false
+            currentTitleBaseWeight = .regular
             titleLabel.lineBreakMode = .byTruncatingMiddle
-            titleLabel.stringValue = ClipboardFormatting.singleLinePreview(for: record, semantic: semantic)
+            currentTitleText = ClipboardFormatting.singleLinePreview(for: record, semantic: semantic)
+            currentInlineSubtitleText = ""
             inlineSubtitlePill.stringValue = ""
             inlineSubtitlePill.isHidden = true
 
@@ -1461,13 +1491,18 @@ final class ClipboardRowCellView: NSTableCellView {
             leadingIconIsTemplate = true
             leadingIconUsesAccentWhenUnselected = false
 
-            if flavor.isMonospaced {
-                titleLabel.font = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
-            } else {
-                titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .regular)
-            }
+            currentTitlePointSize = flavor.isMonospaced ? 12.5 : 13.0
+            currentTitleIsMonospaced = flavor.isMonospaced
+            currentTitleBaseWeight = .regular
             titleLabel.lineBreakMode = .byTruncatingTail
-            titleLabel.stringValue = ClipboardFormatting.singleLinePreview(for: record, semantic: semantic)
+            let basePreview = ClipboardFormatting.singleLinePreview(for: record, semantic: semantic)
+            currentTitleText = ClipboardFormatting.searchWindowedPreview(
+                basePreview,
+                query: searchQuery,
+                visibleLeadThreshold: 18,
+                leadContextChars: 10
+            )
+            currentInlineSubtitleText = ""
             inlineSubtitlePill.stringValue = ""
             inlineSubtitlePill.isHidden = true
         }
@@ -1495,9 +1530,6 @@ final class ClipboardRowCellView: NSTableCellView {
             }
 
             if selected {
-                titleLabel.textColor = .white
-                inlineSubtitlePill.textColor = NSColor.white.withAlphaComponent(0.78)
-                imageTitleLabel.textColor = .white
                 imageMetaLabel.textColor = NSColor.white.withAlphaComponent(0.80)
                 pinIconView.contentTintColor = NSColor.white.withAlphaComponent(0.96)
 
@@ -1521,9 +1553,6 @@ final class ClipboardRowCellView: NSTableCellView {
                 thumbnailContainer.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.14).cgColor
                 thumbnailContainer.layer?.borderColor = NSColor.white.withAlphaComponent(0.62).cgColor
             } else {
-                titleLabel.textColor = .labelColor
-                inlineSubtitlePill.textColor = .secondaryLabelColor
-                imageTitleLabel.textColor = .labelColor
                 imageMetaLabel.textColor = .secondaryLabelColor
                 pinIconView.contentTintColor = .controlAccentColor
 
@@ -1554,6 +1583,77 @@ final class ClipboardRowCellView: NSTableCellView {
                         ? NSColor.white.withAlphaComponent(0.18)
                         : NSColor.black.withAlphaComponent(0.12)
                 ).cgColor
+            }
+
+            applyHighlightedRowLabels(selected: selected, isDark: isDark)
+        }
+    }
+
+    private func applyHighlightedRowLabels(selected: Bool, isDark: Bool) {
+        // 1. Primary title label (non-image rows)
+        if !currentTitleText.isEmpty {
+            if let highlighted = ClipboardFormatting.makeHighlightedRowAttributedString(
+                text: currentTitleText,
+                query: currentSearchQuery,
+                pointSize: currentTitlePointSize,
+                isMonospaced: currentTitleIsMonospaced,
+                baseWeight: currentTitleBaseWeight,
+                lineBreakMode: titleLabel.lineBreakMode,
+                baseUnselectedColor: .labelColor,
+                isSelected: selected,
+                isDark: isDark
+            ) {
+                titleLabel.attributedStringValue = highlighted
+            } else {
+                titleLabel.font = currentTitleIsMonospaced
+                    ? NSFont.monospacedSystemFont(ofSize: currentTitlePointSize, weight: currentTitleBaseWeight)
+                    : NSFont.systemFont(ofSize: currentTitlePointSize, weight: currentTitleBaseWeight)
+                titleLabel.textColor = selected ? .white : .labelColor
+                titleLabel.stringValue = currentTitleText
+            }
+        }
+
+        // 2. Inline subtitle pill (color RGB / single-file size)
+        if !currentInlineSubtitleText.isEmpty {
+            if let highlightedSub = ClipboardFormatting.makeHighlightedRowAttributedString(
+                text: currentInlineSubtitleText,
+                query: currentSearchQuery,
+                pointSize: 11.0,
+                isMonospaced: true,
+                baseWeight: .regular,
+                lineBreakMode: .byTruncatingMiddle,
+                baseUnselectedColor: .secondaryLabelColor,
+                isSelected: selected,
+                isDark: isDark
+            ) {
+                inlineSubtitlePill.attributedStringValue = highlightedSub
+            } else {
+                inlineSubtitlePill.font = NSFont.monospacedDigitSystemFont(ofSize: 11.0, weight: .regular)
+                inlineSubtitlePill.textColor = selected
+                    ? NSColor.white.withAlphaComponent(0.78)
+                    : .secondaryLabelColor
+                inlineSubtitlePill.stringValue = currentInlineSubtitleText
+            }
+        }
+
+        // 3. Image / OCR primary caption label
+        if !currentImageTitleText.isEmpty {
+            if let highlightedOCR = ClipboardFormatting.makeHighlightedRowAttributedString(
+                text: currentImageTitleText,
+                query: currentSearchQuery,
+                pointSize: 12.5,
+                isMonospaced: false,
+                baseWeight: .medium,
+                lineBreakMode: .byTruncatingTail,
+                baseUnselectedColor: .labelColor,
+                isSelected: selected,
+                isDark: isDark
+            ) {
+                imageTitleLabel.attributedStringValue = highlightedOCR
+            } else {
+                imageTitleLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
+                imageTitleLabel.textColor = selected ? .white : .labelColor
+                imageTitleLabel.stringValue = currentImageTitleText
             }
         }
     }

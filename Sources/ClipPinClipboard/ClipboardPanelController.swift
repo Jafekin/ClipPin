@@ -20,6 +20,7 @@ public final class ClipboardPanelController: NSObject {
     private static let footerChromeHeight: CGFloat = 26
     private static let listVerticalPadding: CGFloat = 10
     private static let screenEdgeMargin: CGFloat = 14
+    private static let openSettingsNotification = Notification.Name("com.jafekin.ClipPin.openSettings")
 
     private var panel: ClipboardFloatingPanel?
     private var rightPaneBottomConstraint: NSLayoutConstraint?
@@ -796,6 +797,7 @@ public final class ClipboardPanelController: NSObject {
         previewPane.update(
             record: record,
             semantic: semantic,
+            searchQuery: currentQuery,
             fullImage: fullImage,
             filePreviewImage: filePreviewImage,
             appIcon: icon
@@ -1212,6 +1214,15 @@ public final class ClipboardPanelController: NSObject {
         )
         menu.addItem(deleteItem)
 
+        menu.addItem(.separator())
+        menu.addItem(makeContextMenuItem(
+            title: "设置…",
+            symbolName: "gearshape",
+            action: #selector(handleContextMenuOpenSettings),
+            keyEquivalent: ",",
+            modifiers: [.command]
+        ))
+
         return menu
     }
 
@@ -1291,6 +1302,15 @@ public final class ClipboardPanelController: NSObject {
     @objc private func handleContextMenuDelete() {
         let row = contextMenuTargetRow ?? tableView?.selectedRow ?? -1
         deleteRecord(atRow: row)
+    }
+
+    @objc private func handleContextMenuOpenSettings() {
+        openSettingsFromClipboard()
+    }
+
+    private func openSettingsFromClipboard() {
+        closePanel()
+        NotificationCenter.default.post(name: Self.openSettingsNotification, object: nil)
     }
 
     // MARK: - Event Monitors (Chinese IME Guard + LSUIElement Outside-Click Dismissal)
@@ -1403,12 +1423,26 @@ public final class ClipboardPanelController: NSObject {
         return responder.delegate as AnyObject? !== searchField
     }
 
+    private var isSearchInputCompletelyEmpty: Bool {
+        guard currentQuery.isEmpty else { return false }
+        if let editor = searchBarView?.textField.currentEditor() as? NSTextView {
+            return editor.string.isEmpty && !editor.hasMarkedText()
+        }
+        return true
+    }
+
     private func handleKeyEvent(_ event: NSEvent) -> Bool {
         if hasActiveIMEMarkedText {
             return false
         }
 
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+
+        // ⌘, closes Clipboard panel and opens Preferences
+        if flags == .command && event.keyCode == 43 {
+            openSettingsFromClipboard()
+            return true
+        }
 
         // ⇧⌘1 .. ⇧⌘9 quick paste row 1..9
         if flags == [.shift, .command], let index = Self.digitRowIndex(forKeyCode: event.keyCode) {
@@ -1529,6 +1563,10 @@ public final class ClipboardPanelController: NSObject {
 
         case 51, 117: // Backspace / Forward Delete
             if flags == .option {
+                deleteSelectedRecord()
+                return true
+            }
+            if flags == .command && isSearchInputCompletelyEmpty {
                 deleteSelectedRecord()
                 return true
             }
@@ -1711,6 +1749,7 @@ extension ClipboardPanelController: NSTableViewDataSource, NSTableViewDelegate {
             record: record,
             semantic: semantic,
             rowIndex: row,
+            searchQuery: currentQuery,
             thumbnail: thumb,
             sourceAppIcon: sourceIcon,
             fileIcon: primaryFileIcon,
