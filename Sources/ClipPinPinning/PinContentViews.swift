@@ -403,6 +403,23 @@ final class PinImageDisplayView: NSView {
         layoutOCRBoxes()
     }
 
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        needsDisplay = true
+    }
+
+    override func isAccessibilityElement() -> Bool {
+        true
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? {
+        .image
+    }
+
+    override func accessibilityLabel() -> String? {
+        "桌面悬浮图片贴图"
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         guard let cgImage = currentImage,
               let ctx = NSGraphicsContext.current?.cgContext,
@@ -573,6 +590,23 @@ private final class OCRHighlightButton: NSView {
 
     override func resetCursorRects() {
         addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    override func isAccessibilityElement() -> Bool {
+        true
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? {
+        .button
+    }
+
+    override func accessibilityLabel() -> String? {
+        "复制识别文字：\(block.text)"
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        onClick(block)
+        return true
     }
 
     private func updateAppearance() {
@@ -750,6 +784,13 @@ final class PinTextCardView: NSVisualEffectView {
                 scale: window?.backingScaleFactor ?? 2.0
             )
         }
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        lastMaskSize = .zero
+        needsLayout = true
+        needsDisplay = true
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -1079,6 +1120,23 @@ private final class PinQuickCopyPillButton: NSView {
         needsDisplay = true
     }
 
+    override func isAccessibilityElement() -> Bool {
+        true
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? {
+        .button
+    }
+
+    override func accessibilityLabel() -> String? {
+        isShowingCopied ? "已复制文本" : "复制文本"
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        onTrigger?()
+        return true
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         guard bounds.width > 2, bounds.height > 2,
               let ctx = NSGraphicsContext.current?.cgContext else {
@@ -1388,6 +1446,21 @@ final class PinMiniBadgeView: NSVisualEffectView {
                 scale: window?.backingScaleFactor ?? 2.0
             )
         }
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        lastMaskSize = .zero
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? {
+        .group
+    }
+
+    override func accessibilityLabel() -> String? {
+        "已折叠贴图浮标"
     }
 
     override func updateTrackingAreas() {
@@ -1700,6 +1773,23 @@ private final class PinMiniExpandButton: NSView {
         needsDisplay = true
     }
 
+    override func isAccessibilityElement() -> Bool {
+        true
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? {
+        .button
+    }
+
+    override func accessibilityLabel() -> String? {
+        "展开贴图"
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        onClick?()
+        return true
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         guard bounds.width > 2, bounds.height > 2,
               let ctx = NSGraphicsContext.current?.cgContext else {
@@ -1763,13 +1853,39 @@ struct PinActionButtonSpec {
     let id: PinActionButtonID
     let symbolName: String
     let tooltip: String
+    let accessibilityTitle: String
     let isDestructive: Bool
     let action: () -> Void
+
+    init(
+        id: PinActionButtonID,
+        symbolName: String,
+        tooltip: String,
+        accessibilityTitle: String? = nil,
+        isDestructive: Bool,
+        action: @escaping () -> Void
+    ) {
+        self.id = id
+        self.symbolName = symbolName
+        self.tooltip = tooltip
+        self.accessibilityTitle = accessibilityTitle ?? Self.stripShortcutSuffix(from: tooltip)
+        self.isDestructive = isDestructive
+        self.action = action
+    }
+
+    private static func stripShortcutSuffix(from raw: String) -> String {
+        if let idx = raw.firstIndex(of: "(") {
+            let prefix = raw[..<idx].trimmingCharacters(in: .whitespaces)
+            if !prefix.isEmpty { return prefix }
+        }
+        return raw
+    }
 }
 
-private final class PinStripHoverButton: NSView {
+final class PinActionIconButton: NSView {
     var onTrigger: (() -> Void)?
     private let symbolName: String
+    private let accessibleTitle: String
     private var trackingAreaRef: NSTrackingArea?
     private var isHovered = false
     private var isPressed = false
@@ -1782,8 +1898,9 @@ private final class PinStripHoverButton: NSView {
     }
     let isDestructiveAction: Bool
 
-    init(symbolName: String, tooltip: String, isDestructive: Bool) {
+    init(symbolName: String, tooltip: String, accessibilityTitle: String, isDestructive: Bool) {
         self.symbolName = symbolName
+        self.accessibleTitle = accessibilityTitle
         self.isDestructiveAction = isDestructive
         super.init(frame: .zero)
         wantsLayer = true
@@ -1792,6 +1909,23 @@ private final class PinStripHoverButton: NSView {
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override func isAccessibilityElement() -> Bool {
+        true
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? {
+        .button
+    }
+
+    override func accessibilityLabel() -> String? {
+        isActiveState ? "\(accessibleTitle)（已开启）" : accessibleTitle
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        onTrigger?()
+        return true
     }
 
     override func updateTrackingAreas() {
@@ -1913,7 +2047,7 @@ private final class PinActionStripBackdropView: NSView {
 
 final class PinActionStripView: NSVisualEffectView {
     private let backdropView = PinActionStripBackdropView()
-    private var buttonsByID: [PinActionButtonID: PinStripHoverButton] = [:]
+    private var buttonsByID: [PinActionButtonID: PinActionIconButton] = [:]
     private var targetVisibility = false
     private var lastMaskSize: NSSize = .zero
 
@@ -1941,9 +2075,10 @@ final class PinActionStripView: NSVisualEffectView {
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         for spec in buttons {
-            let button = PinStripHoverButton(
+            let button = PinActionIconButton(
                 symbolName: spec.symbolName,
                 tooltip: spec.tooltip,
+                accessibilityTitle: spec.accessibilityTitle,
                 isDestructive: spec.isDestructive
             )
             button.onTrigger = spec.action
@@ -1987,12 +2122,20 @@ final class PinActionStripView: NSVisualEffectView {
         }
     }
 
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        lastMaskSize = .zero
+        needsLayout = true
+        needsDisplay = true
+    }
+
     func setActive(_ active: Bool, for id: PinActionButtonID) {
         buttonsByID[id]?.isActiveState = active
     }
 
     func setVisible(_ visible: Bool, animated: Bool = true) {
-        if !animated {
+        let shouldAnimate = animated && !PinUtilities.shouldReduceMotion
+        if !shouldAnimate {
             targetVisibility = visible
             alphaValue = visible ? 1.0 : 0.0
             isHidden = !visible
@@ -2134,20 +2277,29 @@ final class PinHUDToastView: NSView {
         label.stringValue = message
         layoutSubtreeIfNeeded()
         isHidden = false
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.10
-            animator().alphaValue = 1.0
+        if PinUtilities.shouldReduceMotion {
+            alphaValue = 1.0
+        } else {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.10
+                animator().alphaValue = 1.0
+            }
         }
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = 0.18
-                self.animator().alphaValue = 0.0
-            }, completionHandler: { [weak self] in
-                if self?.alphaValue == 0.0 {
-                    self?.isHidden = true
-                }
-            })
+            if PinUtilities.shouldReduceMotion {
+                self.alphaValue = 0.0
+                self.isHidden = true
+            } else {
+                NSAnimationContext.runAnimationGroup({ ctx in
+                    ctx.duration = 0.18
+                    self.animator().alphaValue = 0.0
+                }, completionHandler: { [weak self] in
+                    if self?.alphaValue == 0.0 {
+                        self?.isHidden = true
+                    }
+                })
+            }
         }
         dismissWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)

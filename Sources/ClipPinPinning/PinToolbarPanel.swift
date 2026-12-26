@@ -5,6 +5,10 @@ import AppKit
 final class PinToolbarPanel: NSPanel {
     var onEscape: (() -> Bool)?
     var onShortcut: ((NSEvent) -> Bool)?
+    var onForwardKeyEquivalentToCanvas: ((NSEvent) -> Bool)?
+    var onForwardKeyDownToCanvas: ((NSEvent) -> Bool)?
+    var onForwardFlagsChangedToCanvas: ((NSEvent) -> Void)?
+    var onRestoreCanvasFocus: (() -> Void)?
 
     private weak var observedToolbarView: NSView?
     private weak var currentAnchorParent: NSWindow?
@@ -59,25 +63,85 @@ final class PinToolbarPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
+    private var hasActiveTextEditor: Bool {
+        firstResponder is NSText
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        super.sendEvent(event)
+        // After clicking any non-text toolbar control (tool icon, color swatch, stroke dot, slider),
+        // immediately restore first-responder focus to the parent Pin's annotation canvas so single-key
+        // shortcuts and arrow nudges fire seamlessly without an extra canvas click.
+        if event.type == .leftMouseUp && !hasActiveTextEditor {
+            onRestoreCanvasFocus?()
+        }
+    }
+
     override func cancelOperation(_ sender: Any?) {
+        if hasActiveTextEditor {
+            if let tv = firstResponder as? NSTextView, tv.hasMarkedText() {
+                super.cancelOperation(sender)
+                return
+            }
+            makeFirstResponder(nil)
+            onRestoreCanvasFocus?()
+            return
+        }
         if onEscape?() == true { return }
         super.cancelOperation(sender)
     }
 
     override func keyDown(with event: NSEvent) {
+        if hasActiveTextEditor {
+            if event.keyCode == 53 {
+                if let tv = firstResponder as? NSTextView, tv.hasMarkedText() {
+                    super.keyDown(with: event)
+                    return
+                }
+                makeFirstResponder(nil)
+                onRestoreCanvasFocus?()
+                return
+            }
+            if event.keyCode == 36 || event.keyCode == 76 {
+                if let tv = firstResponder as? NSTextView, tv.hasMarkedText() {
+                    super.keyDown(with: event)
+                    return
+                }
+                makeFirstResponder(nil)
+                onRestoreCanvasFocus?()
+                return
+            }
+            super.keyDown(with: event)
+            return
+        }
+
         if event.keyCode == 53, onEscape?() == true { return }
         if onShortcut?(event) == true { return }
+        if onForwardKeyDownToCanvas?(event) == true { return }
         super.keyDown(with: event)
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if hasActiveTextEditor {
+            return super.performKeyEquivalent(with: event)
+        }
         if event.keyCode == 53, onEscape?() == true {
             return true
         }
         if onShortcut?(event) == true {
             return true
         }
+        if onForwardKeyEquivalentToCanvas?(event) == true {
+            return true
+        }
         return super.performKeyEquivalent(with: event)
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        super.flagsChanged(with: event)
+        if !hasActiveTextEditor {
+            onForwardFlagsChangedToCanvas?(event)
+        }
     }
 
     func preferredToolbarSize() -> CGSize {
@@ -131,8 +195,6 @@ final class PinToolbarPanel: NSPanel {
         } else if aboveCandidateY + toolbarSize.height <= visible.maxY - safeMargin {
             visualY = max(aboveCandidateY, minVisualY)
         } else {
-            // Pin spans almost the full height of visibleFrame: dock inside bottom safe area
-            // while strictly respecting Dock and Menu Bar / Notch bounds.
             visualY = PinUtilities.clamp(
                 visible.minY + 12,
                 min: minVisualY,
