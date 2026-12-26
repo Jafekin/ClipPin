@@ -1279,4 +1279,196 @@ struct ClipPinAnnotationTests {
         let cgAfter = try #require(repAfterRelease.cgImage)
         #expect(changedPixelCount(between: cgDuring, and: cgAfter) > 40, "Expected visible dashed guide lines during drag to disappear after mouseUp")
     }
+
+    // MARK: - 10. Round 10: NSColorPanel Lifecycle Hygiene & Dual-Axis Bullseye Guide Contrast Audit
+
+    @MainActor
+    @Test("NSColorPanel target detaches and orders out on session teardown, toolbar unmount, and step-back without clobbering sibling sessions")
+    func colorPanelLifecycleHygieneAndOrphanPrevention() throws {
+        let base = makeTestImage(width: 400, height: 300, pattern: false)
+        let panel = NSColorPanel.shared
+        defer {
+            panel.setTarget(nil)
+            panel.setAction(nil)
+            panel.level = .floating
+            panel.orderOut(nil)
+        }
+
+        let hostWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 120),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        hostWindow.level = .screenSaver
+        let triggerBtn = NSButton(frame: NSRect(x: 10, y: 10, width: 26, height: 26))
+        hostWindow.contentView?.addSubview(triggerBtn)
+
+        // 1. Deinit teardown: sessionA opens NSColorPanel; an unrelated composite-only tempSession deallocating must NOT clobber sessionA;
+        //    then releasing sessionA detaches NSColorPanel.shared target, restores .floating level, and calls orderOut(nil).
+        weak var weakSessionA: AnnotationSessionController?
+        autoreleasepool {
+            let sessionA = AnnotationSessionController(baseImage: base, dpiScale: 2.0)
+            weakSessionA = sessionA
+            #expect(!sessionA.didOpenSharedColorPanel)
+
+            sessionA.toolbarDidRequestColorPanel(from: triggerBtn)
+            #expect(sessionA.didOpenSharedColorPanel)
+            #expect(AnnotationSessionController.currentTarget(of: panel) === sessionA)
+            #expect(panel.level.rawValue > NSWindow.Level.screenSaver.rawValue)
+
+            autoreleasepool {
+                let tempCompositeOnly = AnnotationSessionController(baseImage: base, dpiScale: 2.0, showCaptureActions: false)
+                _ = tempCompositeOnly.renderCompositeCGImage()
+                #expect(!tempCompositeOnly.didOpenSharedColorPanel)
+            }
+            #expect(AnnotationSessionController.currentTarget(of: panel) === sessionA, "Unrelated composite-only session deinit must not detach active color panel owner")
+        }
+        #expect(weakSessionA == nil, "Expected sessionA to deallocate cleanly without retain cycle")
+        #expect(AnnotationSessionController.currentTarget(of: panel) == nil, "Expected NSColorPanel target detached on session deinit")
+        #expect(!panel.isVisible, "Expected NSColorPanel ordered out when owning session deinitializes")
+        #expect(panel.level == .floating, "Expected NSColorPanel window level restored to .floating")
+
+        // 2. Toolbar unmount / step-back teardown while controller reference is still alive
+        let sessionB = AnnotationSessionController(baseImage: base, dpiScale: 2.0)
+        hostWindow.contentView?.addSubview(sessionB.toolbarView)
+        sessionB.toolbarDidRequestColorPanel(from: triggerBtn)
+        #expect(sessionB.didOpenSharedColorPanel)
+        #expect(AnnotationSessionController.currentTarget(of: panel) === sessionB)
+
+        // Unmounting toolbarView from hostWindow (as Pin/Capture teardown does) detaches and hides NSColorPanel immediately
+        sessionB.toolbarView.removeFromSuperview()
+        #expect(!sessionB.didOpenSharedColorPanel)
+        #expect(AnnotationSessionController.currentTarget(of: panel) == nil)
+        #expect(!panel.isVisible)
+
+        // Re-opening and stepping back via ESC (`deselectOrStepBack`) also dismisses & detaches NSColorPanel cleanly
+        hostWindow.contentView?.addSubview(sessionB.toolbarView)
+        sessionB.toolbarDidRequestColorPanel(from: triggerBtn)
+        #expect(sessionB.didOpenSharedColorPanel)
+        #expect(AnnotationSessionController.currentTarget(of: panel) === sessionB)
+        _ = sessionB.deselectOrStepBack()
+        #expect(!sessionB.didOpenSharedColorPanel)
+        #expect(AnnotationSessionController.currentTarget(of: panel) == nil)
+        #expect(!panel.isVisible)
+    }
+
+    @Test("Simultaneous dual-axis (vertical + horizontal) bullseye dashed guides render high contrast over both pure white (#FFFFFF) and dark (#141822) regions")
+    func dualAxisBullseyeMagneticGuidesContrastOnWhiteAndDarkBackgrounds() throws {
+        // 480 × 320 pt @ 1x -> split backdrop:
+        // Left half (x < 240) & Top-left quadrant: pure white #FFFFFF (255, 255, 255)
+        // Right half (x >= 240) & Bottom-right quadrant: deep dark #141822 (20, 24, 34)
+        let w = 480
+        let h = 320
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+        let ctx = CGContext(
+            data: nil,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: w * 4,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        )!
+        // Top-left & bottom-left + top band for vertical guide on white, bottom band on dark:
+        // Use diagonal / quadrant split around center (240, 160) so BOTH vertical (x=240) and horizontal (y=160) guides
+        // traverse pure white #FFFFFF segments AND dark #141822 segments!
+        // Specifically:
+        // - Top-left + Top-right (y in CG unflipped > 160, i.e., top half y_flipped < 160) for x < 260 is #FFFFFF,
+        //   and bottom-right / right side (x >= 260 or y_flipped >= 200) is #141822!
+        ctx.setFillColor(CGColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)) // #FFFFFF
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        // Paint right band (x >= 280, full height -> crossed by horizontal guide y=160) AND bottom band (y_cg < 100 -> y_flipped >= 220, full width -> crossed by vertical guide x=240) with #141822!
+        ctx.setFillColor(CGColor(srgbRed: 20.0 / 255.0, green: 24.0 / 255.0, blue: 34.0 / 255.0, alpha: 1.0)) // #141822
+        ctx.fill(CGRect(x: 280, y: 0, width: w - 280, height: h))
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: 100))
+        let splitImage = try #require(ctx.makeImage())
+
+        let controller = AnnotationSessionController(baseImage: splitImage, dpiScale: 1.0)
+        let canvas = try #require(controller.canvasView as? AnnotationCanvasView)
+        canvas.frame = CGRect(x: 0, y: 0, width: w, height: h)
+
+        // Small badge (radius = 12pt) initially at (0.30, 0.30), dragged within 2pt of canvas bullseye (0.50, 0.50) = (240, 160)
+        let badge = AnnotationItem(payload: .serial(
+            center: NormalizedPoint(x: 0.30, y: 0.30),
+            number: 1,
+            radiusPoints: 12.0,
+            color: .orange,
+            isFilled: true
+        ))
+        controller.canvasDidRequestCommitDocument(AnnotationDocument(items: [badge]))
+        controller.activeTool = .select
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: w, height: h),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = canvas
+
+        canvas.beginSelectInteraction(at: NormalizedPoint(x: 0.30, y: 0.30), optionHeld: false)
+        // Drag within 2pt of (240, 160): (241.8, 158.4) -> (0.50375, 0.495)
+        let nearBullseye = NormalizedPoint(x: 241.8 / Double(w), y: 158.4 / Double(h))
+        canvas.updateActiveDrag(rawNormPt: nearBullseye, shiftHeld: false, controlHeld: false)
+
+        // Verify simultaneous X + Y bullseye guides
+        #expect(canvas.activeAlignmentGuides.count == 2)
+        #expect(canvas.activeAlignmentGuides.contains { $0.axis == .vertical && abs($0.normalizedPosition - 0.5) < 1e-6 && $0.kind == .canvasCenter })
+        #expect(canvas.activeAlignmentGuides.contains { $0.axis == .horizontal && abs($0.normalizedPosition - 0.5) < 1e-6 && $0.kind == .canvasCenter })
+
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: w,
+            pixelsHigh: h,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: w * 4,
+            bitsPerPixel: 32
+        )!
+        rep.size = NSSize(width: w, height: h)
+        canvas.cacheDisplay(in: canvas.bounds, to: rep)
+        let screenCG = try #require(rep.cgImage)
+        let bytes = pixelBytes(of: screenCG)
+
+        func maxContrastDeltaInRegion(xRange: ClosedRange<Int>, yRange: ClosedRange<Int>, bg: (Int, Int, Int)) -> Int {
+            var best = 0
+            for y in yRange {
+                for x in xRange {
+                    let idx = (y * w + x) * 4
+                    let dr = abs(Int(bytes[idx]) - bg.0)
+                    let dg = abs(Int(bytes[idx + 1]) - bg.1)
+                    let db = abs(Int(bytes[idx + 2]) - bg.2)
+                    best = max(best, dr, dg, db)
+                }
+            }
+            return best
+        }
+
+        // 1. Horizontal guide (y ≈ 160) over pure white #FFFFFF (x = 30...160) AND over dark #141822 (x = 320...450)
+        let horizOnWhiteContrast = maxContrastDeltaInRegion(xRange: 30...160, yRange: 158...162, bg: (255, 255, 255))
+        let horizOnDarkContrast = maxContrastDeltaInRegion(xRange: 320...450, yRange: 158...162, bg: (20, 24, 34))
+        #expect(horizOnWhiteContrast >= 80, "Expected crisp horizontal guide contrast over #FFFFFF white (delta=\(horizOnWhiteContrast))")
+        #expect(horizOnDarkContrast >= 120, "Expected luminous horizontal cyan guide contrast over #141822 dark (delta=\(horizOnDarkContrast))")
+
+        // 2. Vertical guide (x ≈ 240) over pure white #FFFFFF (y = 20...110) AND over dark #141822 (y = 240...305)
+        let vertOnWhiteContrast = maxContrastDeltaInRegion(xRange: 238...242, yRange: 20...110, bg: (255, 255, 255))
+        let vertOnDarkContrast = maxContrastDeltaInRegion(xRange: 238...242, yRange: 240...305, bg: (20, 24, 34))
+        #expect(vertOnWhiteContrast >= 80, "Expected crisp vertical guide contrast over #FFFFFF white (delta=\(vertOnWhiteContrast))")
+        #expect(vertOnDarkContrast >= 120, "Expected luminous vertical cyan guide contrast over #141822 dark (delta=\(vertOnDarkContrast))")
+
+        // 3. Exported composite image NEVER bakes ephemeral alignment guides into the final screenshot
+        let exported = controller.renderCompositeCGImage()
+        let exportBytes = pixelBytes(of: exported)
+        let whiteIdx = (160 * w + 80) * 4
+        #expect(exportBytes[whiteIdx] == 255 && exportBytes[whiteIdx + 1] == 255 && exportBytes[whiteIdx + 2] == 255)
+        let darkIdx = (160 * w + 380) * 4
+        #expect(abs(Int(exportBytes[darkIdx]) - 20) <= 1 && abs(Int(exportBytes[darkIdx + 1]) - 24) <= 1 && abs(Int(exportBytes[darkIdx + 2]) - 34) <= 1)
+
+        canvas.endActiveDrag(rawNormPt: nearBullseye, shiftHeld: false, controlHeld: false)
+        #expect(canvas.activeAlignmentGuides.isEmpty)
+    }
 }

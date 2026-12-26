@@ -363,13 +363,14 @@ public final class AnnotationRenderer {
             let endPt: CGPoint
             switch guide.axis {
             case .vertical:
+                // Half-point alignment (`floor + 0.5`) lands a 1.0pt stroke on exact integer pixel boundaries at BOTH @1x and @2x Retina!
                 let rawX = CGFloat(guide.normalizedPosition) * targetSize.width
-                let x = min(max((rawX * 2.0).rounded() * 0.5, 0.5), targetSize.width - 0.5)
+                let x = min(max(floor(rawX) + 0.5, 0.5), targetSize.width - 0.5)
                 startPt = CGPoint(x: x, y: 0)
                 endPt = CGPoint(x: x, y: targetSize.height)
             case .horizontal:
                 let rawY = CGFloat(guide.normalizedPosition) * targetSize.height
-                let y = min(max((rawY * 2.0).rounded() * 0.5, 0.5), targetSize.height - 0.5)
+                let y = min(max(floor(rawY) + 0.5, 0.5), targetSize.height - 0.5)
                 startPt = CGPoint(x: 0, y: y)
                 endPt = CGPoint(x: targetSize.width, y: y)
             }
