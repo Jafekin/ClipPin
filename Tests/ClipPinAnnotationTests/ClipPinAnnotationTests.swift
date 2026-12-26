@@ -1471,4 +1471,220 @@ struct ClipPinAnnotationTests {
         canvas.endActiveDrag(rawNormPt: nearBullseye, shiftHeld: false, controlHeld: false)
         #expect(canvas.activeAlignmentGuides.isEmpty)
     }
+
+    // MARK: - 11. Round 11: Cmd+D Canvas Shortcut, Idempotent >=85% Auto-Mosaic Batch Redaction & Secondary Capsule VoiceOver Audit
+
+    @Test("Cmd+D duplicates selected item via AnnotationCanvasView key handling with edge-aware offset and single-step Undo/Redo")
+    func commandDCanvasShortcutAndChainedDuplicateUndoRedo() throws {
+        let base = makeTestImage(width: 400, height: 300, pattern: false)
+        let controller = AnnotationSessionController(baseImage: base, dpiScale: 2.0) // imagePointSize = 200 × 150
+        let canvas = try #require(controller.canvasView as? AnnotationCanvasView)
+
+        let rectItem = AnnotationItem(payload: .shape(
+            kind: .rectangle,
+            rect: NormalizedRect(x: 0.20, y: 0.25, width: 0.25, height: 0.20),
+            color: .red,
+            lineWidth: 3.0,
+            isFilled: false,
+            isRounded: true
+        ))
+        controller.canvasDidRequestCommitDocument(AnnotationDocument(items: [rectItem]))
+        controller.activeTool = .select
+
+        let cmdDEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.command],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "d",
+            charactersIgnoringModifiers: "d",
+            isARepeat: false,
+            keyCode: 2
+        ))
+
+        // No item selected -> Cmd+D is a clean no-op
+        controller.canvasDidSelectItem(nil)
+        #expect(!canvas.performKeyEquivalent(with: cmdDEvent))
+        #expect(controller.document.items.count == 1)
+
+        // Select item -> Cmd+D via performKeyEquivalent duplicates & selects the new clone
+        controller.canvasDidSelectItem(rectItem.id)
+        #expect(canvas.performKeyEquivalent(with: cmdDEvent))
+        #expect(controller.document.items.count == 2)
+        let clone1 = controller.document.items[1]
+        #expect(clone1.id != rectItem.id)
+        #expect(controller.selectedItemID == clone1.id)
+
+        // Second Cmd+D via keyDown chains offset cleanly from clone1 -> clone2
+        canvas.keyDown(with: cmdDEvent)
+        #expect(controller.document.items.count == 3)
+        let clone2 = controller.document.items[2]
+        #expect(clone2.id != clone1.id)
+        #expect(controller.selectedItemID == clone2.id)
+
+        if case let .shape(_, r0, _, _, _, _) = rectItem.payload,
+           case let .shape(_, r1, _, _, _, _) = clone1.payload,
+           case let .shape(_, r2, _, _, _, _) = clone2.payload {
+            #expect(r1.x > r0.x && r1.y > r0.y)
+            #expect(r2.x > r1.x && r2.y > r1.y)
+        } else {
+            Issue.record("Expected duplicated shape payloads")
+        }
+
+        // Single-step Undo/Redo per Cmd+D
+        controller.undo()
+        #expect(controller.document.items.count == 2)
+        controller.undo()
+        #expect(controller.document.items.count == 1)
+        controller.redo()
+        #expect(controller.document.items.count == 2)
+    }
+
+    @Test("Idempotent applyAutoMosaicAll skips OCR boxes >=85% covered by existing mosaicRects and commits batch in a single Undo step")
+    func idempotentBatchAutoMosaicSkipsCoveredBoxesAndSingleStepUndo() {
+        let base = makeTestImage(width: 600, height: 400, pattern: true)
+        let controller = AnnotationSessionController(baseImage: base, dpiScale: 2.0)
+
+        let boxCovered = AutoMosaicTextBox(
+            id: "ocr-covered",
+            rect: NormalizedRect(x: 0.10, y: 0.15, width: 0.20, height: 0.10),
+            text: "SECRET_KEY_1"
+        )
+        let boxPartial = AutoMosaicTextBox(
+            id: "ocr-partial",
+            rect: NormalizedRect(x: 0.10, y: 0.40, width: 0.20, height: 0.10),
+            text: "PARTIAL_KEY_2"
+        )
+        let boxUncovered = AutoMosaicTextBox(
+            id: "ocr-uncovered",
+            rect: NormalizedRect(x: 0.55, y: 0.65, width: 0.25, height: 0.10),
+            text: "TOKEN_3"
+        )
+        controller.setAutoMosaicBoxesForTesting([boxCovered, boxPartial, boxUncovered])
+
+        // Pre-existing manual mosaicRect covering 90% (>= 85%) of boxCovered (autoRedactionID == nil!),
+        // plus a partial manual mosaicRect covering only 40% (< 85%) of boxPartial.
+        let manual90Cover = AnnotationItem(payload: .mosaicRect(
+            rect: NormalizedRect(x: 0.10, y: 0.15, width: 0.18, height: 0.10), // 0.18 / 0.20 = 90%
+            mode: .pixelate,
+            strength: 18,
+            autoRedactionID: nil
+        ))
+        let manual40Cover = AnnotationItem(payload: .mosaicRect(
+            rect: NormalizedRect(x: 0.10, y: 0.40, width: 0.08, height: 0.10), // 0.08 / 0.20 = 40%
+            mode: .pixelate,
+            strength: 18,
+            autoRedactionID: nil
+        ))
+        controller.canvasDidRequestCommitDocument(AnnotationDocument(items: [manual90Cover, manual40Cover]))
+
+        // Verify >=85% covered box is already recognized as redacted
+        #expect(controller.autoMosaicRedactedIDs.contains("ocr-covered"))
+        #expect(!controller.autoMosaicRedactedIDs.contains("ocr-partial"))
+        #expect(!controller.autoMosaicRedactedIDs.contains("ocr-uncovered"))
+
+        // First "全部打码" click: skips boxCovered (>=85%) and adds ONLY boxPartial + boxUncovered in 1 undo step!
+        let firstAdded = controller.applyAutoMosaicAll()
+        #expect(firstAdded == 2, "Expected only the 2 boxes with <85% coverage to be added, got \(firstAdded)")
+        #expect(controller.document.items.count == 4)
+
+        // Second "全部打码" click: 100% idempotent (0 items added, no double-stacked blur layers, no extra undo step!)
+        controller.toolbarDidClickAutoMosaicAll()
+        let secondAdded = controller.applyAutoMosaicAll()
+        #expect(secondAdded == 0)
+        #expect(controller.document.items.count == 4)
+
+        // Single Cmd+Z / undo() reverts the entire batch back to the 2 manual mosaic items in ONE step!
+        controller.undo()
+        #expect(controller.document.items.count == 2)
+        #expect(controller.document.items[0].id == manual90Cover.id)
+        #expect(controller.document.items[1].id == manual40Cover.id)
+
+        controller.redo()
+        #expect(controller.document.items.count == 4)
+    }
+
+    @Test("Secondary capsule controls expose complete VoiceOver isAccessibilityElement, role, label, and value metadata across all sub-toolbars")
+    func secondaryCapsuleControlsExposeCompleteVoiceOverAccessibilityMetadata() throws {
+        let base = makeTestImage(width: 400, height: 300, pattern: false)
+        let controller = AnnotationSessionController(
+            baseImage: base,
+            dpiScale: 2.0,
+            showCaptureActions: true,
+            callbacks: AnnotationToolbarActionCallbacks(onFinishCopy: {}, onPinToScreen: {}, onSaveToFile: {}, onTriggerOCR: {}, onTriggerLongShot: {}, onCancel: {})
+        )
+        controller.setAutoMosaicBoxesForTesting([
+            AutoMosaicTextBox(id: "ocr-1", rect: NormalizedRect(x: 0.1, y: 0.2, width: 0.3, height: 0.1), text: "隐私文本")
+        ])
+
+        var sawSegment = false
+        var sawSlider = false
+        var sawPillButton = false
+        var sawColorSwatch = false
+        var sawStrokeDot = false
+        var sawWatermarkTextField = false
+
+        func auditSecondaryControls(in root: NSView, toolDescription: String) {
+            if root.isAccessibilityElement() {
+                let role = root.accessibilityRole()
+                let label = (root.accessibilityLabel() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let valStr = String(describing: root.accessibilityValue() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                #expect(role != nil, "Missing accessibilityRole on \(type(of: root)) in \(toolDescription)")
+                #expect(!label.isEmpty, "Empty accessibilityLabel on \(type(of: root)) in \(toolDescription)")
+                #expect(!valStr.isEmpty && valStr != "nil", "Empty accessibilityValue on \(type(of: root)) in \(toolDescription)")
+
+                if root is ToolbarSegmentControl {
+                    sawSegment = true
+                    #expect(role == .button)
+                } else if root is ToolbarContinuousSlider {
+                    sawSlider = true
+                    #expect(role == .slider)
+                } else if root is ToolbarPillButton {
+                    sawPillButton = true
+                    #expect(role == .button)
+                } else if root is ColorSwatchButton {
+                    sawColorSwatch = true
+                    #expect(role == .button)
+                } else if root is StrokeWidthDotButton {
+                    sawStrokeDot = true
+                    #expect(role == .button)
+                } else if root is NSTextField, (root as? NSTextField)?.isEditable == true {
+                    sawWatermarkTextField = true
+                    #expect(role == .textField)
+                }
+            }
+            for child in root.subviews {
+                auditSecondaryControls(in: child, toolDescription: toolDescription)
+            }
+        }
+
+        let toolbar = controller.toolbarView
+        for tool in AnnotationToolKind.allCases where tool != .select {
+            controller.activeTool = tool
+            toolbar.layoutSubtreeIfNeeded()
+            let secondaryCapsule = try #require(toolbar.subviews.dropFirst().first)
+            #expect(!secondaryCapsule.isHidden)
+            auditSecondaryControls(in: secondaryCapsule, toolDescription: "\(tool)")
+        }
+
+        // Also audit .select with a selected shape item
+        let sampleShape = AnnotationItem(payload: .shape(
+            kind: .rectangle,
+            rect: NormalizedRect(x: 0.2, y: 0.2, width: 0.3, height: 0.3),
+            color: .red,
+            lineWidth: 4.0,
+            isFilled: true,
+            isRounded: true
+        ))
+        controller.canvasDidRequestCommitDocument(AnnotationDocument(items: [sampleShape]))
+        controller.activeTool = .select
+        controller.canvasDidSelectItem(sampleShape.id)
+        toolbar.layoutSubtreeIfNeeded()
+        let selectedSecondary = try #require(toolbar.subviews.dropFirst().first)
+        auditSecondaryControls(in: selectedSecondary, toolDescription: "select(shape)")
+
+        #expect(sawSegment && sawSlider && sawPillButton && sawColorSwatch && sawStrokeDot && sawWatermarkTextField)
+    }
 }
