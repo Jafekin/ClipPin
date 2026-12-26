@@ -582,6 +582,123 @@ public final class ClipPinStorage {
         }
     }
 
+    public func fetchClosedPins(limit: Int = 10) -> [ClosedPinRecord] {
+        guard limit > 0 else { return [] }
+        let clampedLimit = min(limit, Int(Int32.max))
+        return queue.sync {
+            guard let db else { return [] }
+            let sql = """
+            SELECT id, is_text_pin, text_content, image_rel_path, annotation_json,
+                   frame_origin_x, frame_origin_y, frame_width, frame_height,
+                   zoom_scale, opacity, closed_at
+            FROM closed_pins
+            ORDER BY closed_at DESC, id DESC
+            LIMIT ?;
+            """
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+                return []
+            }
+            defer { sqlite3_finalize(stmt) }
+            sqlite3_bind_int(stmt, 1, Int32(clampedLimit))
+
+            var results: [ClosedPinRecord] = []
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                results.append(readClosedPin(from: stmt))
+            }
+            return results
+        }
+    }
+
+    @discardableResult
+    public func promoteClosedPinToMostRecent(id: Int64) -> Bool {
+        guard !isIsolatedPreviewMode else { return false }
+        return queue.sync {
+            guard let db else { return false }
+
+            var existsStmt: OpaquePointer?
+            guard sqlite3_prepare_v2(
+                db,
+                "SELECT 1 FROM closed_pins WHERE id = ? LIMIT 1;",
+                -1,
+                &existsStmt,
+                nil
+            ) == SQLITE_OK, let existsStmt else {
+                return false
+            }
+            sqlite3_bind_int64(existsStmt, 1, id)
+            let exists = (sqlite3_step(existsStmt) == SQLITE_ROW)
+            sqlite3_finalize(existsStmt)
+            guard exists else { return false }
+
+            var maxClosedAt: Double = 0
+            var maxStmt: OpaquePointer?
+            if sqlite3_prepare_v2(
+                db,
+                "SELECT COALESCE(MAX(closed_at), 0) FROM closed_pins;",
+                -1,
+                &maxStmt,
+                nil
+            ) == SQLITE_OK, let maxStmt {
+                if sqlite3_step(maxStmt) == SQLITE_ROW {
+                    maxClosedAt = sqlite3_column_double(maxStmt, 0)
+                }
+                sqlite3_finalize(maxStmt)
+            }
+
+            let promotedTimestamp = max(Date().timeIntervalSince1970, maxClosedAt + 0.001)
+            var updateStmt: OpaquePointer?
+            guard sqlite3_prepare_v2(
+                db,
+                "UPDATE closed_pins SET closed_at = ? WHERE id = ?;",
+                -1,
+                &updateStmt,
+                nil
+            ) == SQLITE_OK, let updateStmt else {
+                return false
+            }
+            defer { sqlite3_finalize(updateStmt) }
+            sqlite3_bind_double(updateStmt, 1, promotedTimestamp)
+            sqlite3_bind_int64(updateStmt, 2, id)
+            guard sqlite3_step(updateStmt) == SQLITE_DONE else { return false }
+            return sqlite3_changes(db) > 0
+        }
+    }
+
+    public func clearClosedPins() {
+        guard !isIsolatedPreviewMode else { return }
+        queue.sync {
+            guard let db else { return }
+            var candidates: [String] = []
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(
+                db,
+                "SELECT image_rel_path FROM closed_pins WHERE image_rel_path IS NOT NULL;",
+                -1,
+                &stmt,
+                nil
+            ) == SQLITE_OK, let stmt {
+                while sqlite3_step(stmt) == SQLITE_ROW {
+                    if let relPath = columnText(stmt, index: 0), !relPath.isEmpty {
+                        candidates.append(relPath)
+                    }
+                }
+                sqlite3_finalize(stmt)
+            }
+
+            execSQL("DELETE FROM closed_pins;", db: db)
+            cleanupOrphanFilesLocked(candidates: candidates, db: db)
+        }
+    }
+
+    public func closedPinImagePixelSize(_ record: ClosedPinRecord) -> (width: Int, height: Int)? {
+        guard !record.isTextPin, let relPath = record.imageRelPath, !relPath.isEmpty else {
+            return nil
+        }
+        let url = resolveStorageFileURL(for: relPath)
+        return ImageCodec.imagePixelSize(at: url)
+    }
+
     // MARK: - SQLite Internals
 
     private func openDatabaseAndCreateSchema() {

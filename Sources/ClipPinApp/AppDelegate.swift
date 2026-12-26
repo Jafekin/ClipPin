@@ -413,6 +413,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         statusMenu.addItem(restoreItem)
 
+        if closedCount > 0 {
+            let archivedItem = NSMenuItem(
+                title: "最近归档贴图（\(closedCount)）",
+                action: nil,
+                keyEquivalent: ""
+            )
+            archivedItem.image = menuSymbolImage("clock.arrow.circlepath")
+            archivedItem.submenu = buildArchivedPinsSubmenu(totalClosedCount: closedCount)
+            statusMenu.addItem(archivedItem)
+        }
+
         let unlockTitle = lockedCount > 0 ? "解锁全部鼠标穿透贴图（\(lockedCount)）" : "解锁全部鼠标穿透贴图"
         let unlockItem = makeSimpleItem(
             title: unlockTitle,
@@ -560,6 +571,137 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func handleRestoreLastClosedPin() {
         PinWindowManager.shared.restoreLastClosedPin()
+    }
+
+    @objc private func handleRestoreArchivedPin(_ sender: NSMenuItem) {
+        guard !isIsolatedMode else { return }
+        guard let idNumber = sender.representedObject as? NSNumber else { return }
+        let pinID = idNumber.int64Value
+        guard ClipPinStorage.shared.promoteClosedPinToMostRecent(id: pinID) else { return }
+        PinWindowManager.shared.restoreLastClosedPin()
+    }
+
+    @objc private func handleClearClosedPins() {
+        guard !isIsolatedMode else { return }
+        ClipPinStorage.shared.clearClosedPins()
+        settingsController?.viewModel.refreshRuntimeMetrics()
+    }
+
+    private func buildArchivedPinsSubmenu(totalClosedCount: Int) -> NSMenu {
+        let submenu = NSMenu(title: "最近归档贴图")
+        submenu.autoenablesItems = false
+
+        let archivedPins = ClipPinStorage.shared.fetchClosedPins(limit: 8)
+        let now = Date()
+
+        for pin in archivedPins {
+            let title = formattedArchivedPinTitle(pin, now: now)
+            let symbol = pin.isTextPin ? "doc.text" : "photo"
+            let item = NSMenuItem(
+                title: title,
+                action: #selector(handleRestoreArchivedPin(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.isEnabled = true
+            item.image = menuSymbolImage(symbol)
+            item.representedObject = NSNumber(value: pin.id)
+            item.toolTip = formattedArchivedPinTooltip(pin)
+            submenu.addItem(item)
+        }
+
+        if totalClosedCount > archivedPins.count {
+            let moreItem = NSMenuItem(
+                title: "仅显示最近 \(archivedPins.count) 条（共 \(totalClosedCount) 条归档）",
+                action: nil,
+                keyEquivalent: ""
+            )
+            moreItem.isEnabled = false
+            submenu.addItem(moreItem)
+        }
+
+        submenu.addItem(.separator())
+
+        let clearItem = makeSimpleItem(
+            title: "清空归档记录",
+            symbol: "trash",
+            action: #selector(handleClearClosedPins),
+            enabled: true
+        )
+        submenu.addItem(clearItem)
+        return submenu
+    }
+
+    private func formattedArchivedPinTitle(_ pin: ClosedPinRecord, now: Date) -> String {
+        let relTime = Self.relativeClosedTimeDescription(from: pin.closedAt, relativeTo: now)
+        if pin.isTextPin {
+            let collapsed = (pin.textContent ?? "")
+                .components(separatedBy: .whitespacesAndNewlines)
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+            let snippet: String
+            if collapsed.isEmpty {
+                snippet = "空白文本贴图"
+            } else if collapsed.count > 26 {
+                snippet = String(collapsed.prefix(26)) + "…"
+            } else {
+                snippet = collapsed
+            }
+            return "\(snippet) · \(relTime)"
+        }
+
+        let dimensionSummary: String
+        if let px = ClipPinStorage.shared.closedPinImagePixelSize(pin) {
+            dimensionSummary = "图片 \(px.width)×\(px.height) px"
+        } else if pin.frameWidth > 0, pin.frameHeight > 0 {
+            let fw = max(1, Int(pin.frameWidth.rounded()))
+            let fh = max(1, Int(pin.frameHeight.rounded()))
+            dimensionSummary = "图片 \(fw)×\(fh) pt"
+        } else {
+            dimensionSummary = "图片贴图"
+        }
+
+        let hasAnnotations = (pin.annotationJSON?.isEmpty == false)
+        if hasAnnotations {
+            return "\(dimensionSummary) · 含标注 · \(relTime)"
+        }
+        return "\(dimensionSummary) · \(relTime)"
+    }
+
+    private func formattedArchivedPinTooltip(_ pin: ClosedPinRecord) -> String {
+        if pin.isTextPin {
+            let trimmed = (pin.textContent ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return "点击恢复该文本贴图" }
+            if trimmed.count > 220 {
+                return String(trimmed.prefix(220)) + "…"
+            }
+            return trimmed
+        }
+        let fw = max(1, Int(pin.frameWidth.rounded()))
+        let fh = max(1, Int(pin.frameHeight.rounded()))
+        let zoomPercent = Int((pin.zoomScale * 100.0).rounded())
+        let opacityPercent = Int((pin.opacity * 100.0).rounded())
+        return "窗口尺寸 \(fw)×\(fh) pt · 缩放 \(zoomPercent)% · 不透明度 \(opacityPercent)%"
+    }
+
+    private static func relativeClosedTimeDescription(from date: Date, relativeTo now: Date) -> String {
+        let elapsed = max(0, now.timeIntervalSince(date))
+        if elapsed < 45 {
+            return "刚刚"
+        }
+        if elapsed < 3600 {
+            return "\(max(1, Int(elapsed / 60))) 分钟前"
+        }
+        if elapsed < 86_400 {
+            return "\(max(1, Int(elapsed / 3600))) 小时前"
+        }
+        if elapsed < 86_400 * 7 {
+            return "\(max(1, Int(elapsed / 86_400))) 天前"
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "MM-dd HH:mm"
+        return formatter.string(from: date)
     }
 
     @objc private func handleUnlockAllClickThrough() {

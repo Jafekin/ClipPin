@@ -593,4 +593,106 @@ final class ClipPinCoreTests {
         }
         #expect(fallbackOnTimeout)
     }
+
+    @Test func closedPinsSelectiveFetchPromoteAndClearOrphanCleanup() throws {
+        // 1. Create an orphan-candidate pin-only image AND a clipboard-referenced image.
+        let orphanCG = makeSolidImage(width: 240, height: 150, r: 0.85, g: 0.25, b: 0.35)
+        let orphanRelPath = try #require(storage.storeImageFileForPin(cgImage: orphanCG, dpiScale: 2.0))
+        let orphanFileURL = tempDir.appendingPathComponent(orphanRelPath)
+        #expect(FileManager.default.fileExists(atPath: orphanFileURL.path))
+
+        let sharedCG = makeSolidImage(width: 180, height: 120, r: 0.15, g: 0.70, b: 0.45)
+        let sharedClipItem = try #require(storage.storeImage(sharedCG, dpiScale: 2.0, triggerAutoOCR: false))
+        let sharedRelPath = try #require(sharedClipItem.imageRelPath)
+        let sharedFileURL = tempDir.appendingPathComponent(sharedRelPath)
+        #expect(FileManager.default.fileExists(atPath: sharedFileURL.path))
+
+        // 2. Push 3 closed pins in chronological order (oldest -> newest).
+        storage.pushClosedPin(
+            ClosedPinRecord(
+                isTextPin: false,
+                imageRelPath: orphanRelPath,
+                annotationJSON: Data("{\"items\":[1]}".utf8),
+                frameOriginX: 20,
+                frameOriginY: 40,
+                frameWidth: 120,
+                frameHeight: 75,
+                zoomScale: 1.0,
+                opacity: 1.0,
+                closedAt: Date(timeIntervalSince1970: 2_000)
+            )
+        )
+        storage.pushClosedPin(
+            ClosedPinRecord(
+                isTextPin: true,
+                textContent: "second-archived-text-pin",
+                frameOriginX: 60,
+                frameOriginY: 80,
+                frameWidth: 260,
+                frameHeight: 110,
+                zoomScale: 1.0,
+                opacity: 0.9,
+                closedAt: Date(timeIntervalSince1970: 2_010)
+            )
+        )
+        storage.pushClosedPin(
+            ClosedPinRecord(
+                isTextPin: false,
+                imageRelPath: sharedRelPath,
+                frameOriginX: 100,
+                frameOriginY: 120,
+                frameWidth: 180,
+                frameHeight: 120,
+                zoomScale: 1.25,
+                opacity: 0.95,
+                closedAt: Date(timeIntervalSince1970: 2_020)
+            )
+        )
+
+        // 3. Verify fetchClosedPins ordering (newest first), limit clamping, and header pixel dimensions.
+        #expect(storage.fetchClosedPins(limit: 0).isEmpty)
+        let topTwo = storage.fetchClosedPins(limit: 2)
+        #expect(topTwo.count == 2)
+        #expect(topTwo[0].imageRelPath == sharedRelPath)
+        #expect(topTwo[1].textContent == "second-archived-text-pin")
+
+        let allThree = storage.fetchClosedPins(limit: 10)
+        #expect(allThree.count == 3)
+        let oldestPin = allThree[2]
+        let middleTextPin = allThree[1]
+        let newestSharedPin = allThree[0]
+        #expect(oldestPin.imageRelPath == orphanRelPath)
+
+        let orphanPixelSize = try #require(storage.closedPinImagePixelSize(oldestPin))
+        #expect(orphanPixelSize.width == 240)
+        #expect(orphanPixelSize.height == 150)
+        #expect(storage.closedPinImagePixelSize(middleTextPin) == nil)
+
+        // 4. Promote middle archived pin (`middleTextPin`) to most recent and verify popLastClosedPin pops it!
+        #expect(!storage.promoteClosedPinToMostRecent(id: 999_999))
+        #expect(storage.promoteClosedPinToMostRecent(id: middleTextPin.id))
+
+        let reordered = storage.fetchClosedPins(limit: 10)
+        #expect(reordered.map(\.id) == [middleTextPin.id, newestSharedPin.id, oldestPin.id])
+
+        let selectivelyPopped = try #require(storage.popLastClosedPin())
+        #expect(selectivelyPopped.id == middleTextPin.id)
+        #expect(selectivelyPopped.textContent == "second-archived-text-pin")
+        #expect(storage.closedPinsCount() == 2)
+
+        // 5. Verify isolated preview mode blocks promoteClosedPinToMostRecent & clearClosedPins.
+        storage.isIsolatedPreviewMode = true
+        #expect(!storage.promoteClosedPinToMostRecent(id: oldestPin.id))
+        storage.clearClosedPins()
+        #expect(storage.closedPinsCount() == 2)
+        storage.isIsolatedPreviewMode = false
+
+        // 6. Verify clearClosedPins empties closed_pins, deletes unreferenced orphan image file,
+        //    and preserves image file still referenced by clipboard_items!
+        storage.clearClosedPins()
+        #expect(storage.closedPinsCount() == 0)
+        #expect(storage.fetchClosedPins().isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: orphanFileURL.path))
+        #expect(FileManager.default.fileExists(atPath: sharedFileURL.path))
+    }
 }
