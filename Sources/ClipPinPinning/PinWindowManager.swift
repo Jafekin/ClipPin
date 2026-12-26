@@ -10,6 +10,14 @@ public final class PinWindowManager: ObservableObject {
     @Published public private(set) var arePinsHidden: Bool = false
     @Published public private(set) var lockedClickThroughCount: Int = 0
 
+    public var closedPinCount: Int {
+        ClipPinStorage.shared.closedPinsCount()
+    }
+
+    public var activePinPanels: [NSPanel] {
+        controllers.map(\.panel)
+    }
+
     private var controllers: [PinPanelController] = []
     private var cascadeIndex: Int = 0
 
@@ -38,15 +46,41 @@ public final class PinWindowManager: ObservableObject {
 
     public func pinText(_ text: String, initialScreenPoint: CGPoint? = nil) {
         runOnMain {
-            let trimmed = text
             let frame = PinUtilities.initialTextPlacement(
-                text: trimmed,
+                text: text,
                 near: initialScreenPoint,
                 cascadeIndex: self.cascadeIndex
             )
             self.cascadeIndex += 1
             self.attachController(
-                payload: .text(trimmed),
+                payload: .text(text),
+                frame: frame,
+                zoom: 1.0,
+                opacity: 1.0
+            )
+        }
+    }
+
+    public func pinText(_ text: String, initialScreenFrame: CGRect?) {
+        runOnMain {
+            let frame: CGRect
+            if let initialScreenFrame {
+                frame = CGRect(
+                    x: initialScreenFrame.origin.x,
+                    y: initialScreenFrame.origin.y,
+                    width: max(PinConstants.minPinDimension, initialScreenFrame.width),
+                    height: max(PinConstants.minPinDimension, initialScreenFrame.height)
+                )
+            } else {
+                frame = PinUtilities.initialTextPlacement(
+                    text: text,
+                    near: nil,
+                    cascadeIndex: self.cascadeIndex
+                )
+                self.cascadeIndex += 1
+            }
+            self.attachController(
+                payload: .text(text),
                 frame: frame,
                 zoom: 1.0,
                 opacity: 1.0
@@ -121,12 +155,20 @@ public final class PinWindowManager: ObservableObject {
                 restored = false
                 return
             }
-            let frame = CGRect(
+            let rawFrame = CGRect(
                 x: record.frameOriginX,
                 y: record.frameOriginY,
                 width: max(PinConstants.minPinDimension, record.frameWidth),
                 height: max(PinConstants.minPinDimension, record.frameHeight)
             )
+            let screen = PinUtilities.bestScreen(for: rawFrame)
+            let clampedOrigin = PinUtilities.clampedOrigin(
+                rawFrame.origin,
+                size: rawFrame.size,
+                within: screen.visibleFrame,
+                margin: 4
+            )
+            let frame = CGRect(origin: clampedOrigin, size: rawFrame.size)
             let opacity = PinUtilities.clamp(CGFloat(record.opacity), min: PinConstants.minOpacity, max: PinConstants.maxOpacity)
             let zoom = PinUtilities.clamp(CGFloat(record.zoomScale), min: PinConstants.minZoom, max: PinConstants.maxZoom)
 
@@ -194,6 +236,14 @@ public final class PinWindowManager: ObservableObject {
 
     // MARK: - Internal Helpers
 
+    private func siblingVisibleFrames(excluding target: PinPanelController) -> [CGRect] {
+        guard !arePinsHidden else { return [] }
+        return controllers.compactMap { candidate in
+            guard candidate !== target, candidate.panel.isVisible else { return nil }
+            return candidate.panel.frame
+        }
+    }
+
     private func createImagePin(
         baseImage: CGImage,
         dpiScale: CGFloat,
@@ -251,7 +301,6 @@ public final class PinWindowManager: ObservableObject {
         zoom: CGFloat,
         opacity: CGFloat
     ) {
-        // Ensure pins become visible again if user actively adds a new pin while hidden
         if arePinsHidden {
             arePinsHidden = false
             for existing in controllers {
@@ -264,6 +313,9 @@ public final class PinWindowManager: ObservableObject {
             initialFrame: frame,
             initialZoom: zoom,
             initialOpacity: opacity,
+            siblingFramesProvider: { [weak self] requester in
+                self?.siblingVisibleFrames(excluding: requester) ?? []
+            },
             onClose: { [weak self] closedController, pushToClosedStack in
                 self?.handlePinClosed(closedController, pushToClosedStack: pushToClosedStack)
             },
