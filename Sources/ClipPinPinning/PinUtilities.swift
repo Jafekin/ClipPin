@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
+import ClipPinAnnotation
 
 enum PinConstants {
     static let minZoom: CGFloat = 0.10
@@ -772,5 +773,237 @@ enum PinUtilities {
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "HH:mm:ss"
         return formatter.string(from: Date())
+    }
+
+    // MARK: - Lossless 90° Image & Vector Annotation Rotation
+
+    /// Losslessly rotates `cgImage` by exact 90° clockwise or counter-clockwise pixel transposition.
+    static func rotateCGImage90(_ cgImage: CGImage, clockwise: Bool) -> CGImage? {
+        let srcW = cgImage.width
+        let srcH = cgImage.height
+        guard srcW >= 1, srcH >= 1 else { return nil }
+
+        let dstW = srcH
+        let dstH = srcW
+        let colorSpace: CGColorSpace = {
+            if let cs = cgImage.colorSpace, cs.model == .rgb {
+                return cs
+            }
+            return CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        }()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+
+        guard let ctx = CGContext(
+            data: nil,
+            width: dstW,
+            height: dstH,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else {
+            return nil
+        }
+
+        ctx.interpolationQuality = .none
+        ctx.setAllowsAntialiasing(false)
+        ctx.setShouldAntialias(false)
+
+        // Exact integer-coefficient orthonormal transform (zero sin/cos floating-point drift):
+        // Bottom-left CGContext space:
+        //   CW:  (x, y) -> (y, srcW - x)
+        //   CCW: (x, y) -> (srcH - y, x)
+        let transform: CGAffineTransform
+        if clockwise {
+            transform = CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: CGFloat(srcW))
+        } else {
+            transform = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: CGFloat(srcH), ty: 0)
+        }
+        ctx.concatenate(transform)
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: srcW, height: srcH))
+        return ctx.makeImage()
+    }
+
+    /// Rotates a top-left-origin normalized point `(0...1, 0...1)` by 90°.
+    /// - Clockwise: `(x, y) -> (1 - y, x)`
+    /// - Counter-clockwise: `(x, y) -> (y, 1 - x)`
+    static func rotateNormalizedPoint(_ point: NormalizedPoint, clockwise: Bool) -> NormalizedPoint {
+        if clockwise {
+            return NormalizedPoint(x: 1.0 - point.y, y: point.x)
+        } else {
+            return NormalizedPoint(x: point.y, y: 1.0 - point.x)
+        }
+    }
+
+    /// Rotates a top-left-origin normalized rectangle by 90°, swapping normalized `width` and `height`.
+    static func rotateNormalizedRect(_ rect: NormalizedRect, clockwise: Bool) -> NormalizedRect {
+        let s = rect.standardized
+        if clockwise {
+            return NormalizedRect(
+                x: 1.0 - (s.y + s.height),
+                y: s.x,
+                width: s.height,
+                height: s.width
+            )
+        } else {
+            return NormalizedRect(
+                x: s.y,
+                y: 1.0 - (s.x + s.width),
+                width: s.height,
+                height: s.width
+            )
+        }
+    }
+
+    /// Transforms every vector item in `AnnotationDocument` around a 90° rotation without flattening.
+    static func rotateAnnotationDocument90(
+        _ document: AnnotationDocument,
+        clockwise: Bool,
+        oldImagePointSize: CGSize? = nil
+    ) -> AnnotationDocument {
+        guard !document.items.isEmpty else { return document }
+        let rotatedItems = document.items.map { item -> AnnotationItem in
+            let nextPayload: AnnotationItemPayload
+            switch item.payload {
+            case let .shape(kind, rect, color, lineWidth, isFilled, isRounded):
+                nextPayload = .shape(
+                    kind: kind,
+                    rect: rotateNormalizedRect(rect, clockwise: clockwise),
+                    color: color,
+                    lineWidth: lineWidth,
+                    isFilled: isFilled,
+                    isRounded: isRounded
+                )
+
+            case let .spotlight(mode, rect, color, opacity, isRounded):
+                nextPayload = .spotlight(
+                    mode: mode,
+                    rect: rotateNormalizedRect(rect, clockwise: clockwise),
+                    color: color,
+                    opacity: opacity,
+                    isRounded: isRounded
+                )
+
+            case let .arrow(start, end, color, lineWidth, hasArrowhead):
+                nextPayload = .arrow(
+                    start: rotateNormalizedPoint(start, clockwise: clockwise),
+                    end: rotateNormalizedPoint(end, clockwise: clockwise),
+                    color: color,
+                    lineWidth: lineWidth,
+                    hasArrowhead: hasArrowhead
+                )
+
+            case let .polyline(points, color, lineWidth, hasArrowhead):
+                nextPayload = .polyline(
+                    points: points.map { rotateNormalizedPoint($0, clockwise: clockwise) },
+                    color: color,
+                    lineWidth: lineWidth,
+                    hasArrowhead: hasArrowhead
+                )
+
+            case let .stroke(points, isMarker, color, lineWidth):
+                nextPayload = .stroke(
+                    points: points.map { rotateNormalizedPoint($0, clockwise: clockwise) },
+                    isMarker: isMarker,
+                    color: color,
+                    lineWidth: lineWidth
+                )
+
+            case let .magnifier(
+                sourceCenter,
+                sourceRadiusRatio,
+                lensCenter,
+                lensRadiusRatio,
+                zoom,
+                shape,
+                borderColor,
+                borderWidth
+            ):
+                nextPayload = .magnifier(
+                    sourceCenter: rotateNormalizedPoint(sourceCenter, clockwise: clockwise),
+                    sourceRadiusRatio: sourceRadiusRatio,
+                    lensCenter: rotateNormalizedPoint(lensCenter, clockwise: clockwise),
+                    lensRadiusRatio: lensRadiusRatio,
+                    zoom: zoom,
+                    shape: shape,
+                    borderColor: borderColor,
+                    borderWidth: borderWidth
+                )
+
+            case let .text(origin, text, fontSize, isBold, color, hasPillBackground):
+                let rotatedOrigin: NormalizedPoint
+                if let oldSize = oldImagePointSize, oldSize.width > 4, oldSize.height > 4 {
+                    let font = NSFont.systemFont(
+                        ofSize: max(8.0, CGFloat(fontSize)),
+                        weight: isBold ? .bold : .medium
+                    )
+                    let rawTextSize = (text as NSString).size(withAttributes: [.font: font])
+                    let padX: CGFloat = hasPillBackground ? max(8.0, CGFloat(fontSize) * 0.45) : 2.0
+                    let padY: CGFloat = hasPillBackground ? max(4.0, CGFloat(fontSize) * 0.24) : 1.0
+                    let boxW = Double(rawTextSize.width + padX * 2.0)
+                    let boxH = Double(rawTextSize.height + padY * 2.0)
+                    let oldW = Double(oldSize.width)
+                    let oldH = Double(oldSize.height)
+                    let newW = oldH
+                    let newH = oldW
+
+                    let oldCenter = NormalizedPoint(
+                        x: origin.x + 0.5 * (boxW / oldW),
+                        y: origin.y + 0.5 * (boxH / oldH)
+                    )
+                    let newCenter = rotateNormalizedPoint(oldCenter, clockwise: clockwise)
+                    let unclampedX = newCenter.x - 0.5 * (boxW / newW)
+                    let unclampedY = newCenter.y - 0.5 * (boxH / newH)
+                    let maxX = max(0.0, 1.0 - min(1.0, boxW / newW))
+                    let maxY = max(0.0, 1.0 - min(1.0, boxH / newH))
+                    rotatedOrigin = NormalizedPoint(
+                        x: min(max(unclampedX, 0.0), maxX),
+                        y: min(max(unclampedY, 0.0), maxY)
+                    )
+                } else {
+                    rotatedOrigin = rotateNormalizedPoint(origin, clockwise: clockwise).clamped()
+                }
+                nextPayload = .text(
+                    origin: rotatedOrigin,
+                    text: text,
+                    fontSize: fontSize,
+                    isBold: isBold,
+                    color: color,
+                    hasPillBackground: hasPillBackground
+                )
+
+            case let .serial(center, number, radiusPoints, color, isFilled):
+                nextPayload = .serial(
+                    center: rotateNormalizedPoint(center, clockwise: clockwise),
+                    number: number,
+                    radiusPoints: radiusPoints,
+                    color: color,
+                    isFilled: isFilled
+                )
+
+            case let .mosaicRect(rect, mode, strength, autoRedactionID):
+                nextPayload = .mosaicRect(
+                    rect: rotateNormalizedRect(rect, clockwise: clockwise),
+                    mode: mode,
+                    strength: strength,
+                    autoRedactionID: autoRedactionID
+                )
+
+            case let .mosaicBrush(points, mode, strength, brushWidth):
+                nextPayload = .mosaicBrush(
+                    points: points.map { rotateNormalizedPoint($0, clockwise: clockwise) },
+                    mode: mode,
+                    strength: strength,
+                    brushWidth: brushWidth
+                )
+            }
+            return AnnotationItem(id: item.id, payload: nextPayload)
+        }
+
+        return AnnotationDocument(
+            items: rotatedItems,
+            watermark: document.watermark,
+            serialNextNumber: document.serialNextNumber
+        )
     }
 }
