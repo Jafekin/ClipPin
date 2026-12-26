@@ -555,6 +555,10 @@ final class LongShotController: NSObject {
         controlPanel?.contentView
     }
 
+    func setPausedForShowcase() {
+        pauseStitchLoop(reachedCap: false)
+    }
+
     func start(screenRect: CGRect, initialImage: CGImage, screen: NSScreen, dpiScale: CGFloat) {
         stopAndCleanup()
 
@@ -767,8 +771,12 @@ final class LongShotController: NSObject {
         previewContainer.translatesAutoresizingMaskIntoConstraints = false
 
         let imgView = NSImageView()
-        imgView.imageScaling = .scaleProportionallyDown
+        imgView.imageScaling = .scaleProportionallyUpOrDown
         imgView.imageAlignment = .alignTop
+        imgView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        imgView.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        imgView.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        imgView.setContentHuggingPriority(.defaultLow, for: .vertical)
         imgView.image = makeThumbnail(from: initialPreview, maxDimension: 320)
         imgView.translatesAutoresizingMaskIntoConstraints = false
         previewContainer.addSubview(imgView)
@@ -882,6 +890,7 @@ final class LongShotController: NSObject {
 
     private func startStitchLoop() {
         isStitching = true
+        toggleButton?.isEmphasizedSecondary = false
         toggleButton?.updateLabel(title: "暂停拼接", symbolName: "pause.fill")
         toggleButton?.isEnabled = true
         statusLabel?.stringValue = "正在拼接 · 请向下滚动"
@@ -903,15 +912,14 @@ final class LongShotController: NSObject {
         isStitching = false
         captureTimer?.invalidate()
         captureTimer = nil
+        toggleButton?.isEmphasizedSecondary = !reachedCap
         toggleButton?.updateLabel(
             title: reachedCap ? "已达高度上限" : "继续拼接",
             symbolName: reachedCap ? "exclamationmark.circle" : "play.fill"
         )
         toggleButton?.isEnabled = !reachedCap
-        statusLabel?.stringValue = reachedCap ? "已达上限 16000 px" : "已暂停 · 点击继续或完成"
-        let stateColor = reachedCap
-            ? NSColor(srgbRed: 1.0, green: 0.74, blue: 0.30, alpha: 1.0)
-            : NSColor(white: 0.72, alpha: 1.0)
+        statusLabel?.stringValue = reachedCap ? "已达上限 16000 px" : "已暂停拼接 · 可继续或完成"
+        let stateColor = NSColor(srgbRed: 1.0, green: 0.76, blue: 0.30, alpha: 1.0)
         statusLabel?.textColor = stateColor
         statusDotView?.layer?.backgroundColor = stateColor.cgColor
         (borderPanel?.contentView as? DashedBorderView)?.isActive = false
@@ -1108,6 +1116,13 @@ private final class LongShotCapsuleButton: NSControl {
         didSet { updateAppearance() }
     }
 
+    var isEmphasizedSecondary: Bool = false {
+        didSet {
+            guard isEmphasizedSecondary != oldValue else { return }
+            updateAppearance()
+        }
+    }
+
     init(title: String, symbolName: String, style: ButtonStyle, target: AnyObject?, action: Selector) {
         self.style = style
         super.init(frame: .zero)
@@ -1235,12 +1250,21 @@ private final class LongShotCapsuleButton: NSControl {
             iconView.contentTintColor = .white
 
         case .secondary:
-            let alpha: CGFloat = isPressed ? 0.22 : (isHovered ? 0.16 : 0.10)
-            layer?.backgroundColor = NSColor.white.withAlphaComponent(alpha).cgColor
-            layer?.borderWidth = 0.5
-            layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
-            titleField.textColor = NSColor(white: 0.94, alpha: 1.0)
-            iconView.contentTintColor = NSColor(white: 0.90, alpha: 1.0)
+            if isEmphasizedSecondary {
+                let alpha: CGFloat = isPressed ? 0.28 : (isHovered ? 0.22 : 0.16)
+                layer?.backgroundColor = NSColor.white.withAlphaComponent(alpha).cgColor
+                layer?.borderWidth = 0.75
+                layer?.borderColor = NSColor.white.withAlphaComponent(0.28).cgColor
+                titleField.textColor = .white
+                iconView.contentTintColor = NSColor(srgbRed: 0.44, green: 0.90, blue: 0.62, alpha: 1.0)
+            } else {
+                let alpha: CGFloat = isPressed ? 0.22 : (isHovered ? 0.16 : 0.10)
+                layer?.backgroundColor = NSColor.white.withAlphaComponent(alpha).cgColor
+                layer?.borderWidth = 0.5
+                layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
+                titleField.textColor = NSColor(white: 0.94, alpha: 1.0)
+                iconView.contentTintColor = NSColor(white: 0.90, alpha: 1.0)
+            }
 
         case .destructive:
             let bgAlpha: CGFloat = isPressed ? 0.28 : (isHovered ? 0.20 : 0.10)

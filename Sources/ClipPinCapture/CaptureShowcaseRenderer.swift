@@ -118,7 +118,37 @@ public enum CaptureShowcaseRenderer {
         }
         editOverlay.teardown()
 
-        // 6. Full-Screen Selection Overlay verifying Unclipped 8×8 Edge Handles + Notch/Dock Safe Inset Layout
+        // 6. Small 56×56pt App-Icon Selection Overlay verifying hidden mid-edge handles, handle-clearing dimensions pill & non-overlapping toolbar
+        if let iconDesktop = makeSyntheticDesktopCGImage(logicalSize: logicalSize, scale: dpiScale, drawCenterAppIconBadge: true) {
+            let smallSnap = DisplayCaptureSnapshot(
+                screen: targetScreen,
+                displayID: CaptureGeometry.screenDisplayID(for: targetScreen),
+                frame: CGRect(origin: .zero, size: logicalSize),
+                scaleFactor: dpiScale,
+                image: iconDesktop
+            )
+            let smallOverlay = CaptureOverlayView(
+                frame: NSRect(origin: .zero, size: logicalSize),
+                snapshot: smallSnap,
+                mode: .edit
+            )
+            smallOverlay.safeVisibleBoundsOverride = deterministicSafeBounds
+            let smallRect = CGRect(x: 492, y: 312, width: 56, height: 56)
+            if let croppedSmall = CaptureImageHelper.crop(image: iconDesktop, localRect: smallRect, screenFrame: smallSnap.frame) {
+                smallOverlay.applySelectionForShowcase(smallRect, asActiveDrag: false)
+                let smallSession = AnnotationSessionController(
+                    baseImage: croppedSmall,
+                    dpiScale: dpiScale,
+                    document: AnnotationDocument(),
+                    showCaptureActions: true
+                )
+                smallOverlay.mountAnnotation(canvasView: smallSession.canvasView, toolbarView: smallSession.toolbarView)
+                try writeViewPNG(smallOverlay, scale: dpiScale, to: outputDirectory.appendingPathComponent("capture_small_selection.png"))
+            }
+            smallOverlay.teardown()
+        }
+
+        // 7. Full-Screen Selection Overlay verifying Unclipped 8×8 Edge Handles + Notch/Dock Safe Inset Layout
         let fullOverlay = CaptureOverlayView(
             frame: NSRect(origin: .zero, size: logicalSize),
             snapshot: snap,
@@ -139,7 +169,7 @@ public enum CaptureShowcaseRenderer {
         }
         fullOverlay.teardown()
 
-        // 7. LongShotController Control Capsule (with ContinuousVisualEffectView maskImage)
+        // 8. LongShotController Control Capsule (Active & Paused states with ContinuousVisualEffectView maskImage)
         if let cropped = CaptureImageHelper.crop(image: syntheticDesktop, localRect: selRect, screenFrame: snap.frame) {
             let ls = LongShotController()
             ls.start(
@@ -152,6 +182,22 @@ public enum CaptureShowcaseRenderer {
                 try writeViewPNG(lsView, scale: dpiScale, to: outputDirectory.appendingPathComponent("capture_longshot_hud.png"))
             }
             ls.stopAndCleanup()
+        }
+
+        if let tallStitched = makeSyntheticTallStitchedCGImage(scale: dpiScale) {
+            let lsPaused = LongShotController()
+            lsPaused.start(
+                screenRect: CGRect(x: 200, y: 200, width: 440, height: 360),
+                initialImage: tallStitched,
+                screen: targetScreen,
+                dpiScale: dpiScale
+            )
+            lsPaused.setPausedForShowcase()
+            if let lsPausedView = lsPaused.controlContentViewForShowcase {
+                lsPausedView.layoutSubtreeIfNeeded()
+                try writeViewPNG(lsPausedView, scale: dpiScale, to: outputDirectory.appendingPathComponent("capture_longshot_paused_hud.png"))
+            }
+            lsPaused.stopAndCleanup()
         }
 
         // 8. OCRResultPopoverController (Light & Dark, dynamic compact height & bleed-free continuous corners)
@@ -258,7 +304,11 @@ public enum CaptureShowcaseRenderer {
         }
     }
 
-    private static func makeSyntheticDesktopCGImage(logicalSize: CGSize, scale: CGFloat) -> CGImage? {
+    private static func makeSyntheticDesktopCGImage(
+        logicalSize: CGSize,
+        scale: CGFloat,
+        drawCenterAppIconBadge: Bool = false
+    ) -> CGImage? {
         let w = Int(logicalSize.width * scale)
         let h = Int(logicalSize.height * scale)
         let cs = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
@@ -420,6 +470,87 @@ public enum CaptureShowcaseRenderer {
         ctx.fill(CGRect(x: winRect.minX + 28, y: winRect.maxY - 230, width: 520, height: 10))
         ctx.restoreGState()
 
+        if drawCenterAppIconBadge {
+            let badgeRect = CGRect(x: 492, y: 312, width: 56, height: 56)
+            let badgePath = CaptureGeometry.continuousRoundedPath(in: badgeRect, radius: 13)
+            ctx.saveGState()
+            ctx.addPath(badgePath)
+            ctx.clip()
+            let badgeColors = [
+                CGColor(srgbRed: 0.06, green: 0.56, blue: 1.0, alpha: 1.0),
+                CGColor(srgbRed: 0.24, green: 0.34, blue: 0.94, alpha: 1.0)
+            ] as CFArray
+            if let bGrad = CGGradient(colorsSpace: cs, colors: badgeColors, locations: [0.0, 1.0]) {
+                ctx.drawLinearGradient(
+                    bGrad,
+                    start: CGPoint(x: badgeRect.minX, y: badgeRect.maxY),
+                    end: CGPoint(x: badgeRect.maxX, y: badgeRect.minY),
+                    options: []
+                )
+            }
+            // Crisp white camera/crosshair glyph inside the 56×56 app icon tile
+            let innerRing = badgeRect.insetBy(dx: 14, dy: 14)
+            ctx.setStrokeColor(CGColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.92))
+            ctx.setLineWidth(2.6)
+            ctx.strokeEllipse(in: innerRing)
+            ctx.setFillColor(CGColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.95))
+            ctx.fillEllipse(in: badgeRect.insetBy(dx: 23, dy: 23))
+            ctx.restoreGState()
+        }
+
+        return ctx.makeImage()
+    }
+
+    private static func makeSyntheticTallStitchedCGImage(scale: CGFloat) -> CGImage? {
+        let logicalW: CGFloat = 440
+        let logicalH: CGFloat = 1080
+        let w = Int(logicalW * scale)
+        let h = Int(logicalH * scale)
+        let cs = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+        ctx.scaleBy(x: scale, y: scale)
+
+        ctx.setFillColor(CGColor(srgbRed: 0.96, green: 0.97, blue: 0.99, alpha: 1.0))
+        ctx.fill(CGRect(x: 0, y: 0, width: logicalW, height: logicalH))
+
+        // Top header bar
+        ctx.setFillColor(CGColor(srgbRed: 0.90, green: 0.92, blue: 0.95, alpha: 1.0))
+        ctx.fill(CGRect(x: 0, y: logicalH - 42, width: logicalW, height: 42))
+        ctx.setFillColor(CGColor(srgbRed: 0.04, green: 0.52, blue: 1.0, alpha: 1.0))
+        ctx.fill(CGRect(x: 24, y: logicalH - 148, width: logicalW - 48, height: 82))
+
+        // Repeating article sections across the tall stitched scroll capture
+        let sectionColors: [CGColor] = [
+            CGColor(srgbRed: 0.14, green: 0.62, blue: 1.0, alpha: 0.18),
+            CGColor(srgbRed: 0.18, green: 0.80, blue: 0.46, alpha: 0.18),
+            CGColor(srgbRed: 0.42, green: 0.40, blue: 0.94, alpha: 0.18)
+        ]
+        var cursorY = logicalH - 188
+        for idx in 0..<4 {
+            ctx.setFillColor(CGColor(srgbRed: 0.18, green: 0.22, blue: 0.28, alpha: 0.88))
+            ctx.fill(CGRect(x: 24, y: cursorY, width: 250, height: 14))
+            cursorY -= 24
+            ctx.setFillColor(CGColor(srgbRed: 0.42, green: 0.48, blue: 0.56, alpha: 0.55))
+            ctx.fill(CGRect(x: 24, y: cursorY, width: logicalW - 48, height: 10))
+            cursorY -= 18
+            ctx.fill(CGRect(x: 24, y: cursorY, width: logicalW - 84, height: 10))
+            cursorY -= 78
+            let cardRect = CGRect(x: 24, y: cursorY, width: logicalW - 48, height: 62)
+            ctx.addPath(CaptureGeometry.continuousRoundedPath(in: cardRect, radius: 8))
+            ctx.setFillColor(sectionColors[idx % sectionColors.count])
+            ctx.fillPath()
+            cursorY -= 38
+        }
         return ctx.makeImage()
     }
 }
