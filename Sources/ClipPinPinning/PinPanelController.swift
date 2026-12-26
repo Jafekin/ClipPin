@@ -255,7 +255,7 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
                 PinActionButtonSpec(id: .copy, symbolName: "doc.on.doc", tooltip: "复制图片 (⌘C)", isDestructive: false) { [weak self] in
                     self?.copyPrimaryContent()
                 },
-                PinActionButtonSpec(id: .annotate, symbolName: "pencil.tip.crop.circle", tooltip: "二次标注 (⌘E)", isDestructive: false) { [weak self] in
+                PinActionButtonSpec(id: .annotate, symbolName: "pencil.tip", tooltip: "二次标注 (⌘E)", isDestructive: false) { [weak self] in
                     self?.toggleAnnotationMode()
                 },
                 PinActionButtonSpec(id: .ocr, symbolName: "text.viewfinder", tooltip: "提取文字/二维码 (OCR)", isDestructive: false) { [weak self] in
@@ -1271,7 +1271,7 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
                 title: "二次标注",
                 key: "e",
                 modifiers: [.command],
-                symbol: "pencil.tip.crop.circle",
+                symbol: "pencil.tip",
                 symbolConfig: symbolConfig,
                 state: isAnnotating ? .on : .off
             ) { [weak self] in

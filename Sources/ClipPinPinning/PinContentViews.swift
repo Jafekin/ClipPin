@@ -612,12 +612,14 @@ final class PinTextCardView: NSVisualEffectView {
     private let dragTracker = PinSurfaceDragTracker()
     private let rawText: String
     private let isCodeSnippet: Bool
+    private var currentZoomScale: CGFloat
     private var lastMaskSize: NSSize = .zero
 
     var selectedText: String? {
         let range = textView.selectedRange()
         guard range.length > 0 else { return nil }
-        return (textView.string as NSString).substring(with: range)
+        let rawSel = (textView.string as NSString).substring(with: range)
+        return PinCodeSyntaxHighlighter.stripSoftBreaks(rawSel)
     }
 
     var hasScrollableOverflow: Bool {
@@ -629,6 +631,7 @@ final class PinTextCardView: NSVisualEffectView {
         self.rawText = text
         let isCode = PinUtilities.looksLikeCodeSnippet(text)
         self.isCodeSnippet = isCode
+        self.currentZoomScale = zoomScale
         self.headerTitleView = PinTextHeaderTitleView(
             title: PinUtilities.textMetadataTitle(for: text),
             isCodeSnippet: isCode
@@ -758,6 +761,9 @@ final class PinTextCardView: NSVisualEffectView {
         backdropTintView.needsDisplay = true
         headerTitleView.needsDisplay = true
         quickCopyButton.refreshAppearance()
+        if isCodeSnippet {
+            applyFormattedText()
+        }
     }
 
     func flashCopiedConfirmation() {
@@ -765,23 +771,53 @@ final class PinTextCardView: NSVisualEffectView {
     }
 
     func updateFontScale(_ zoomScale: CGFloat) {
-        let typo = PinUtilities.textTypography(for: rawText, zoomScale: zoomScale)
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = typo.lineSpacing
-        textView.defaultParagraphStyle = paragraph
-        textView.font = typo.font
-        if let storage = textView.textStorage, storage.length > 0 {
-            let fullRange = NSRange(location: 0, length: storage.length)
-            storage.beginEditing()
-            storage.addAttributes(
-                [
-                    .font: typo.font,
-                    .paragraphStyle: paragraph,
-                    .foregroundColor: NSColor.labelColor
-                ],
-                range: fullRange
+        currentZoomScale = zoomScale
+        applyFormattedText()
+    }
+
+    private func applyFormattedText() {
+        let previousSelection = textView.selectedRange()
+        let typo = PinUtilities.textTypography(for: rawText, zoomScale: currentZoomScale)
+
+        if isCodeSnippet {
+            var isDark = false
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            }
+            let fontSize = max(9.5, PinConstants.baseCodeFontSize * PinUtilities.clamp(currentZoomScale, min: PinConstants.minZoom, max: PinConstants.maxZoom))
+            let highlighted = PinCodeSyntaxHighlighter.highlight(
+                rawText,
+                fontSize: fontSize,
+                lineSpacing: typo.lineSpacing,
+                isDark: isDark
             )
-            storage.endEditing()
+            textView.textStorage?.setAttributedString(highlighted)
+        } else {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineSpacing = typo.lineSpacing
+            textView.defaultParagraphStyle = paragraph
+            textView.font = typo.font
+            if textView.string != rawText {
+                textView.string = rawText
+            }
+            if let storage = textView.textStorage, storage.length > 0 {
+                let fullRange = NSRange(location: 0, length: storage.length)
+                storage.beginEditing()
+                storage.setAttributes(
+                    [
+                        .font: typo.font,
+                        .paragraphStyle: paragraph,
+                        .foregroundColor: NSColor.labelColor
+                    ],
+                    range: fullRange
+                )
+                storage.endEditing()
+            }
+        }
+
+        let currentLen = (textView.string as NSString).length
+        if previousSelection.length > 0 && NSMaxRange(previousSelection) <= currentLen {
+            textView.setSelectedRange(previousSelection)
         }
     }
 
@@ -1138,6 +1174,17 @@ private final class PinSelectableTextView: NSTextView {
     private var pendingCommandDownEvent: NSEvent?
     private var commandDownScreenPoint: CGPoint?
     private var didTriggerCommandDrag = false
+
+    override func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool {
+        let sel = selectedRange()
+        guard sel.length > 0 else {
+            return super.writeSelection(to: pboard, types: types)
+        }
+        let raw = (string as NSString).substring(with: sel)
+        let cleaned = PinCodeSyntaxHighlighter.stripSoftBreaks(raw)
+        pboard.clearContents()
+        return pboard.setString(cleaned, forType: .string)
+    }
 
     override func mouseDown(with event: NSEvent) {
         window?.makeKeyAndOrderFront(nil)
@@ -1822,7 +1869,7 @@ private final class PinStripHoverButton: NSView {
             ctx.fillPath()
         }
 
-        let config = NSImage.SymbolConfiguration(pointSize: 11.5, weight: .medium)
+        let config = NSImage.SymbolConfiguration(pointSize: 12.0, weight: .medium)
         if let sym = NSImage(systemSymbolName: symbolName, accessibilityDescription: toolTip)?
             .withSymbolConfiguration(config) {
             let sz = sym.size
