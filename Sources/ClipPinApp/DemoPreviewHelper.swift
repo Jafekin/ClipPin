@@ -339,16 +339,20 @@ enum DemoPreviewHelper {
                 if let clipWindow = findClipboardWindow(excluding: settingsController.window) {
                     centerWindowOnMainScreen(clipWindow)
                     let rowVariants: [(baseName: String, row: Int)] = [
-                        ("clipboard_expanded", 0),       // Swift Code with syntax highlighting & gutter
-                        ("clipboard_preview_image", 1),  // @2x Retina Image + OCR text card
-                        ("clipboard_preview_color", 2),  // #0A84FF Hero Color Swatch + specs
-                        ("clipboard_preview_url", 3),    // Safari Link Inspector card
-                        ("clipboard_preview_file", 5),   // Finder Local Files Inspector card
-                        ("clipboard_preview_json", 7)    // Minified JSON Pretty-Print Inspector card
+                        ("clipboard_expanded", 0),           // Swift Code with syntax highlighting & gutter
+                        ("clipboard_preview_image", 1),      // @2x Retina Image + OCR text card
+                        ("clipboard_preview_color", 2),      // #0A84FF Hero Color Swatch + specs
+                        ("clipboard_preview_url", 3),        // Safari Link Inspector card
+                        ("clipboard_preview_file", 5),       // Finder Local Files Inspector card
+                        ("clipboard_preview_json", 7),       // Minified JSON Pretty-Print Inspector card
+                        ("clipboard_preview_timestamp", 8),  // 13-Digit Unix Epoch Timestamp Inspector card
+                        ("clipboard_preview_jwt", 9)         // Offline 3-Part Base64URL JWT Inspector card
                     ]
                     for variant in rowVariants {
                         ClipboardPanelController.shared.selectRow(variant.row)
-                        pumpRunLoop(seconds: 0.08)
+                        pumpRunLoop(seconds: 0.05)
+                        ClipboardPanelController.shared.selectRow(variant.row)
+                        pumpRunLoop(seconds: 0.06)
                         for theme in themes {
                             let destURL = outputDir.appendingPathComponent("\(variant.baseName)_\(theme.suffix).png")
                             if captureWindowSnapshot(
@@ -820,6 +824,14 @@ enum DemoPreviewHelper {
         let jsonSourceBundleID = hasXcodeInstalled ? "com.apple.dt.Xcode" : "com.apple.Terminal"
         let jsonSourceAppName = hasXcodeInstalled ? "Xcode" : "终端"
 
+        let epochTimestampMillis = "1766787600000"
+        let demoJWTHeader = base64URLEncodeWithoutPadding(#"{"alg":"ES256","typ":"JWT"}"#)
+        let demoJWTPayload = base64URLEncodeWithoutPadding(
+            #"{"iss":"clippin.macos","sub":"hig-inspector","scope":"clipboard:read ocr:local","iat":1766787600,"exp":1893456000}"#
+        )
+        let demoJWTSignature = "dGhpcy1pcy1hLWRldGVybWluaXN0aWMtb2ZmbGluZS1lczI1Ni1kZW1vLXNpZ25hdHVyZQ"
+        let demoJWTToken = "\(demoJWTHeader).\(demoJWTPayload).\(demoJWTSignature)"
+
         return [
             ClipboardItemRecord(
                 id: 101,
@@ -930,8 +942,42 @@ enum DemoPreviewHelper {
                 lastCopiedAt: now.addingTimeInterval(-5400),
                 copyCount: 2,
                 isPinned: false
+            ),
+            ClipboardItemRecord(
+                id: 109,
+                contentType: .text,
+                textContent: epochTimestampMillis,
+                contentHash: "demo-109",
+                byteSize: Data(epochTimestampMillis.utf8).count,
+                sourceAppBundleID: "com.apple.Terminal",
+                sourceAppName: "终端",
+                firstCopiedAt: now.addingTimeInterval(-36000),
+                lastCopiedAt: now.addingTimeInterval(-6600),
+                copyCount: 1,
+                isPinned: false
+            ),
+            ClipboardItemRecord(
+                id: 110,
+                contentType: .text,
+                textContent: demoJWTToken,
+                contentHash: "demo-110",
+                byteSize: Data(demoJWTToken.utf8).count,
+                sourceAppBundleID: "com.apple.Safari",
+                sourceAppName: "Safari 浏览器",
+                firstCopiedAt: now.addingTimeInterval(-42000),
+                lastCopiedAt: now.addingTimeInterval(-7800),
+                copyCount: 2,
+                isPinned: false
             )
         ]
+    }
+
+    private static func base64URLEncodeWithoutPadding(_ utf8String: String) -> String {
+        Data(utf8String.utf8)
+            .base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
     }
 
     private static func buildSampleAnnotationDocument() -> AnnotationDocument {
