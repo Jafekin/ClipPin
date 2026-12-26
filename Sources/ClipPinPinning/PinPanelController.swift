@@ -127,6 +127,14 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
         panel.onSmartMagnifyEvent = { [weak self] event in
             self?.handleSmartMagnify(event) ?? false
         }
+        panel.onFlagsChangedEvent = { [weak self] event in
+            guard let self else { return }
+            self.imageView?.handleDragModifiersChanged(event.modifierFlags)
+            self.textCardView?.handleDragModifiersChanged(event.modifierFlags)
+            if self.isAnnotating && !self.hasActiveTextResponder {
+                self.annotationSession?.canvasView.flagsChanged(with: event)
+            }
+        }
         panel.onDidMoveFrame = { [weak self] in
             guard let self else { return }
             if self.isAnnotating, let toolbarPanel = self.toolbarPanel {
@@ -486,13 +494,34 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
 
     // MARK: - Magnetic Snapping & Native Drag-Out
 
+    func resolveDraggedOriginForTesting(_ proposedOrigin: CGPoint, modifiers: NSEvent.ModifierFlags) -> CGPoint {
+        resolveDraggedOrigin(proposedOrigin, modifiers: modifiers)
+    }
+
+    private func resolveSiblingSnapFrames(on screen: NSScreen) -> [CGRect] {
+        var frames = siblingFramesProvider(self)
+        for siblingPanel in PinWindowManager.shared.activePinPanels {
+            guard siblingPanel !== panel,
+                  siblingPanel.isVisible,
+                  siblingPanel.alphaValue > 0.01 else {
+                continue
+            }
+            let f = siblingPanel.frame
+            if screen.frame.intersects(f), !frames.contains(where: { $0.equalTo(f) }) {
+                frames.append(f)
+            }
+        }
+        return frames.filter { screen.frame.intersects($0) }
+    }
+
     private func resolveDraggedOrigin(_ proposedOrigin: CGPoint, modifiers: NSEvent.ModifierFlags) -> CGPoint {
-        if modifiers.contains(.option) {
+        // Magnetic snapping applies during expanded PinPanel window drag and is bypassed while holding Control (⌃) or Option (⌥).
+        if isCollapsed || modifiers.contains(.control) || modifiers.contains(.option) {
             return CGPoint(x: proposedOrigin.x.rounded(), y: proposedOrigin.y.rounded())
         }
         let proposedRect = CGRect(origin: proposedOrigin, size: panel.frame.size)
         let screen = PinUtilities.bestScreen(for: proposedRect)
-        let siblings = siblingFramesProvider(self)
+        let siblings = resolveSiblingSnapFrames(on: screen)
         return PinUtilities.snappedOrigin(
             proposedOrigin: proposedOrigin,
             movingSize: panel.frame.size,
@@ -667,7 +696,8 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
         fixedNormalizedAnchor: CGPoint? = nil,
         showFeedback: Bool
     ) {
-        guard !isCollapsed, !isAnnotating else { return }
+        guard !isCollapsed, !isAnimatingCollapse else { return }
+        if isAnnotating && hasActiveTextResponder { return }
         let clamped = PinUtilities.clamp(newZoom, min: PinConstants.minZoom, max: PinConstants.maxZoom)
         let oldFrame = panel.frame
         let newSize: CGSize
@@ -702,6 +732,10 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
         panel.setFrame(nextFrame, display: true)
         panel.invalidateShadow()
         imageView?.updateZoomScale(clamped)
+        if isAnnotating {
+            annotationSession?.canvasView.needsDisplay = true
+            toolbarPanel?.reposition(relativeTo: nextFrame)
+        }
         rimOverlayView.needsDisplay = true
         refreshActionStripVisibility()
 
@@ -717,7 +751,20 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
         applyZoom(preset, anchorScreenPoint: CGPoint(x: panel.frame.midX, y: panel.frame.midY), showFeedback: true)
     }
 
+    func stepKeyboardZoom(by delta: CGFloat) {
+        guard !isClickThroughLocked, !isAnimatingCollapse else { return }
+        if isAnnotating && hasActiveTextResponder { return }
+        if isCollapsed {
+            toggleCollapse(animated: false)
+        }
+        let stepped = ((zoomScale + delta) * 100.0).rounded() / 100.0
+        let target = PinUtilities.clamp(stepped, min: PinConstants.minZoom, max: PinConstants.maxZoom)
+        applyZoom(target, anchorScreenPoint: CGPoint(x: panel.frame.midX, y: panel.frame.midY), showFeedback: true)
+    }
+
     func resetZoomToOneToOne() {
+        guard !isClickThroughLocked, !isAnimatingCollapse else { return }
+        if isAnnotating && hasActiveTextResponder { return }
         applyZoomPreset(1.0)
     }
 
@@ -1057,10 +1104,17 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
             return true
         }
 
-        // ⇧⌘R -> Rotate Image Pin 90° Counter-Clockwise
-        if flags == [.command, .shift] && (code == kVK_ANSI_R || key == "r") {
-            if isImagePin && !isAnnotating && !isClickThroughLocked {
-                return rotateImage90(clockwise: false)
+        // ⇧⌘R -> Rotate Image Pin 90° Counter-Clockwise; ⇧⌘= (⌘+) -> Zoom In +10%
+        if flags == [.command, .shift] {
+            if code == kVK_ANSI_R || key == "r" {
+                if isImagePin && !isAnnotating && !isClickThroughLocked {
+                    return rotateImage90(clockwise: false)
+                }
+                return false
+            }
+            if (code == kVK_ANSI_Equal || code == kVK_ANSI_KeypadPlus || key == "=" || key == "+") && !isClickThroughLocked {
+                stepKeyboardZoom(by: 0.10)
+                return true
             }
             return false
         }
@@ -1096,18 +1150,16 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
                 setClickThroughLocked(!isClickThroughLocked)
                 return true
             }
-            if code == kVK_ANSI_0 || key == "0" {
-                if !isAnnotating {
-                    resetZoomToOneToOne()
-                    return true
-                }
-            }
-            if (code == kVK_ANSI_Equal || key == "=" || key == "+") && !isAnnotating && !isCollapsed {
-                applyZoom(zoomScale * 1.15, anchorScreenPoint: CGPoint(x: panel.frame.midX, y: panel.frame.midY), showFeedback: true)
+            if (code == kVK_ANSI_0 || code == kVK_ANSI_Keypad0 || key == "0") && !isClickThroughLocked {
+                resetZoomToOneToOne()
                 return true
             }
-            if (code == kVK_ANSI_Minus || key == "-") && !isAnnotating && !isCollapsed {
-                applyZoom(zoomScale / 1.15, anchorScreenPoint: CGPoint(x: panel.frame.midX, y: panel.frame.midY), showFeedback: true)
+            if (code == kVK_ANSI_Equal || code == kVK_ANSI_KeypadPlus || key == "=" || key == "+") && !isClickThroughLocked {
+                stepKeyboardZoom(by: 0.10)
+                return true
+            }
+            if (code == kVK_ANSI_Minus || code == kVK_ANSI_KeypadMinus || key == "-") && !isClickThroughLocked {
+                stepKeyboardZoom(by: -0.10)
                 return true
             }
         }
@@ -1591,7 +1643,28 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
             .withSymbolConfiguration(symbolConfig)
         let zoomSubmenu = NSMenu(title: "缩放")
         zoomSubmenu.autoenablesItems = false
-        for preset in [0.50, 1.00, 1.50, 2.00] as [CGFloat] {
+        addMenuItem(
+            to: zoomSubmenu,
+            title: "放大 10%",
+            key: "+",
+            modifiers: [.command],
+            symbol: "plus.magnifyingglass",
+            symbolConfig: symbolConfig
+        ) { [weak self] in
+            self?.stepKeyboardZoom(by: 0.10)
+        }
+        addMenuItem(
+            to: zoomSubmenu,
+            title: "缩小 10%",
+            key: "-",
+            modifiers: [.command],
+            symbol: "minus.magnifyingglass",
+            symbolConfig: symbolConfig
+        ) { [weak self] in
+            self?.stepKeyboardZoom(by: -0.10)
+        }
+        zoomSubmenu.addItem(.separator())
+        for preset in [0.50, 1.00, 1.50, 200.0 / 100.0] as [CGFloat] {
             let isDefault = abs(preset - 1.0) < 0.001
             let item = NSMenuItem(
                 title: "\(Int((preset * 100).rounded()))%",
