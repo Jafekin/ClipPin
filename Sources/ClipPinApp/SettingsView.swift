@@ -212,46 +212,83 @@ struct SettingsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            TabView(selection: $viewModel.selectedTab) {
-                HotkeysSettingsTab(viewModel: viewModel, settings: settings, hotkeyManager: hotkeyManager)
-                    .tabItem {
-                        Label("快捷键", systemImage: "keyboard")
-                    }
-                    .tag(SettingsTab.hotkeys)
-
-                ClipboardStorageSettingsTab(viewModel: viewModel, settings: settings)
-                    .tabItem {
-                        Label("剪贴板与存储", systemImage: "doc.on.clipboard")
-                    }
-                    .tag(SettingsTab.clipboard)
-
-                GeneralCaptureSettingsTab(viewModel: viewModel, settings: settings)
-                    .tabItem {
-                        Label("截图与通用", systemImage: "camera.viewfinder")
-                    }
-                    .tag(SettingsTab.general)
+            // Modern macOS-style top segmented tab bar
+            HStack(spacing: 6) {
+                tabButton(tab: .hotkeys, title: "快捷键", icon: "keyboard", badgeCount: viewModel.conflictCount)
+                tabButton(tab: .clipboard, title: "剪贴板与存储", icon: "doc.on.clipboard", badgeCount: 0)
+                tabButton(tab: .general, title: "截图与通用", icon: "camera.viewfinder", badgeCount: 0)
             }
+            .padding(.horizontal, 16)
             .padding(.top, 10)
-            .padding(.horizontal, 12)
-            .padding(.bottom, 12)
+            .padding(.bottom, 10)
+
+            Divider()
+                .opacity(0.6)
+
+            Group {
+                switch viewModel.selectedTab {
+                case .hotkeys:
+                    HotkeysSettingsTab(viewModel: viewModel, settings: settings, hotkeyManager: hotkeyManager)
+                case .clipboard:
+                    ClipboardStorageSettingsTab(viewModel: viewModel, settings: settings)
+                case .general:
+                    GeneralCaptureSettingsTab(viewModel: viewModel, settings: settings)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if let notice = viewModel.lastActionNotice {
+                Divider()
+                    .opacity(0.5)
                 HStack(spacing: 6) {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundStyle(.green)
+                        .font(.system(size: 12))
                     Text(notice)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
                 }
                 .padding(.horizontal, 18)
-                .padding(.bottom, 10)
+                .padding(.vertical, 8)
             }
         }
-        .frame(width: 680, height: 508)
+        .frame(width: 680, height: 520)
+        .background(Color(nsColor: .windowBackgroundColor))
         .onAppear {
             viewModel.refreshAll()
         }
+    }
+
+    private func tabButton(tab: SettingsTab, title: String, icon: String, badgeCount: Int) -> some View {
+        let selected = viewModel.selectedTab == tab
+        return Button {
+            viewModel.selectedTab = tab
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                Text(title)
+                    .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                if badgeCount > 0 {
+                    Text("\(badgeCount)")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(Color.orange))
+                }
+            }
+            .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(selected ? Color.accentColor.opacity(0.12) : Color.clear)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -820,11 +857,11 @@ private struct GeneralCaptureSettingsTab: View {
 // MARK: - Shared Card Styling
 
 private var cardBackground: some View {
-    RoundedRectangle(cornerRadius: 10, style: .continuous)
-        .fill(Color(nsColor: .controlBackgroundColor).opacity(0.72))
+    RoundedRectangle(cornerRadius: 12, style: .continuous)
+        .fill(Color(nsColor: .controlBackgroundColor).opacity(0.85))
 }
 
 private var cardBorder: some View {
-    RoundedRectangle(cornerRadius: 10, style: .continuous)
-        .stroke(Color(nsColor: .separatorColor).opacity(0.65), lineWidth: 1)
+    RoundedRectangle(cornerRadius: 12, style: .continuous)
+        .stroke(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 0.75)
 }

@@ -11,14 +11,18 @@ public final class ClipboardPanelController: NSObject {
         panel?.isVisible ?? false
     }
 
-    private static let collapsedWidth: CGFloat = 420
-    private static let expandedWidth: CGFloat = 860
-    private static let panelHeight: CGFloat = 560
+    private static let collapsedWidth: CGFloat = 416
+    private static let expandedWidth: CGFloat = 856
+    private static let minCollapsedHeight: CGFloat = 148
+    private static let minExpandedHeight: CGFloat = 440
+    private static let maxPanelHeight: CGFloat = 590
+    private static let headerChromeHeight: CGFloat = 46
+    private static let listVerticalPadding: CGFloat = 12
 
     private var panel: ClipboardFloatingPanel?
     private var searchBarView: ClipboardSearchBarView?
     private var previewToggleButton: ClipboardIconButton?
-    private var tableView: NSTableView?
+    private var tableView: ClipboardHoverTableView?
     private var previewPane: ClipboardPreviewPaneView?
     private var toastView: ClipboardInlineToastView?
     private var emptyListLabel: NSTextField?
@@ -69,16 +73,22 @@ public final class ClipboardPanelController: NSObject {
         searchBarView?.textField.stringValue = ""
         searchBarView?.updateClearVisibility()
         toastView?.hideImmediately()
-        updatePreviewPaneVisibility(animated: false)
-        positionPanelOnActiveScreen(panel)
+        previewToggleButton?.isActiveAccent = previewExpanded
+        previewPane?.isHidden = !previewExpanded
 
-        reloadRecords(keepingSelectionIndex: 0)
+        reloadRecords(keepingSelectionIndex: 0, adjustWindowHeight: false)
+        positionPanelOnActiveScreen(panel)
         installKeyMonitor()
 
-        panel.alphaValue = 1
+        panel.alphaValue = 0
         panel.makeKeyAndOrderFront(nil)
         if let searchField = searchBarView?.textField {
             panel.makeFirstResponder(searchField)
+        }
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.09
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            panel.animator().alphaValue = 1
         }
     }
 
@@ -103,12 +113,10 @@ public final class ClipboardPanelController: NSObject {
         ClipPinStorage.shared.purgeThumbnailMemoryCache()
     }
 
-    /// Optional helper so the host app can notify an open panel when clipboard contents change
-    /// without overwriting `PasteboardService.shared.onItemsChanged`.
     public func refreshIfVisible() {
         guard isVisible else { return }
         let previousSelectedID = selectedRecord?.id
-        reloadRecords(keepingSelectionID: previousSelectedID)
+        reloadRecords(keepingSelectionID: previousSelectedID, adjustWindowHeight: true)
     }
 
     // MARK: - Panel Construction
@@ -117,7 +125,7 @@ public final class ClipboardPanelController: NSObject {
         guard panel == nil else { return }
 
         let targetWidth = previewExpanded ? Self.expandedWidth : Self.collapsedWidth
-        let contentRect = NSRect(x: 0, y: 0, width: targetWidth, height: Self.panelHeight)
+        let contentRect = NSRect(x: 0, y: 0, width: targetWidth, height: Self.minExpandedHeight)
         let newPanel = ClipboardFloatingPanel(
             contentRect: contentRect,
             styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
@@ -149,7 +157,7 @@ public final class ClipboardPanelController: NSObject {
             guard let self else { return }
             self.searchBarView?.textField.stringValue = ""
             self.searchBarView?.updateClearVisibility()
-            self.reloadRecords(keepingSelectionIndex: 0)
+            self.reloadRecords(keepingSelectionIndex: 0, adjustWindowHeight: true)
             if let field = self.searchBarView?.textField {
                 self.panel?.makeFirstResponder(field)
             }
@@ -158,18 +166,13 @@ public final class ClipboardPanelController: NSObject {
 
         let toggleBtn = ClipboardIconButton(
             symbolName: "sidebar.right",
-            tooltip: "展开/收起右侧预览面板",
-            pointSize: 14,
+            tooltip: "展开/收起右侧预览面板 (⌘\\)",
+            pointSize: 13.5,
             target: self,
             action: #selector(handleTogglePreviewPane)
         )
         toggleBtn.translatesAutoresizingMaskIntoConstraints = false
         leftPane.addSubview(toggleBtn)
-
-        let headerDivider = NSBox()
-        headerDivider.boxType = .separator
-        headerDivider.translatesAutoresizingMaskIntoConstraints = false
-        leftPane.addSubview(headerDivider)
 
         let scrollView = NSScrollView()
         scrollView.hasVerticalScroller = true
@@ -177,9 +180,12 @@ public final class ClipboardPanelController: NSObject {
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
+        scrollView.automaticallyAdjustsContentInsets = false
+        scrollView.contentInsets = NSEdgeInsets(top: 2, left: 0, bottom: 8, right: 0)
         scrollView.translatesAutoresizingMaskIntoConstraints = false
 
-        let table = NSTableView()
+        let table = ClipboardHoverTableView()
+        table.style = .plain
         table.headerView = nil
         table.backgroundColor = .clear
         table.intercellSpacing = NSSize(width: 0, height: 1)
@@ -196,16 +202,23 @@ public final class ClipboardPanelController: NSObject {
         table.doubleAction = #selector(handleTableDoubleClick)
         table.dataSource = self
         table.delegate = self
+        table.onHoverRowChanged = { [weak self] hoveredRow in
+            guard let self, let tv = self.tableView, hoveredRow != tv.selectedRow else { return }
+            tv.selectRowIndexes(IndexSet(integer: hoveredRow), byExtendingSelection: false)
+            self.refreshPreviewPane()
+        }
 
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("ClipboardColumn"))
+        column.width = Self.collapsedWidth
         column.resizingMask = .autoresizingMask
         table.addTableColumn(column)
+        table.sizeLastColumnToFit()
         scrollView.documentView = table
         leftPane.addSubview(scrollView)
 
-        let emptyLabel = NSTextField(labelWithString: "暂无剪贴板记录")
+        let emptyLabel = NSTextField(labelWithString: "复制内容后将自动显示在这里")
         emptyLabel.font = NSFont.systemFont(ofSize: 13, weight: .regular)
-        emptyLabel.textColor = .secondaryLabelColor
+        emptyLabel.textColor = .tertiaryLabelColor
         emptyLabel.alignment = .center
         emptyLabel.isHidden = true
         emptyLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -226,36 +239,29 @@ public final class ClipboardPanelController: NSObject {
         toast.translatesAutoresizingMaskIntoConstraints = false
         vibrancy.addSubview(toast)
 
-        let leftWidth = leftPane.widthAnchor.constraint(equalToConstant: Self.collapsedWidth)
-
         NSLayoutConstraint.activate([
             leftPane.leadingAnchor.constraint(equalTo: vibrancy.leadingAnchor),
             leftPane.topAnchor.constraint(equalTo: vibrancy.topAnchor),
             leftPane.bottomAnchor.constraint(equalTo: vibrancy.bottomAnchor),
-            leftWidth,
+            leftPane.widthAnchor.constraint(equalToConstant: Self.collapsedWidth),
 
-            searchBar.leadingAnchor.constraint(equalTo: leftPane.leadingAnchor, constant: 12),
-            searchBar.topAnchor.constraint(equalTo: leftPane.topAnchor, constant: 11),
+            searchBar.leadingAnchor.constraint(equalTo: leftPane.leadingAnchor, constant: 10),
+            searchBar.topAnchor.constraint(equalTo: leftPane.topAnchor, constant: 10),
             searchBar.heightAnchor.constraint(equalToConstant: 30),
-            searchBar.trailingAnchor.constraint(equalTo: toggleBtn.leadingAnchor, constant: -8),
+            searchBar.trailingAnchor.constraint(equalTo: toggleBtn.leadingAnchor, constant: -6),
 
-            toggleBtn.trailingAnchor.constraint(equalTo: leftPane.trailingAnchor, constant: -10),
+            toggleBtn.trailingAnchor.constraint(equalTo: leftPane.trailingAnchor, constant: -9),
             toggleBtn.centerYAnchor.constraint(equalTo: searchBar.centerYAnchor),
             toggleBtn.widthAnchor.constraint(equalToConstant: 28),
             toggleBtn.heightAnchor.constraint(equalToConstant: 28),
 
-            headerDivider.leadingAnchor.constraint(equalTo: leftPane.leadingAnchor, constant: 12),
-            headerDivider.trailingAnchor.constraint(equalTo: leftPane.trailingAnchor, constant: -12),
-            headerDivider.topAnchor.constraint(equalTo: searchBar.bottomAnchor, constant: 10),
-            headerDivider.heightAnchor.constraint(equalToConstant: 1),
-
             scrollView.leadingAnchor.constraint(equalTo: leftPane.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: leftPane.trailingAnchor),
-            scrollView.topAnchor.constraint(equalTo: headerDivider.bottomAnchor, constant: 4),
-            scrollView.bottomAnchor.constraint(equalTo: leftPane.bottomAnchor, constant: -8),
+            scrollView.topAnchor.constraint(equalTo: searchBar.bottomAnchor, constant: 6),
+            scrollView.bottomAnchor.constraint(equalTo: leftPane.bottomAnchor),
 
             emptyLabel.centerXAnchor.constraint(equalTo: scrollView.centerXAnchor),
-            emptyLabel.centerYAnchor.constraint(equalTo: scrollView.centerYAnchor),
+            emptyLabel.centerYAnchor.constraint(equalTo: scrollView.centerYAnchor, constant: -6),
 
             rightPane.leadingAnchor.constraint(equalTo: leftPane.trailingAnchor),
             rightPane.widthAnchor.constraint(equalToConstant: Self.expandedWidth - Self.collapsedWidth),
@@ -263,7 +269,7 @@ public final class ClipboardPanelController: NSObject {
             rightPane.bottomAnchor.constraint(equalTo: vibrancy.bottomAnchor),
 
             toast.centerXAnchor.constraint(equalTo: vibrancy.centerXAnchor),
-            toast.bottomAnchor.constraint(equalTo: vibrancy.bottomAnchor, constant: -16),
+            toast.bottomAnchor.constraint(equalTo: vibrancy.bottomAnchor, constant: -14),
         ])
 
         panel = newPanel
@@ -275,6 +281,31 @@ public final class ClipboardPanelController: NSObject {
         emptyListLabel = emptyLabel
     }
 
+    // MARK: - Dynamic Sizing & Placement
+
+    private func desiredPanelHeight() -> CGFloat {
+        let minHeight = previewExpanded ? Self.minExpandedHeight : Self.minCollapsedHeight
+        if records.isEmpty {
+            return minHeight
+        }
+
+        var rowsHeight: CGFloat = 0
+        for record in records {
+            let thumb = (record.contentType == .image) ? thumbnail(for: record) : nil
+            rowsHeight += ClipboardFormatting.rowHeight(
+                for: record,
+                thumbnail: thumb,
+                maxWidth: ClipboardRowCellView.imageMaxWidth,
+                maxHeight: ClipboardRowCellView.imageMaxHeight
+            ) + 1
+            if rowsHeight + Self.headerChromeHeight + Self.listVerticalPadding >= Self.maxPanelHeight {
+                return Self.maxPanelHeight
+            }
+        }
+        let natural = Self.headerChromeHeight + rowsHeight + Self.listVerticalPadding
+        return round(max(minHeight, min(natural, Self.maxPanelHeight)))
+    }
+
     private func positionPanelOnActiveScreen(_ panel: NSPanel) {
         let mouseLocation = NSEvent.mouseLocation
         let activeScreen = NSScreen.screens.first(where: { NSMouseInRect(mouseLocation, $0.frame, false) })
@@ -282,7 +313,8 @@ public final class ClipboardPanelController: NSObject {
             ?? NSScreen.screens.first
 
         let targetWidth = previewExpanded ? Self.expandedWidth : Self.collapsedWidth
-        let size = NSSize(width: targetWidth, height: Self.panelHeight)
+        let targetHeight = desiredPanelHeight()
+        let size = NSSize(width: targetWidth, height: targetHeight)
 
         guard let visible = activeScreen?.visibleFrame else {
             panel.setContentSize(size)
@@ -291,36 +323,44 @@ public final class ClipboardPanelController: NSObject {
         }
 
         let x = round(visible.midX - size.width / 2)
-        // Slight upper-center anchor for natural keyboard-driven scanning.
-        let idealY = round(visible.midY - size.height / 2 + visible.height * 0.08)
+        // Anchor the top edge cleanly around upper-third like Spotlight / Maccy so resizing stays steady.
+        let topAnchor = round(visible.maxY - visible.height * 0.14)
+        let idealY = topAnchor - size.height
         let clampedY = max(visible.minY + 16, min(idealY, visible.maxY - size.height - 16))
         let clampedX = max(visible.minX + 12, min(x, visible.maxX - size.width - 12))
         panel.setFrame(NSRect(origin: NSPoint(x: clampedX, y: clampedY), size: size), display: true)
+        panel.invalidateShadow()
     }
 
-    private func updatePreviewPaneVisibility(animated: Bool) {
-        previewToggleButton?.isActiveAccent = previewExpanded
-        previewPane?.isHidden = !previewExpanded
-
+    private func updatePanelFrame(animated: Bool) {
         guard let panel else { return }
         let targetWidth = previewExpanded ? Self.expandedWidth : Self.collapsedWidth
+        let targetHeight = desiredPanelHeight()
         var frame = panel.frame
-        let deltaWidth = targetWidth - frame.width
-        guard abs(deltaWidth) > 0.5 else { return }
 
-        // Keep left edge anchored when resizing? Wait — keeping center-anchored or left-edge anchored?
-        // Expanding from the right edge of the left pane feels rock solid and keeps the list under your eye!
+        guard abs(frame.width - targetWidth) > 0.5 || abs(frame.height - targetHeight) > 0.5 else {
+            return
+        }
+
+        // Keep the top-left corner pinned so the search bar never bounces vertically while typing!
+        let pinnedMaxY = frame.maxY
         frame.size.width = targetWidth
+        frame.size.height = targetHeight
+        frame.origin.y = round(pinnedMaxY - targetHeight)
+
         if let screen = panel.screen ?? NSScreen.main {
             let visible = screen.visibleFrame
             if frame.maxX > visible.maxX - 12 {
                 frame.origin.x = max(visible.minX + 12, visible.maxX - targetWidth - 12)
             }
+            if frame.minY < visible.minY + 12 {
+                frame.origin.y = visible.minY + 12
+            }
         }
 
         if animated {
             NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = 0.16
+                ctx.duration = 0.14
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 panel.animator().setFrame(frame, display: true)
             }, completionHandler: { [weak panel] in
@@ -330,6 +370,12 @@ public final class ClipboardPanelController: NSObject {
             panel.setFrame(frame, display: true)
             panel.invalidateShadow()
         }
+    }
+
+    private func updatePreviewPaneVisibility(animated: Bool) {
+        previewToggleButton?.isActiveAccent = previewExpanded
+        previewPane?.isHidden = !previewExpanded
+        updatePanelFrame(animated: animated)
     }
 
     // MARK: - Data Loading
@@ -345,7 +391,11 @@ public final class ClipboardPanelController: NSObject {
         searchBarView?.textField.stringValue ?? ""
     }
 
-    private func reloadRecords(keepingSelectionIndex preferredIndex: Int? = nil, keepingSelectionID: Int64? = nil) {
+    private func reloadRecords(
+        keepingSelectionIndex preferredIndex: Int? = nil,
+        keepingSelectionID: Int64? = nil,
+        adjustWindowHeight: Bool = true
+    ) {
         let query = currentQuery
         let fetched: [ClipboardItemRecord]
         if let override = demoRecordsOverride {
@@ -356,13 +406,12 @@ public final class ClipboardPanelController: NSObject {
         }
 
         records = fetched
-        // Drop cached thumbnails for items no longer present.
         let activeIDs = Set(fetched.map(\.id))
         thumbnailCache = thumbnailCache.filter { activeIDs.contains($0.key) }
 
         emptyListLabel?.isHidden = !records.isEmpty
         emptyListLabel?.stringValue = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "暂无剪贴板记录"
+            ? "复制内容后将自动显示在这里"
             : "没有匹配项"
 
         tableView?.reloadData()
@@ -380,6 +429,10 @@ public final class ClipboardPanelController: NSObject {
             tableView?.scrollRowToVisible(targetIndex)
         } else {
             tableView?.deselectAll(nil)
+        }
+
+        if adjustWindowHeight && isVisible {
+            updatePanelFrame(animated: false)
         }
 
         refreshPreviewPane()
@@ -454,10 +507,11 @@ public final class ClipboardPanelController: NSObject {
     }
 
     @objc private func handleTableSingleClick() {
-        refreshPreviewPane()
-        if let searchField = searchBarView?.textField {
-            panel?.makeFirstResponder(searchField)
-        }
+        guard let row = tableView?.clickedRow, row >= 0, row < records.count else { return }
+        // Single-click directly pastes like Maccy (hovering already previews in the right pane).
+        // Hold Option while clicking for plain-text paste.
+        let plainOnly = NSEvent.modifierFlags.contains(.option)
+        pasteRecord(records[row], plainTextOnly: plainOnly)
     }
 
     @objc private func handleTableDoubleClick() {
@@ -504,7 +558,7 @@ public final class ClipboardPanelController: NSObject {
         }
 
         let nextIndex = min(row, max(0, records.count - 2))
-        reloadRecords(keepingSelectionIndex: nextIndex)
+        reloadRecords(keepingSelectionIndex: nextIndex, adjustWindowHeight: true)
         toastView?.show(message: "已删除记录", duration: 1.1)
     }
 
@@ -539,7 +593,7 @@ public final class ClipboardPanelController: NSObject {
             ClipPinStorage.shared.setPinned(newState, itemID: record.id)
         }
 
-        reloadRecords(keepingSelectionID: record.id)
+        reloadRecords(keepingSelectionID: record.id, adjustWindowHeight: true)
         toastView?.show(message: newState ? "已固定到列表顶部" : "已取消固定", duration: 1.2)
     }
 
@@ -562,6 +616,7 @@ public final class ClipboardPanelController: NSObject {
 
     private func moveSelection(delta: Int) {
         guard !records.isEmpty, let tableView else { return }
+        tableView.suppressHoverUntilMouseMoves()
         let current = tableView.selectedRow
         let next: Int
         if current < 0 {
@@ -606,7 +661,6 @@ public final class ClipboardPanelController: NSObject {
     }
 
     private func handleKeyEvent(_ event: NSEvent) -> Bool {
-        // Respect active Chinese / Japanese / Korean IME composition.
         if isSearchComposingMarkedText {
             return false
         }
@@ -617,6 +671,12 @@ public final class ClipboardPanelController: NSObject {
         if flags == [.shift, .command], let index = Self.digitRowIndex(forKeyCode: event.keyCode) {
             guard index < records.count else { return true }
             pasteRecord(records[index], plainTextOnly: false)
+            return true
+        }
+
+        // ⌘\ toggles right preview pane
+        if flags == .command && event.keyCode == 42 {
+            handleTogglePreviewPane()
             return true
         }
 
@@ -692,7 +752,6 @@ public final class ClipboardPanelController: NSObject {
 
 extension ClipboardPanelController: NSWindowDelegate {
     public func windowDidResignKey(_ notification: Notification) {
-        // Keep panel open in demo preview mode so screenshots / tests can inspect it freely.
         guard demoRecordsOverride == nil, isVisible else { return }
         closePanel()
     }
@@ -703,7 +762,7 @@ extension ClipboardPanelController: NSWindowDelegate {
 extension ClipboardPanelController: NSTextFieldDelegate {
     public func controlTextDidChange(_ obj: Notification) {
         searchBarView?.updateClearVisibility()
-        reloadRecords(keepingSelectionIndex: 0)
+        reloadRecords(keepingSelectionIndex: 0, adjustWindowHeight: true)
     }
 }
 
@@ -726,9 +785,14 @@ extension ClipboardPanelController: NSTableViewDataSource, NSTableViewDelegate {
 
     public func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         guard row >= 0 && row < records.count else { return ClipboardRowCellView.textRowHeight }
-        return records[row].contentType == .image
-            ? ClipboardRowCellView.imageRowHeight
-            : ClipboardRowCellView.textRowHeight
+        let record = records[row]
+        let thumb = (record.contentType == .image) ? thumbnail(for: record) : nil
+        return ClipboardFormatting.rowHeight(
+            for: record,
+            thumbnail: thumb,
+            maxWidth: ClipboardRowCellView.imageMaxWidth,
+            maxHeight: ClipboardRowCellView.imageMaxHeight
+        )
     }
 
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {

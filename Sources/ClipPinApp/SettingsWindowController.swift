@@ -12,8 +12,9 @@ final class SettingsWindowController: NSWindowController {
         let hostingController = NSHostingController(rootView: rootView)
         let window = NSWindow(contentViewController: hostingController)
         window.title = "ClipPin 设置"
+        window.titlebarAppearsTransparent = true
         window.styleMask = [.titled, .closable, .miniaturizable]
-        window.setContentSize(NSSize(width: 680, height: 508))
+        window.setContentSize(NSSize(width: 680, height: 520))
         window.isReleasedWhenClosed = false
         window.center()
 

@@ -293,6 +293,7 @@ final class PinTextCardView: NSVisualEffectView {
     var onRequestContextMenu: ((NSEvent) -> Void)?
     var onScroll: ((NSEvent) -> Bool)?
 
+    private let veilLayer = CALayer()
     private let scrollView = NSScrollView()
     private let textView = PinSelectableTextView()
     private let gripPill = NSView()
@@ -306,16 +307,22 @@ final class PinTextCardView: NSVisualEffectView {
 
     init(text: String, zoomScale: CGFloat) {
         super.init(frame: .zero)
-        material = .popover
+        material = .hudWindow
         blendingMode = .behindWindow
         state = .active
         wantsLayer = true
         layer?.cornerRadius = PinConstants.textCornerRadius
+        layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
+        layer?.borderWidth = 0.5
+
+        veilLayer.cornerRadius = PinConstants.textCornerRadius
+        veilLayer.cornerCurve = .continuous
+        layer?.addSublayer(veilLayer)
 
         gripPill.wantsLayer = true
         gripPill.layer?.cornerRadius = 2.0
-        gripPill.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.20).cgColor
+        gripPill.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.16).cgColor
         gripPill.translatesAutoresizingMaskIntoConstraints = false
         addSubview(gripPill)
 
@@ -326,6 +333,9 @@ final class PinTextCardView: NSVisualEffectView {
         scrollView.borderType = .noBorder
         scrollView.translatesAutoresizingMaskIntoConstraints = false
 
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 3.0
+        textView.defaultParagraphStyle = paragraph
         textView.string = text
         textView.isEditable = false
         textView.isSelectable = true
@@ -349,18 +359,43 @@ final class PinTextCardView: NSVisualEffectView {
         NSLayoutConstraint.activate([
             gripPill.topAnchor.constraint(equalTo: topAnchor, constant: 7),
             gripPill.centerXAnchor.constraint(equalTo: centerXAnchor),
-            gripPill.widthAnchor.constraint(equalToConstant: 36),
-            gripPill.heightAnchor.constraint(equalToConstant: 4),
+            gripPill.widthAnchor.constraint(equalToConstant: 34),
+            gripPill.heightAnchor.constraint(equalToConstant: 3.5),
 
             scrollView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
             scrollView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
             scrollView.topAnchor.constraint(equalTo: topAnchor, constant: 18),
             scrollView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12)
         ])
+        updateGlassAppearance()
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        veilLayer.frame = bounds
+        CATransaction.commit()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateGlassAppearance()
+    }
+
+    private func updateGlassAppearance() {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        if isDark {
+            veilLayer.backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 0.76).cgColor
+            layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
+        } else {
+            veilLayer.backgroundColor = NSColor.white.withAlphaComponent(0.86).cgColor
+            layer?.borderColor = NSColor.black.withAlphaComponent(0.11).cgColor
+        }
     }
 
     func updateFontScale(_ zoomScale: CGFloat) {
@@ -526,19 +561,83 @@ struct PinActionButtonSpec {
     let action: () -> Void
 }
 
+private final class PinStripHoverButton: NSButton {
+    private var trackingAreaRef: NSTrackingArea?
+    private var isHovered = false
+    let isDestructiveAction: Bool
+
+    init(isDestructive: Bool) {
+        self.isDestructiveAction = isDestructive
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 6
+        layer?.cornerCurve = .continuous
+        focusRingType = .none
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingAreaRef {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingAreaRef = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        updateAppearance()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        updateAppearance()
+    }
+
+    func updateAppearance() {
+        if isHovered {
+            if isDestructiveAction {
+                layer?.backgroundColor = NSColor.systemRed.withAlphaComponent(0.28).cgColor
+                contentTintColor = .systemRed
+            } else {
+                layer?.backgroundColor = NSColor.white.withAlphaComponent(0.18).cgColor
+                contentTintColor = .white
+            }
+        } else {
+            layer?.backgroundColor = NSColor.clear.cgColor
+            contentTintColor = isDestructiveAction
+                ? NSColor.systemRed.withAlphaComponent(0.92)
+                : NSColor.white.withAlphaComponent(0.90)
+        }
+    }
+}
+
 final class PinActionStripView: NSVisualEffectView {
     private var actions: [() -> Void] = []
 
     init(buttons: [PinActionButtonSpec]) {
         super.init(frame: .zero)
         material = .hudWindow
-        blendingMode = .withinWindow
+        blendingMode = .behindWindow
         state = .active
+        appearance = NSAppearance(named: .darkAqua)
         wantsLayer = true
-        layer?.cornerRadius = 12
+        layer?.cornerRadius = 11
+        layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
-        layer?.borderWidth = 0.75
-        layer?.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
+        layer?.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 0.74).cgColor
+        layer?.borderWidth = 0.5
+        layer?.borderColor = NSColor.white.withAlphaComponent(0.20).cgColor
         alphaValue = 0.0
         isHidden = true
 
@@ -546,12 +645,12 @@ final class PinActionStripView: NSVisualEffectView {
         stack.orientation = .horizontal
         stack.spacing = 2
         stack.alignment = .centerY
-        stack.edgeInsets = NSEdgeInsets(top: 2, left: 4, bottom: 2, right: 4)
+        stack.edgeInsets = NSEdgeInsets(top: 3, left: 4, bottom: 3, right: 4)
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         for (index, spec) in buttons.enumerated() {
             actions.append(spec.action)
-            let button = NSButton(frame: .zero)
+            let button = PinStripHoverButton(isDestructive: spec.isDestructive)
             button.bezelStyle = .shadowlessSquare
             button.isBordered = false
             button.title = ""
@@ -559,19 +658,17 @@ final class PinActionStripView: NSVisualEffectView {
             button.tag = index
             button.target = self
             button.action = #selector(handleButton(_:))
-            button.wantsLayer = true
-            button.layer?.cornerRadius = 6
 
-            let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+            let config = NSImage.SymbolConfiguration(pointSize: 11.5, weight: .medium)
             if let img = NSImage(systemSymbolName: spec.symbolName, accessibilityDescription: spec.tooltip)?
                 .withSymbolConfiguration(config) {
                 button.image = img
-                button.contentTintColor = spec.isDestructive ? .systemRed : .labelColor
             }
+            button.updateAppearance()
             button.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([
-                button.widthAnchor.constraint(equalToConstant: 21),
-                button.heightAnchor.constraint(equalToConstant: 20)
+                button.widthAnchor.constraint(equalToConstant: 24),
+                button.heightAnchor.constraint(equalToConstant: 22)
             ])
             stack.addArrangedSubview(button)
         }

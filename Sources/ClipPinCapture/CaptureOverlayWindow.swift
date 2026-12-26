@@ -538,13 +538,18 @@ final class CaptureOverlayView: NSView {
 
         ctx.saveGState()
         if phase == .hover {
+            ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.35).cgColor)
+            ctx.setLineWidth(3.6)
+            ctx.stroke(cutout.insetBy(dx: 0.8, dy: 0.8))
             ctx.setStrokeColor(accent.cgColor)
-            ctx.setLineWidth(2.5)
-            ctx.stroke(cutout.insetBy(dx: 1.0, dy: 1.0))
+            ctx.setLineWidth(2.2)
+            ctx.stroke(cutout.insetBy(dx: 0.8, dy: 0.8))
         } else {
-            // Crisp dual stroke (white + accent) for contrast on any wallpaper
+            ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.38).cgColor)
+            ctx.setLineWidth(2.8)
+            ctx.stroke(cutout)
             ctx.setStrokeColor(accent.cgColor)
-            ctx.setLineWidth(1.8)
+            ctx.setLineWidth(1.6)
             ctx.stroke(cutout)
         }
         ctx.restoreGState()
@@ -557,6 +562,8 @@ final class CaptureOverlayView: NSView {
 
         // 8 resize handles when in editing mode
         if phase == .editing {
+            ctx.saveGState()
+            ctx.setShadow(offset: CGSize(width: 0, height: -1), blur: 3, color: NSColor.black.withAlphaComponent(0.35).cgColor)
             for handle in ResizeHandle.allCases {
                 let p = handle.anchorPoint(in: cutout)
                 let handleRect = CGRect(x: p.x - 4.5, y: p.y - 4.5, width: 9, height: 9)
@@ -566,6 +573,7 @@ final class CaptureOverlayView: NSView {
                 ctx.setLineWidth(1.6)
                 ctx.strokeEllipse(in: handleRect)
             }
+            ctx.restoreGState()
         }
     }
 

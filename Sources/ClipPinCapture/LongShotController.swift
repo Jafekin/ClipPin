@@ -2,7 +2,7 @@ import Accelerate
 import AppKit
 import CoreGraphics
 import Foundation
-import ScreenCaptureKit
+@preconcurrency import ScreenCaptureKit
 import ClipPinCore
 import ClipPinAnnotation
 
@@ -576,7 +576,7 @@ final class LongShotController: NSObject {
 
         Task.detached(priority: .userInitiated) { [weak self] in
             let filter = await ScreenSnapshotService.makeDisplayFilter(for: screen, excludingWindowIDs: excluded)
-            DispatchQueue.main.async { [weak self] in
+            await MainActor.run { [weak self] in
                 guard let self, self.isActive else { return }
                 self.cachedFilter = filter
                 self.startStitchLoop()
@@ -816,7 +816,7 @@ final class LongShotController: NSObject {
                     excludingWindowIDs: excluded
                 )
             }
-            DispatchQueue.main.async { [weak self] in
+            await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.isCaptureInFlight = false
                 guard self.isActive, let frame else { return }

@@ -29,19 +29,179 @@ protocol AnnotationToolbarDelegate: AnyObject {
     func toolbarDidChangeLayout()
 }
 
+private final class ToolbarCapsuleView: NSView {
+    let effectView = NSVisualEffectView()
+    private let veilLayer = CALayer()
+    let contentView = NSView()
+
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.masksToBounds = false
+        layer?.shadowColor = NSColor.black.cgColor
+        layer?.shadowOpacity = 0.24
+        layer?.shadowRadius = 12
+        layer?.shadowOffset = CGSize(width: 0, height: -3)
+
+        effectView.material = .hudWindow
+        effectView.blendingMode = .behindWindow
+        effectView.state = .active
+        effectView.wantsLayer = true
+        effectView.layer?.cornerRadius = 11
+        effectView.layer?.cornerCurve = .continuous
+        effectView.layer?.masksToBounds = true
+        effectView.layer?.borderWidth = 0.5
+        addSubview(effectView)
+
+        veilLayer.cornerRadius = 11
+        veilLayer.cornerCurve = .continuous
+        effectView.layer?.addSublayer(veilLayer)
+
+        contentView.wantsLayer = true
+        effectView.addSubview(contentView)
+
+        updateAppearance()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layout() {
+        super.layout()
+        effectView.frame = bounds
+        contentView.frame = bounds
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        veilLayer.frame = bounds
+        CATransaction.commit()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
+
+    private func updateAppearance() {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        if isDark {
+            veilLayer.backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 0.72).cgColor
+            effectView.layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
+            layer?.shadowOpacity = 0.36
+        } else {
+            veilLayer.backgroundColor = NSColor.white.withAlphaComponent(0.84).cgColor
+            effectView.layer?.borderColor = NSColor.black.withAlphaComponent(0.12).cgColor
+            layer?.shadowOpacity = 0.18
+        }
+    }
+}
+
+private final class ToolbarIconButton: NSButton {
+    private var trackingAreaRef: NSTrackingArea?
+    private var isHovered = false
+    var isSelectedTool = false {
+        didSet { updateAppearance() }
+    }
+    var customTint: NSColor? {
+        didSet { updateAppearance() }
+    }
+    var isPrimaryAccentPill = false {
+        didSet { updateAppearance() }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 7
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+        focusRingType = .none
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingAreaRef {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingAreaRef = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        updateAppearance()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        updateAppearance()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
+
+    func updateAppearance() {
+        if isPrimaryAccentPill {
+            layer?.backgroundColor = NSColor.controlAccentColor
+                .withAlphaComponent(isHovered ? 0.88 : 1.0).cgColor
+            contentTintColor = .white
+            return
+        }
+        if !isEnabled {
+            layer?.backgroundColor = NSColor.clear.cgColor
+            contentTintColor = .tertiaryLabelColor
+            return
+        }
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        if isSelectedTool {
+            layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(isDark ? 0.28 : 0.16).cgColor
+            contentTintColor = .controlAccentColor
+        } else if isHovered {
+            if customTint == .systemRed {
+                layer?.backgroundColor = NSColor.systemRed.withAlphaComponent(0.14).cgColor
+                contentTintColor = .systemRed
+            } else {
+                layer?.backgroundColor = (
+                    isDark ? NSColor.white.withAlphaComponent(0.11) : NSColor.black.withAlphaComponent(0.065)
+                ).cgColor
+                contentTintColor = customTint ?? .labelColor
+            }
+        } else {
+            layer?.backgroundColor = NSColor.clear.cgColor
+            contentTintColor = customTint ?? .labelColor
+        }
+    }
+}
+
 final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
     weak var delegate: AnnotationToolbarDelegate?
 
-    private let primaryCapsule = NSVisualEffectView()
-    private let secondaryCapsule = NSVisualEffectView()
-    private var primaryButtons: [String: NSButton] = [:]
-    private var undoButton: NSButton?
-    private var redoButton: NSButton?
+    private let primaryCapsule = ToolbarCapsuleView()
+    private let secondaryCapsule = ToolbarCapsuleView()
+    private var primaryButtons: [String: ToolbarIconButton] = [:]
+    private var undoButton: ToolbarIconButton?
+    private var redoButton: ToolbarIconButton?
     private var watermarkTextField: NSTextField?
 
-    private let primaryHeight: CGFloat = 38
-    private let secondaryHeight: CGFloat = 34
-    private let capsuleGap: CGFloat = 6
+    private let primaryHeight: CGFloat = 40
+    private let secondaryHeight: CGFloat = 36
+    private let capsuleGap: CGFloat = 7
 
     private enum PrimaryGroup: String, CaseIterable {
         case select
@@ -123,8 +283,6 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        setupCapsule(primaryCapsule)
-        setupCapsule(secondaryCapsule)
         addSubview(primaryCapsule)
         addSubview(secondaryCapsule)
     }
@@ -132,21 +290,6 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
-    }
-
-    private func setupCapsule(_ view: NSVisualEffectView) {
-        view.material = .hudWindow
-        view.blendingMode = .withinWindow
-        view.state = .active
-        view.wantsLayer = true
-        view.layer?.cornerRadius = 10
-        view.layer?.masksToBounds = false
-        view.layer?.borderWidth = 0.75
-        view.layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.16).cgColor
-        view.layer?.shadowColor = NSColor.black.cgColor
-        view.layer?.shadowOpacity = 0.22
-        view.layer?.shadowRadius = 10
-        view.layer?.shadowOffset = CGSize(width: 0, height: -2)
     }
 
     override var intrinsicContentSize: NSSize {
@@ -172,17 +315,19 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
         }
 
         undoButton?.isEnabled = delegate.canUndo
+        undoButton?.updateAppearance()
         redoButton?.isEnabled = delegate.canRedo
+        redoButton?.updateAppearance()
         rebuildSecondaryBar()
         relayoutCapsules()
     }
 
     private func relayoutCapsules() {
         let totalW = max(primaryCapsule.frame.width, secondaryCapsule.isHidden ? 0 : secondaryCapsule.frame.width)
-        primaryCapsule.frame.origin = CGPoint(x: (totalW - primaryCapsule.frame.width) * 0.5, y: 0)
+        primaryCapsule.frame.origin = CGPoint(x: round((totalW - primaryCapsule.frame.width) * 0.5), y: 0)
         if !secondaryCapsule.isHidden {
             secondaryCapsule.frame.origin = CGPoint(
-                x: (totalW - secondaryCapsule.frame.width) * 0.5,
+                x: round((totalW - secondaryCapsule.frame.width) * 0.5),
                 y: primaryHeight + capsuleGap
             )
         }
@@ -195,161 +340,159 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
     // MARK: - Primary Bar
 
     private func rebuildPrimaryBar() {
-        primaryCapsule.subviews.forEach { $0.removeFromSuperview() }
+        let host = primaryCapsule.contentView
+        host.subviews.forEach { $0.removeFromSuperview() }
         primaryButtons.removeAll()
         guard let delegate else { return }
 
-        var x: CGFloat = 8
-        let midY = (primaryHeight - 28) * 0.5
+        var x: CGFloat = 7
+        let btnSize: CGFloat = 30
+        let midY = (primaryHeight - btnSize) * 0.5
 
         for group in PrimaryGroup.allCases {
             let btn = makeIconButton(
                 symbol: group.symbolName,
                 tooltip: group.tooltip,
-                frame: CGRect(x: x, y: midY, width: 28, height: 28),
+                frame: CGRect(x: x, y: midY, width: btnSize, height: btnSize),
                 target: self,
                 action: #selector(handlePrimaryToolClick(_:))
             )
             btn.identifier = NSUserInterfaceItemIdentifier(group.rawValue)
             stylePrimaryButton(btn, selected: group.contains(delegate.activeTool))
-            primaryCapsule.addSubview(btn)
+            host.addSubview(btn)
             primaryButtons[group.rawValue] = btn
-            x += 30
+            x += 31
         }
 
         x += 4
-        primaryCapsule.addSubview(makeDivider(x: x, height: primaryHeight))
+        host.addSubview(makeDivider(x: x, height: primaryHeight))
         x += 9
 
         let uBtn = makeIconButton(
             symbol: "arrow.uturn.backward",
             tooltip: "撤销 (⌘Z)",
-            frame: CGRect(x: x, y: midY, width: 28, height: 28),
+            frame: CGRect(x: x, y: midY, width: btnSize, height: btnSize),
             target: self,
             action: #selector(handleUndo)
         )
         uBtn.isEnabled = delegate.canUndo
-        primaryCapsule.addSubview(uBtn)
+        uBtn.updateAppearance()
+        host.addSubview(uBtn)
         undoButton = uBtn
-        x += 30
+        x += 31
 
         let rBtn = makeIconButton(
             symbol: "arrow.uturn.forward",
             tooltip: "重做 (⇧⌘Z)",
-            frame: CGRect(x: x, y: midY, width: 28, height: 28),
+            frame: CGRect(x: x, y: midY, width: btnSize, height: btnSize),
             target: self,
             action: #selector(handleRedo)
         )
         rBtn.isEnabled = delegate.canRedo
-        primaryCapsule.addSubview(rBtn)
+        rBtn.updateAppearance()
+        host.addSubview(rBtn)
         redoButton = rBtn
-        x += 30
+        x += 31
 
         x += 4
-        primaryCapsule.addSubview(makeDivider(x: x, height: primaryHeight))
+        host.addSubview(makeDivider(x: x, height: primaryHeight))
         x += 9
 
         if delegate.showCaptureActions {
             let ocrBtn = makeIconButton(
                 symbol: "text.viewfinder",
                 tooltip: "文字识别 OCR",
-                frame: CGRect(x: x, y: midY, width: 28, height: 28),
+                frame: CGRect(x: x, y: midY, width: btnSize, height: btnSize),
                 target: self,
                 action: #selector(handleOCR)
             )
-            primaryCapsule.addSubview(ocrBtn)
-            x += 30
+            host.addSubview(ocrBtn)
+            x += 31
 
             if delegate.callbacks.onTriggerLongShot != nil {
                 let lsBtn = makeIconButton(
                     symbol: "arrow.up.and.down.text.horizontal",
                     tooltip: "滚动长截图",
-                    frame: CGRect(x: x, y: midY, width: 28, height: 28),
+                    frame: CGRect(x: x, y: midY, width: btnSize, height: btnSize),
                     target: self,
                     action: #selector(handleLongShot)
                 )
-                primaryCapsule.addSubview(lsBtn)
-                x += 30
+                host.addSubview(lsBtn)
+                x += 31
             }
 
             let saveBtn = makeIconButton(
                 symbol: "square.and.arrow.down",
-                tooltip: "保存为 PNG",
-                frame: CGRect(x: x, y: midY, width: 28, height: 28),
+                tooltip: "保存为 PNG (⌘S)",
+                frame: CGRect(x: x, y: midY, width: btnSize, height: btnSize),
                 target: self,
                 action: #selector(handleSave)
             )
-            primaryCapsule.addSubview(saveBtn)
-            x += 30
+            host.addSubview(saveBtn)
+            x += 31
 
             let pinBtn = makeIconButton(
                 symbol: "pin",
-                tooltip: "贴到桌面",
-                frame: CGRect(x: x, y: midY, width: 28, height: 28),
+                tooltip: "贴到桌面 (⌘T)",
+                frame: CGRect(x: x, y: midY, width: btnSize, height: btnSize),
                 target: self,
                 action: #selector(handlePin)
             )
-            primaryCapsule.addSubview(pinBtn)
-            x += 30
+            host.addSubview(pinBtn)
+            x += 31
 
             let cancelBtn = makeIconButton(
                 symbol: "xmark",
                 tooltip: "取消 (ESC)",
-                frame: CGRect(x: x, y: midY, width: 28, height: 28),
+                frame: CGRect(x: x, y: midY, width: btnSize, height: btnSize),
                 target: self,
                 action: #selector(handleCancel)
             )
-            cancelBtn.contentTintColor = .systemRed
-            primaryCapsule.addSubview(cancelBtn)
-            x += 30
+            cancelBtn.customTint = .systemRed
+            host.addSubview(cancelBtn)
+            x += 32
 
             let doneBtn = makeIconButton(
                 symbol: "checkmark",
                 tooltip: "完成并复制 (⌘C / ↵)",
-                frame: CGRect(x: x, y: midY, width: 32, height: 28),
+                frame: CGRect(x: x, y: midY, width: 34, height: btnSize),
                 target: self,
                 action: #selector(handleFinishCopy)
             )
-            doneBtn.wantsLayer = true
-            doneBtn.layer?.cornerRadius = 6
-            doneBtn.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
-            doneBtn.contentTintColor = .white
-            primaryCapsule.addSubview(doneBtn)
-            x += 34
+            doneBtn.isPrimaryAccentPill = true
+            host.addSubview(doneBtn)
+            x += 36
         } else {
             let ocrBtn = makeIconButton(
                 symbol: "text.viewfinder",
                 tooltip: "文字识别 OCR",
-                frame: CGRect(x: x, y: midY, width: 28, height: 28),
+                frame: CGRect(x: x, y: midY, width: btnSize, height: btnSize),
                 target: self,
                 action: #selector(handleOCR)
             )
-            primaryCapsule.addSubview(ocrBtn)
-            x += 30
+            host.addSubview(ocrBtn)
+            x += 31
 
             let saveBtn = makeIconButton(
                 symbol: "square.and.arrow.down",
                 tooltip: "保存为 PNG",
-                frame: CGRect(x: x, y: midY, width: 28, height: 28),
+                frame: CGRect(x: x, y: midY, width: btnSize, height: btnSize),
                 target: self,
                 action: #selector(handleSave)
             )
-            primaryCapsule.addSubview(saveBtn)
-            x += 30
+            host.addSubview(saveBtn)
+            x += 32
 
             let doneBtn = makeIconButton(
                 symbol: "checkmark",
                 tooltip: "完成编辑",
-                frame: CGRect(x: x, y: midY, width: 32, height: 28),
+                frame: CGRect(x: x, y: midY, width: 34, height: btnSize),
                 target: self,
                 action: #selector(handleFinishCopy)
             )
-            doneBtn.wantsLayer = true
-            doneBtn.layer?.cornerRadius = 6
-            doneBtn.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
-            doneBtn.contentTintColor = .white
-            primaryCapsule.addSubview(doneBtn)
-            x += 34
+            doneBtn.isPrimaryAccentPill = true
+            host.addSubview(doneBtn)
+            x += 36
         }
 
         primaryCapsule.frame = CGRect(x: 0, y: 0, width: x + 6, height: primaryHeight)
@@ -358,7 +501,8 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
     // MARK: - Secondary Style Bar
 
     private func rebuildSecondaryBar() {
-        secondaryCapsule.subviews.forEach { $0.removeFromSuperview() }
+        let host = secondaryCapsule.contentView
+        host.subviews.forEach { $0.removeFromSuperview() }
         watermarkTextField = nil
         guard let delegate else {
             secondaryCapsule.isHidden = true
@@ -373,39 +517,47 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
         func addColors() {
             let activeColor = style.color
             for (idx, swatch) in AnnotationColor.palette.enumerated() {
-                let btn = NSButton(frame: CGRect(x: x, y: (secondaryHeight - 16) * 0.5, width: 16, height: 16))
+                let swatchSize: CGFloat = 17
+                let btn = NSButton(frame: CGRect(x: x, y: (secondaryHeight - swatchSize) * 0.5, width: swatchSize, height: swatchSize))
                 btn.isBordered = false
                 btn.title = ""
                 btn.wantsLayer = true
-                btn.layer?.cornerRadius = 8
+                btn.layer?.cornerRadius = swatchSize / 2
                 btn.layer?.backgroundColor = swatch.cgColor
                 let isMatch = abs(activeColor.red - swatch.red) < 0.04 &&
                     abs(activeColor.green - swatch.green) < 0.04 &&
                     abs(activeColor.blue - swatch.blue) < 0.04
-                btn.layer?.borderWidth = isMatch ? 2.2 : 0.8
-                btn.layer?.borderColor = isMatch
-                    ? NSColor.controlAccentColor.cgColor
-                    : NSColor.labelColor.withAlphaComponent(0.28).cgColor
+                if isMatch {
+                    btn.layer?.borderWidth = 2.2
+                    btn.layer?.borderColor = NSColor.white.cgColor
+                    btn.layer?.shadowColor = NSColor.black.cgColor
+                    btn.layer?.shadowOpacity = 0.35
+                    btn.layer?.shadowRadius = 2.5
+                    btn.layer?.shadowOffset = .zero
+                } else {
+                    btn.layer?.borderWidth = 0.75
+                    btn.layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.22).cgColor
+                }
                 btn.tag = idx
                 btn.target = self
                 btn.action = #selector(handleSwatchClick(_:))
-                secondaryCapsule.addSubview(btn)
-                x += 21
+                host.addSubview(btn)
+                x += 22
             }
 
             let pickerBtn = makeIconButton(
                 symbol: "paintpalette",
                 tooltip: "自定义颜色",
-                frame: CGRect(x: x, y: (secondaryHeight - 22) * 0.5, width: 22, height: 22),
+                frame: CGRect(x: x, y: (secondaryHeight - 24) * 0.5, width: 24, height: 24),
                 target: self,
                 action: #selector(handleColorPanelClick(_:))
             )
-            secondaryCapsule.addSubview(pickerBtn)
-            x += 26
+            host.addSubview(pickerBtn)
+            x += 28
         }
 
         func addSep() {
-            secondaryCapsule.addSubview(makeDivider(x: x, height: secondaryHeight))
+            host.addSubview(makeDivider(x: x, height: secondaryHeight))
             x += 8
         }
 
@@ -415,7 +567,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
             seg.controlSize = .small
             seg.selectedSegment = selected
             seg.frame = CGRect(x: x, y: (secondaryHeight - 22) * 0.5, width: width, height: 22)
-            secondaryCapsule.addSubview(seg)
+            host.addSubview(seg)
             x += width + 6
         }
 
@@ -429,7 +581,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
             btn.state = isOn ? .on : .off
             btn.target = self
             btn.action = action
-            secondaryCapsule.addSubview(btn)
+            host.addSubview(btn)
             x += width + 5
         }
 
@@ -439,14 +591,14 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
             lbl.textColor = .secondaryLabelColor
             lbl.sizeToFit()
             lbl.frame.origin = CGPoint(x: x, y: (secondaryHeight - lbl.frame.height) * 0.5)
-            secondaryCapsule.addSubview(lbl)
+            host.addSubview(lbl)
             x += lbl.frame.width + 4
 
             let slider = NSSlider(value: value, minValue: min, maxValue: max, target: self, action: action)
             slider.controlSize = .small
             slider.isContinuous = true
             slider.frame = CGRect(x: x, y: (secondaryHeight - 16) * 0.5, width: width, height: 16)
-            secondaryCapsule.addSubview(slider)
+            host.addSubview(slider)
             x += width + 6
         }
 
@@ -455,11 +607,11 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
         case .select:
             guard let sel = selectedItem else {
                 let hint = NSTextField(labelWithString: "点击选中标注可拖动或调整，Delete 删除，双击文字重编辑")
-                hint.font = NSFont.systemFont(ofSize: 11)
+                hint.font = NSFont.systemFont(ofSize: 11.5)
                 hint.textColor = .secondaryLabelColor
                 hint.sizeToFit()
                 hint.frame.origin = CGPoint(x: x, y: (secondaryHeight - hint.frame.height) * 0.5)
-                secondaryCapsule.addSubview(hint)
+                host.addSubview(hint)
                 x += hint.frame.width + 10
                 secondaryCapsule.isHidden = false
                 secondaryCapsule.frame = CGRect(x: 0, y: 0, width: x, height: secondaryHeight)
@@ -503,8 +655,8 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
                 target: self,
                 action: #selector(handleDeleteSelected)
             )
-            delBtn.contentTintColor = .systemRed
-            secondaryCapsule.addSubview(delBtn)
+            delBtn.customTint = .systemRed
+            host.addSubview(delBtn)
             x += 28
 
         case .rectangle, .ellipse:
@@ -545,7 +697,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
                     finishBtn.bezelStyle = .rounded
                     finishBtn.controlSize = .small
                     finishBtn.frame = CGRect(x: x, y: (secondaryHeight - 22) * 0.5, width: 48, height: 22)
-                    secondaryCapsule.addSubview(finishBtn)
+                    host.addSubview(finishBtn)
                     x += 52
                 }
             }
@@ -585,7 +737,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
             tf.placeholderString = "水印文字"
             tf.stringValue = delegate.document.watermark?.text ?? style.watermarkText
             tf.delegate = self
-            secondaryCapsule.addSubview(tf)
+            host.addSubview(tf)
             watermarkTextField = tf
             x += 102
             addSlider(label: "透明", value: delegate.document.watermark?.opacity ?? style.watermarkOpacity, min: 0.08, max: 0.75, width: 58, action: #selector(handleWatermarkOpacity(_:)))
@@ -602,19 +754,19 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
             decBtn.bezelStyle = .rounded
             decBtn.controlSize = .small
             decBtn.frame = CGRect(x: x, y: (secondaryHeight - 22) * 0.5, width: 24, height: 22)
-            secondaryCapsule.addSubview(decBtn)
+            host.addSubview(decBtn)
             x += 27
             let numLbl = NSTextField(labelWithString: "下一序号: \(delegate.document.serialNextNumber)")
             numLbl.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
             numLbl.sizeToFit()
             numLbl.frame.origin = CGPoint(x: x, y: (secondaryHeight - numLbl.frame.height) * 0.5)
-            secondaryCapsule.addSubview(numLbl)
+            host.addSubview(numLbl)
             x += numLbl.frame.width + 4
             let incBtn = NSButton(title: "+", target: self, action: #selector(handleSerialInc))
             incBtn.bezelStyle = .rounded
             incBtn.controlSize = .small
             incBtn.frame = CGRect(x: x, y: (secondaryHeight - 22) * 0.5, width: 24, height: 22)
-            secondaryCapsule.addSubview(incBtn)
+            host.addSubview(incBtn)
             x += 28
 
         case .mosaicRect, .mosaicBrush, .autoMosaic:
@@ -632,7 +784,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
                 statusLbl.textColor = .secondaryLabelColor
                 statusLbl.sizeToFit()
                 statusLbl.frame.origin = CGPoint(x: x, y: (secondaryHeight - statusLbl.frame.height) * 0.5)
-                secondaryCapsule.addSubview(statusLbl)
+                host.addSubview(statusLbl)
                 x += statusLbl.frame.width + 8
 
                 let allBtn = NSButton(title: "一键打码全部文字", target: self, action: #selector(handleAutoMosaicAll))
@@ -641,22 +793,22 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
                 allBtn.isEnabled = delegate.autoMosaicBoxCount > 0
                 allBtn.sizeToFit()
                 allBtn.frame = CGRect(x: x, y: (secondaryHeight - 22) * 0.5, width: max(112, allBtn.frame.width), height: 22)
-                secondaryCapsule.addSubview(allBtn)
+                host.addSubview(allBtn)
                 x += allBtn.frame.width + 6
             }
 
         case .eraser:
             let hint = NSTextField(labelWithString: "点击或拖过标注即可擦除（支持 ⌘Z 撤销）")
-            hint.font = NSFont.systemFont(ofSize: 11)
+            hint.font = NSFont.systemFont(ofSize: 11.5)
             hint.textColor = .secondaryLabelColor
             hint.sizeToFit()
             hint.frame.origin = CGPoint(x: x, y: (secondaryHeight - hint.frame.height) * 0.5)
-            secondaryCapsule.addSubview(hint)
+            host.addSubview(hint)
             x += hint.frame.width + 8
         }
 
         secondaryCapsule.isHidden = false
-        secondaryCapsule.frame = CGRect(x: 0, y: 0, width: x + 4, height: secondaryHeight)
+        secondaryCapsule.frame = CGRect(x: 0, y: 0, width: x + 6, height: secondaryHeight)
     }
 
     // MARK: - UI Factory
@@ -667,8 +819,8 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
         frame: CGRect,
         target: AnyObject,
         action: Selector
-    ) -> NSButton {
-        let btn = NSButton(frame: frame)
+    ) -> ToolbarIconButton {
+        let btn = ToolbarIconButton(frame: frame)
         btn.isBordered = false
         btn.title = ""
         btn.toolTip = tooltip
@@ -677,20 +829,16 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
         btn.imagePosition = .imageOnly
         btn.target = target
         btn.action = action
-        btn.wantsLayer = true
-        btn.layer?.cornerRadius = 6
+        btn.updateAppearance()
         return btn
     }
 
-    private func stylePrimaryButton(_ btn: NSButton, selected: Bool) {
-        btn.layer?.backgroundColor = selected
-            ? NSColor.controlAccentColor.withAlphaComponent(0.24).cgColor
-            : NSColor.clear.cgColor
-        btn.contentTintColor = selected ? .controlAccentColor : .labelColor
+    private func stylePrimaryButton(_ btn: ToolbarIconButton, selected: Bool) {
+        btn.isSelectedTool = selected
     }
 
     private func makeDivider(x: CGFloat, height: CGFloat) -> NSView {
-        let v = NSView(frame: CGRect(x: x, y: 7, width: 1, height: height - 14))
+        let v = NSView(frame: CGRect(x: x, y: 8, width: 0.75, height: height - 16))
         v.wantsLayer = true
         v.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.14).cgColor
         return v

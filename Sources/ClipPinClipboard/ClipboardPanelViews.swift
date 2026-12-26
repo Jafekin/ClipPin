@@ -2,24 +2,13 @@ import AppKit
 import ClipPinCore
 import Foundation
 
-// MARK: - Floating Vibrancy Panel
+// MARK: - Hairline Divider
 
-final class ClipboardFloatingPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
-}
-
-final class ClipboardVibrancyRootView: NSVisualEffectView {
+final class ClipboardHairlineView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        material = .popover
-        blendingMode = .behindWindow
-        state = .active
         wantsLayer = true
-        layer?.cornerRadius = 14
-        layer?.masksToBounds = true
-        layer?.borderWidth = 1
-        updateBorderColor()
+        updateColor()
     }
 
     required init?(coder: NSCoder) {
@@ -28,15 +17,82 @@ final class ClipboardVibrancyRootView: NSVisualEffectView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        updateBorderColor()
+        updateColor()
     }
 
-    private func updateBorderColor() {
+    private func updateColor() {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        layer?.backgroundColor = (
+            isDark
+                ? NSColor.white.withAlphaComponent(0.11)
+                : NSColor.black.withAlphaComponent(0.085)
+        ).cgColor
+    }
+}
+
+// MARK: - Floating Vibrancy Panel
+
+final class ClipboardFloatingPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
+final class ClipboardVibrancyRootView: NSVisualEffectView {
+    private let glassVeilLayer = CALayer()
+    private let innerRimLayer = CALayer()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        material = .hudWindow
+        blendingMode = .behindWindow
+        state = .active
+        wantsLayer = true
+        layer?.cornerRadius = 13
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+        layer?.borderWidth = 0.5
+
+        glassVeilLayer.cornerRadius = 13
+        glassVeilLayer.cornerCurve = .continuous
+        layer?.addSublayer(glassVeilLayer)
+
+        innerRimLayer.cornerRadius = 12.5
+        innerRimLayer.cornerCurve = .continuous
+        innerRimLayer.borderWidth = 0.5
+        layer?.addSublayer(innerRimLayer)
+
+        updateAppearanceColors()
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        glassVeilLayer.frame = bounds
+        innerRimLayer.frame = bounds.insetBy(dx: 0.5, dy: 0.5)
+        CATransaction.commit()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearanceColors()
+    }
+
+    private func updateAppearanceColors() {
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         if isDark {
-            layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
+            glassVeilLayer.backgroundColor = NSColor(calibratedWhite: 0.11, alpha: 0.72).cgColor
+            layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
+            innerRimLayer.borderColor = NSColor.white.withAlphaComponent(0.06).cgColor
         } else {
-            layer?.borderColor = NSColor.black.withAlphaComponent(0.11).cgColor
+            // Luminous frosted white glass matching native macOS Spotlight / Maccy look
+            glassVeilLayer.backgroundColor = NSColor.white.withAlphaComponent(0.84).cgColor
+            layer?.borderColor = NSColor.black.withAlphaComponent(0.13).cgColor
+            innerRimLayer.borderColor = NSColor.white.withAlphaComponent(0.75).cgColor
         }
     }
 }
@@ -64,7 +120,8 @@ final class ClipboardIconButton: NSButton {
         self.target = target
         self.action = action
         wantsLayer = true
-        layer?.cornerRadius = 6
+        layer?.cornerRadius = 7
+        layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
         focusRingType = .none
         updateAppearance()
@@ -87,7 +144,7 @@ final class ClipboardIconButton: NSButton {
         }
         let area = NSTrackingArea(
             rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
@@ -117,17 +174,23 @@ final class ClipboardIconButton: NSButton {
             return
         }
 
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         if isHovered {
             if isDestructive {
                 layer?.backgroundColor = NSColor.systemRed.withAlphaComponent(0.14).cgColor
                 contentTintColor = .systemRed
             } else {
-                layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.09).cgColor
+                layer?.backgroundColor = (
+                    isDark ? NSColor.white.withAlphaComponent(0.11) : NSColor.black.withAlphaComponent(0.065)
+                ).cgColor
                 contentTintColor = isActiveAccent ? .controlAccentColor : .labelColor
             }
+        } else if isActiveAccent {
+            layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(isDark ? 0.22 : 0.11).cgColor
+            contentTintColor = .controlAccentColor
         } else {
             layer?.backgroundColor = NSColor.clear.cgColor
-            contentTintColor = isActiveAccent ? .controlAccentColor : .secondaryLabelColor
+            contentTintColor = .secondaryLabelColor
         }
     }
 }
@@ -144,10 +207,11 @@ final class ClipboardSearchBarView: NSView {
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.cornerRadius = 8
+        layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
         layer?.borderWidth = 0.5
 
-        let symbolConfig = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+        let symbolConfig = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .regular)
         iconView.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: "搜索")?
             .withSymbolConfiguration(symbolConfig)
         iconView.contentTintColor = .secondaryLabelColor
@@ -180,12 +244,12 @@ final class ClipboardSearchBarView: NSView {
         NSLayoutConstraint.activate([
             iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
             iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
-            iconView.widthAnchor.constraint(equalToConstant: 15),
-            iconView.heightAnchor.constraint(equalToConstant: 15),
+            iconView.widthAnchor.constraint(equalToConstant: 16),
+            iconView.heightAnchor.constraint(equalToConstant: 16),
 
             textField.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 6),
             textField.trailingAnchor.constraint(equalTo: clearButton.leadingAnchor, constant: -4),
-            textField.centerYAnchor.constraint(equalTo: centerYAnchor),
+            textField.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -0.5),
 
             clearButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7),
             clearButton.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -215,12 +279,59 @@ final class ClipboardSearchBarView: NSView {
     private func updateColors() {
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         if isDark {
-            layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
-            layer?.borderColor = NSColor.white.withAlphaComponent(0.10).cgColor
+            layer?.backgroundColor = NSColor.white.withAlphaComponent(0.085).cgColor
+            layer?.borderColor = NSColor.white.withAlphaComponent(0.09).cgColor
         } else {
-            layer?.backgroundColor = NSColor.black.withAlphaComponent(0.045).cgColor
-            layer?.borderColor = NSColor.black.withAlphaComponent(0.08).cgColor
+            layer?.backgroundColor = NSColor.black.withAlphaComponent(0.05).cgColor
+            layer?.borderColor = NSColor.black.withAlphaComponent(0.055).cgColor
         }
+    }
+}
+
+// MARK: - Hover-Aware Table View
+
+final class ClipboardHoverTableView: NSTableView {
+    var onHoverRowChanged: ((Int) -> Void)?
+    private var hoverTrackingArea: NSTrackingArea?
+    private var lastHoverPoint: NSPoint?
+    private var ignoreHoverUntilMouseMoves = false
+
+    func suppressHoverUntilMouseMoves() {
+        ignoreHoverUntilMouseMoves = true
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = hoverTrackingArea {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if ignoreHoverUntilMouseMoves {
+            if let last = lastHoverPoint, hypot(point.x - last.x, point.y - last.y) < 2.0 {
+                return
+            }
+            ignoreHoverUntilMouseMoves = false
+        }
+        lastHoverPoint = point
+        let row = self.row(at: point)
+        if row >= 0 && row < numberOfRows {
+            onHoverRowChanged?(row)
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        lastHoverPoint = nil
     }
 }
 
@@ -229,7 +340,7 @@ final class ClipboardSearchBarView: NSView {
 final class ClipboardTableRowView: NSTableRowView {
     override func drawSelection(in dirtyRect: NSRect) {
         guard selectionHighlightStyle != .none else { return }
-        let pillRect = bounds.insetBy(dx: 8, dy: 1.5)
+        let pillRect = bounds.insetBy(dx: 8, dy: 0.5)
         let path = NSBezierPath(roundedRect: pillRect, xRadius: 7, yRadius: 7)
         NSColor.controlAccentColor.setFill()
         path.fill()
@@ -254,16 +365,14 @@ final class ClipboardTableRowView: NSTableRowView {
 }
 
 final class ClipboardRowCellView: NSTableCellView {
-    static let textRowHeight: CGFloat = 30
-    static let imageRowHeight: CGFloat = 62
-    static let imageMaxHeight: CGFloat = 48
-    static let imageMaxWidth: CGFloat = 280
+    static let textRowHeight: CGFloat = 29
+    static let imageMaxHeight: CGFloat = 52
+    static let imageMaxWidth: CGFloat = 232
 
     private let leadingIconView = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
     private let thumbnailContainer = NSView()
     private let thumbnailImageView = NSImageView()
-    private let ocrBadgeIcon = NSImageView()
     private let pinIconView = NSImageView()
     private let shortcutLabel = NSTextField(labelWithString: "")
 
@@ -276,7 +385,6 @@ final class ClipboardRowCellView: NSTableCellView {
 
     private var isImageRow = false
     private var isPinnedRow = false
-    private var hasOCRBadge = false
     private var isRowSelected = false
 
     override init(frame frameRect: NSRect) {
@@ -286,7 +394,7 @@ final class ClipboardRowCellView: NSTableCellView {
         leadingIconView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(leadingIconView)
 
-        titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .regular)
+        titleLabel.font = NSFont.systemFont(ofSize: 13.5, weight: .regular)
         titleLabel.lineBreakMode = .byTruncatingMiddle
         titleLabel.maximumNumberOfLines = 1
         titleLabel.cell?.truncatesLastVisibleLine = true
@@ -294,21 +402,16 @@ final class ClipboardRowCellView: NSTableCellView {
         addSubview(titleLabel)
 
         thumbnailContainer.wantsLayer = true
-        thumbnailContainer.layer?.cornerRadius = 5
+        thumbnailContainer.layer?.cornerRadius = 4
+        thumbnailContainer.layer?.cornerCurve = .continuous
         thumbnailContainer.layer?.masksToBounds = true
         thumbnailContainer.layer?.borderWidth = 0.5
         thumbnailContainer.translatesAutoresizingMaskIntoConstraints = false
         addSubview(thumbnailContainer)
 
-        thumbnailImageView.imageScaling = .scaleProportionallyUpOrDown
+        thumbnailImageView.imageScaling = .scaleAxesIndependently
         thumbnailImageView.translatesAutoresizingMaskIntoConstraints = false
         thumbnailContainer.addSubview(thumbnailImageView)
-
-        let ocrConfig = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
-        ocrBadgeIcon.image = NSImage(systemSymbolName: "text.viewfinder", accessibilityDescription: "包含文字")?
-            .withSymbolConfiguration(ocrConfig)
-        ocrBadgeIcon.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(ocrBadgeIcon)
 
         let pinConfig = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
         pinIconView.image = NSImage(systemSymbolName: "pin.fill", accessibilityDescription: "已固定")?
@@ -316,7 +419,7 @@ final class ClipboardRowCellView: NSTableCellView {
         pinIconView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(pinIconView)
 
-        shortcutLabel.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        shortcutLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .regular)
         shortcutLabel.alignment = .right
         shortcutLabel.setContentHuggingPriority(.required, for: .horizontal)
         shortcutLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -326,21 +429,21 @@ final class ClipboardRowCellView: NSTableCellView {
         thumbWidthConstraint = thumbnailContainer.widthAnchor.constraint(equalToConstant: 80)
         thumbHeightConstraint = thumbnailContainer.heightAnchor.constraint(equalToConstant: Self.imageMaxHeight)
         titleLeadingToIconConstraint = titleLabel.leadingAnchor.constraint(equalTo: leadingIconView.trailingAnchor, constant: 6)
-        titleLeadingToEdgeConstraint = titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16)
+        titleLeadingToEdgeConstraint = titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 15)
         pinTrailingToShortcutConstraint = pinIconView.trailingAnchor.constraint(equalTo: shortcutLabel.leadingAnchor, constant: -6)
-        pinTrailingToEdgeConstraint = pinIconView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16)
+        pinTrailingToEdgeConstraint = pinIconView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -15)
 
         NSLayoutConstraint.activate([
-            leadingIconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            leadingIconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 15),
             leadingIconView.centerYAnchor.constraint(equalTo: centerYAnchor),
             leadingIconView.widthAnchor.constraint(equalToConstant: 14),
             leadingIconView.heightAnchor.constraint(equalToConstant: 14),
 
             titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: pinIconView.leadingAnchor, constant: -8),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: pinIconView.leadingAnchor, constant: -10),
             titleLeadingToEdgeConstraint,
 
-            thumbnailContainer.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            thumbnailContainer.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 15),
             thumbnailContainer.centerYAnchor.constraint(equalTo: centerYAnchor),
             thumbWidthConstraint,
             thumbHeightConstraint,
@@ -350,14 +453,9 @@ final class ClipboardRowCellView: NSTableCellView {
             thumbnailImageView.topAnchor.constraint(equalTo: thumbnailContainer.topAnchor),
             thumbnailImageView.bottomAnchor.constraint(equalTo: thumbnailContainer.bottomAnchor),
 
-            ocrBadgeIcon.leadingAnchor.constraint(equalTo: thumbnailContainer.trailingAnchor, constant: 7),
-            ocrBadgeIcon.centerYAnchor.constraint(equalTo: centerYAnchor),
-            ocrBadgeIcon.widthAnchor.constraint(equalToConstant: 14),
-            ocrBadgeIcon.heightAnchor.constraint(equalToConstant: 14),
-
-            shortcutLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+            shortcutLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -15),
             shortcutLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            shortcutLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 44),
+            shortcutLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 52),
 
             pinIconView.centerYAnchor.constraint(equalTo: centerYAnchor),
             pinIconView.widthAnchor.constraint(equalToConstant: 12),
@@ -376,7 +474,6 @@ final class ClipboardRowCellView: NSTableCellView {
         leadingIconView.image = nil
         titleLabel.stringValue = ""
         shortcutLabel.stringValue = ""
-        ocrBadgeIcon.isHidden = true
         pinIconView.isHidden = true
     }
 
@@ -388,7 +485,6 @@ final class ClipboardRowCellView: NSTableCellView {
     ) {
         isPinnedRow = record.isPinned
         isImageRow = record.contentType == .image
-        hasOCRBadge = isImageRow && !(record.ocrText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
 
         if let badge = ClipboardFormatting.shortcutLabel(forRow: rowIndex) {
             shortcutLabel.stringValue = badge
@@ -408,7 +504,6 @@ final class ClipboardRowCellView: NSTableCellView {
             leadingIconView.isHidden = true
             titleLabel.isHidden = true
             thumbnailContainer.isHidden = false
-            ocrBadgeIcon.isHidden = !hasOCRBadge
 
             thumbnailImageView.image = thumbnail
             let size = ClipboardFormatting.thumbnailDisplaySize(
@@ -422,12 +517,11 @@ final class ClipboardRowCellView: NSTableCellView {
         } else {
             thumbnailContainer.isHidden = true
             thumbnailImageView.image = nil
-            ocrBadgeIcon.isHidden = true
             titleLabel.isHidden = false
             titleLabel.stringValue = ClipboardFormatting.singleLinePreview(for: record)
 
             if record.contentType == .file {
-                let docConfig = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
+                let docConfig = NSImage.SymbolConfiguration(pointSize: 12.5, weight: .regular)
                 leadingIconView.image = NSImage(systemSymbolName: "doc", accessibilityDescription: "文件")?
                     .withSymbolConfiguration(docConfig)
                 leadingIconView.isHidden = false
@@ -449,21 +543,19 @@ final class ClipboardRowCellView: NSTableCellView {
         if selected {
             titleLabel.textColor = .white
             leadingIconView.contentTintColor = .white.withAlphaComponent(0.92)
-            shortcutLabel.textColor = .white.withAlphaComponent(0.9)
+            shortcutLabel.textColor = .white.withAlphaComponent(0.84)
             pinIconView.contentTintColor = .white.withAlphaComponent(0.95)
-            ocrBadgeIcon.contentTintColor = .white.withAlphaComponent(0.85)
-            thumbnailContainer.layer?.borderColor = NSColor.white.withAlphaComponent(0.45).cgColor
+            thumbnailContainer.layer?.borderColor = NSColor.white.withAlphaComponent(0.55).cgColor
         } else {
             titleLabel.textColor = .labelColor
             leadingIconView.contentTintColor = .secondaryLabelColor
-            shortcutLabel.textColor = .tertiaryLabelColor
+            shortcutLabel.textColor = .secondaryLabelColor
             pinIconView.contentTintColor = .controlAccentColor.withAlphaComponent(0.9)
-            ocrBadgeIcon.contentTintColor = .secondaryLabelColor
             let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             thumbnailContainer.layer?.borderColor = (
                 isDark
                     ? NSColor.white.withAlphaComponent(0.16)
-                    : NSColor.black.withAlphaComponent(0.12)
+                    : NSColor.black.withAlphaComponent(0.10)
             ).cgColor
         }
     }
@@ -483,7 +575,7 @@ final class ClipboardPreviewPaneView: NSView {
     var onDelete: (() -> Void)?
     var onCopyOCRText: (() -> Void)?
 
-    private let leftDivider = NSBox()
+    private let leftDivider = ClipboardHairlineView()
     private let toolbarView = NSView()
     private let copyOCRButton = NSButton()
     private let pinToDesktopButton: ClipboardIconButton
@@ -504,7 +596,7 @@ final class ClipboardPreviewPaneView: NSView {
     private let emptyIconView = NSImageView()
     private let emptyLabel = NSTextField(labelWithString: "暂无剪贴板记录")
 
-    private let footerDivider = NSBox()
+    private let footerDivider = ClipboardHairlineView()
     private let footerView = NSView()
     private let appIconView = NSImageView()
     private let appValueLabel = NSTextField(labelWithString: "未知应用")
@@ -518,7 +610,7 @@ final class ClipboardPreviewPaneView: NSView {
 
     override init(frame frameRect: NSRect) {
         pinToDesktopButton = ClipboardIconButton(
-            symbolName: "pin.square",
+            symbolName: "rectangle.on.rectangle",
             tooltip: "贴到桌面 (⌥D)",
             target: nil,
             action: nil
@@ -566,7 +658,6 @@ final class ClipboardPreviewPaneView: NSView {
     }
 
     private func setupHierarchy() {
-        leftDivider.boxType = .separator
         leftDivider.translatesAutoresizingMaskIntoConstraints = false
         addSubview(leftDivider)
 
@@ -593,8 +684,8 @@ final class ClipboardPreviewPaneView: NSView {
         for btn in [pinToDesktopButton, pinToListButton, pasteButton, deleteButton] {
             btn.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([
-                btn.widthAnchor.constraint(equalToConstant: 28),
-                btn.heightAnchor.constraint(equalToConstant: 28),
+                btn.widthAnchor.constraint(equalToConstant: 26),
+                btn.heightAnchor.constraint(equalToConstant: 26),
             ])
         }
 
@@ -609,12 +700,15 @@ final class ClipboardPreviewPaneView: NSView {
         textScrollView.borderType = .noBorder
         textScrollView.translatesAutoresizingMaskIntoConstraints = false
 
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 3.0
+        textView.defaultParagraphStyle = paragraph
         textView.isEditable = false
         textView.isSelectable = true
         textView.drawsBackground = false
-        textView.font = NSFont.systemFont(ofSize: 13, weight: .regular)
+        textView.font = NSFont.systemFont(ofSize: 13.5, weight: .regular)
         textView.textColor = .labelColor
-        textView.textContainerInset = NSSize(width: 12, height: 10)
+        textView.textContainerInset = NSSize(width: 14, height: 8)
         textView.isHorizontallyResizable = false
         textView.isVerticallyResizable = true
         textView.autoresizingMask = [.width]
@@ -630,12 +724,15 @@ final class ClipboardPreviewPaneView: NSView {
         previewImageView.imageAlignment = .alignCenter
         previewImageView.wantsLayer = true
         previewImageView.layer?.cornerRadius = 6
+        previewImageView.layer?.cornerCurve = .continuous
         previewImageView.layer?.masksToBounds = true
+        previewImageView.layer?.borderWidth = 0.5
         previewImageView.translatesAutoresizingMaskIntoConstraints = false
         imagePreviewContainer.addSubview(previewImageView)
 
         ocrBox.wantsLayer = true
         ocrBox.layer?.cornerRadius = 8
+        ocrBox.layer?.cornerCurve = .continuous
         ocrBox.layer?.masksToBounds = true
         ocrBox.layer?.borderWidth = 0.5
         ocrBox.isHidden = true
@@ -670,7 +767,7 @@ final class ClipboardPreviewPaneView: NSView {
         emptyStateView.translatesAutoresizingMaskIntoConstraints = false
         contentArea.addSubview(emptyStateView)
 
-        let emptyConfig = NSImage.SymbolConfiguration(pointSize: 32, weight: .light)
+        let emptyConfig = NSImage.SymbolConfiguration(pointSize: 28, weight: .ultraLight)
         emptyIconView.image = NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: nil)?
             .withSymbolConfiguration(emptyConfig)
         emptyIconView.contentTintColor = .tertiaryLabelColor
@@ -684,7 +781,6 @@ final class ClipboardPreviewPaneView: NSView {
         emptyStateView.addSubview(emptyLabel)
 
         // Footer divider & metadata
-        footerDivider.boxType = .separator
         footerDivider.translatesAutoresizingMaskIntoConstraints = false
         addSubview(footerDivider)
 
@@ -697,7 +793,7 @@ final class ClipboardPreviewPaneView: NSView {
         let countKeyLabel = makeMetaKeyLabel("复制次数：")
 
         for valueLabel in [appValueLabel, firstCopiedValueLabel, lastCopiedValueLabel, copyCountValueLabel] {
-            valueLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+            valueLabel.font = NSFont.systemFont(ofSize: 12, weight: .regular)
             valueLabel.textColor = .labelColor
             valueLabel.lineBreakMode = .byTruncatingTail
             valueLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -740,7 +836,7 @@ final class ClipboardPreviewPaneView: NSView {
         let metaStack = NSStackView(views: [appRow, firstRow, lastRow, countRow])
         metaStack.orientation = .vertical
         metaStack.alignment = .leading
-        metaStack.spacing = 5
+        metaStack.spacing = 4
         metaStack.translatesAutoresizingMaskIntoConstraints = false
         footerView.addSubview(metaStack)
 
@@ -757,30 +853,30 @@ final class ClipboardPreviewPaneView: NSView {
             leftDivider.leadingAnchor.constraint(equalTo: leadingAnchor),
             leftDivider.topAnchor.constraint(equalTo: topAnchor),
             leftDivider.bottomAnchor.constraint(equalTo: bottomAnchor),
-            leftDivider.widthAnchor.constraint(equalToConstant: 1),
+            leftDivider.widthAnchor.constraint(equalToConstant: 0.5),
 
-            toolbarView.topAnchor.constraint(equalTo: topAnchor, constant: 10),
-            toolbarView.leadingAnchor.constraint(equalTo: leftDivider.trailingAnchor, constant: 12),
+            toolbarView.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            toolbarView.leadingAnchor.constraint(equalTo: leftDivider.trailingAnchor, constant: 14),
             toolbarView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            toolbarView.heightAnchor.constraint(equalToConstant: 32),
+            toolbarView.heightAnchor.constraint(equalToConstant: 30),
 
             copyOCRButton.leadingAnchor.constraint(equalTo: toolbarView.leadingAnchor),
             copyOCRButton.trailingAnchor.constraint(lessThanOrEqualTo: buttonStack.leadingAnchor, constant: -8),
             copyOCRButton.centerYAnchor.constraint(equalTo: toolbarView.centerYAnchor),
             copyOCRButton.heightAnchor.constraint(equalToConstant: 24),
-            copyOCRButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 104),
+            copyOCRButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 102),
 
             buttonStack.trailingAnchor.constraint(equalTo: toolbarView.trailingAnchor),
             buttonStack.centerYAnchor.constraint(equalTo: toolbarView.centerYAnchor),
 
-            contentArea.topAnchor.constraint(equalTo: toolbarView.bottomAnchor, constant: 4),
+            contentArea.topAnchor.constraint(equalTo: toolbarView.bottomAnchor, constant: 2),
             contentArea.leadingAnchor.constraint(equalTo: leftDivider.trailingAnchor),
             contentArea.trailingAnchor.constraint(equalTo: trailingAnchor),
             contentArea.bottomAnchor.constraint(equalTo: footerDivider.topAnchor),
 
-            textScrollView.leadingAnchor.constraint(equalTo: contentArea.leadingAnchor, constant: 4),
-            textScrollView.trailingAnchor.constraint(equalTo: contentArea.trailingAnchor, constant: -4),
-            textScrollView.topAnchor.constraint(equalTo: contentArea.topAnchor, constant: 2),
+            textScrollView.leadingAnchor.constraint(equalTo: contentArea.leadingAnchor, constant: 2),
+            textScrollView.trailingAnchor.constraint(equalTo: contentArea.trailingAnchor, constant: -2),
+            textScrollView.topAnchor.constraint(equalTo: contentArea.topAnchor),
             textScrollView.bottomAnchor.constraint(equalTo: contentArea.bottomAnchor, constant: -4),
 
             imagePreviewContainer.leadingAnchor.constraint(equalTo: contentArea.leadingAnchor),
@@ -790,13 +886,13 @@ final class ClipboardPreviewPaneView: NSView {
 
             previewImageView.leadingAnchor.constraint(equalTo: imagePreviewContainer.leadingAnchor, constant: 14),
             previewImageView.trailingAnchor.constraint(equalTo: imagePreviewContainer.trailingAnchor, constant: -14),
-            previewImageView.topAnchor.constraint(equalTo: imagePreviewContainer.topAnchor, constant: 10),
+            previewImageView.topAnchor.constraint(equalTo: imagePreviewContainer.topAnchor, constant: 8),
             imageBottomToContainerConstraint,
 
             ocrBox.leadingAnchor.constraint(equalTo: imagePreviewContainer.leadingAnchor, constant: 14),
             ocrBox.trailingAnchor.constraint(equalTo: imagePreviewContainer.trailingAnchor, constant: -14),
             ocrBox.bottomAnchor.constraint(equalTo: imagePreviewContainer.bottomAnchor, constant: -12),
-            ocrBox.heightAnchor.constraint(equalToConstant: 80),
+            ocrBox.heightAnchor.constraint(equalToConstant: 78),
 
             ocrHeaderLabel.leadingAnchor.constraint(equalTo: ocrBox.leadingAnchor, constant: 10),
             ocrHeaderLabel.topAnchor.constraint(equalTo: ocrBox.topAnchor, constant: 6),
@@ -812,7 +908,7 @@ final class ClipboardPreviewPaneView: NSView {
             emptyIconView.topAnchor.constraint(equalTo: emptyStateView.topAnchor),
             emptyIconView.centerXAnchor.constraint(equalTo: emptyStateView.centerXAnchor),
 
-            emptyLabel.topAnchor.constraint(equalTo: emptyIconView.bottomAnchor, constant: 10),
+            emptyLabel.topAnchor.constraint(equalTo: emptyIconView.bottomAnchor, constant: 8),
             emptyLabel.leadingAnchor.constraint(equalTo: emptyStateView.leadingAnchor),
             emptyLabel.trailingAnchor.constraint(equalTo: emptyStateView.trailingAnchor),
             emptyLabel.bottomAnchor.constraint(equalTo: emptyStateView.bottomAnchor),
@@ -820,12 +916,12 @@ final class ClipboardPreviewPaneView: NSView {
             footerDivider.leadingAnchor.constraint(equalTo: leftDivider.trailingAnchor, constant: 14),
             footerDivider.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
             footerDivider.bottomAnchor.constraint(equalTo: footerView.topAnchor),
-            footerDivider.heightAnchor.constraint(equalToConstant: 1),
+            footerDivider.heightAnchor.constraint(equalToConstant: 0.5),
 
             footerView.leadingAnchor.constraint(equalTo: leftDivider.trailingAnchor),
             footerView.trailingAnchor.constraint(equalTo: trailingAnchor),
             footerView.bottomAnchor.constraint(equalTo: bottomAnchor),
-            footerView.heightAnchor.constraint(equalToConstant: 102),
+            footerView.heightAnchor.constraint(equalToConstant: 94),
 
             appIconView.widthAnchor.constraint(equalToConstant: 14),
             appIconView.heightAnchor.constraint(equalToConstant: 14),
@@ -843,7 +939,7 @@ final class ClipboardPreviewPaneView: NSView {
 
     private func makeMetaKeyLabel(_ text: String) -> NSTextField {
         let label = NSTextField(labelWithString: text)
-        label.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+        label.font = NSFont.systemFont(ofSize: 12, weight: .regular)
         label.textColor = .secondaryLabelColor
         label.setContentHuggingPriority(.required, for: .horizontal)
         label.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -863,6 +959,7 @@ final class ClipboardPreviewPaneView: NSView {
         copyOCRButton.isBordered = false
         copyOCRButton.wantsLayer = true
         copyOCRButton.layer?.cornerRadius = 6
+        copyOCRButton.layer?.cornerCurve = .continuous
         copyOCRButton.layer?.masksToBounds = true
         copyOCRButton.layer?.borderWidth = 0.5
         copyOCRButton.attributedTitle = NSAttributedString(
@@ -875,14 +972,16 @@ final class ClipboardPreviewPaneView: NSView {
         copyOCRButton.contentTintColor = ocrTitleColor
         if isDark {
             copyOCRButton.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.22).cgColor
-            copyOCRButton.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.40).cgColor
+            copyOCRButton.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.38).cgColor
             ocrBox.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.06).cgColor
             ocrBox.layer?.borderColor = NSColor.white.withAlphaComponent(0.11).cgColor
+            previewImageView.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
         } else {
-            copyOCRButton.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.10).cgColor
-            copyOCRButton.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.28).cgColor
-            ocrBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.04).cgColor
-            ocrBox.layer?.borderColor = NSColor.black.withAlphaComponent(0.08).cgColor
+            copyOCRButton.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.09).cgColor
+            copyOCRButton.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.24).cgColor
+            ocrBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.035).cgColor
+            ocrBox.layer?.borderColor = NSColor.black.withAlphaComponent(0.075).cgColor
+            previewImageView.layer?.borderColor = NSColor.black.withAlphaComponent(0.09).cgColor
         }
     }
 
@@ -943,7 +1042,16 @@ final class ClipboardPreviewPaneView: NSView {
             ocrTextView.string = ""
             imageDimLabel.stringValue = record.contentType == .file ? "文件" : ""
             textScrollView.isHidden = false
-            textView.string = record.textContent ?? ""
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineSpacing = 3.0
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 13.5, weight: .regular),
+                .foregroundColor: NSColor.labelColor,
+                .paragraphStyle: paragraph,
+            ]
+            textView.textStorage?.setAttributedString(
+                NSAttributedString(string: record.textContent ?? "", attributes: attrs)
+            )
             textScrollView.contentView.scroll(to: .zero)
             textScrollView.reflectScrolledClipView(textScrollView.contentView)
         }

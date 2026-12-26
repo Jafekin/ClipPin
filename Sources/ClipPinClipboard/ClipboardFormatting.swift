@@ -43,7 +43,23 @@ enum ClipboardFormatting {
 
     static func shortcutLabel(forRow index: Int) -> String? {
         guard index >= 0 && index < 9 else { return nil }
-        return "⇧⌘\(index + 1)"
+        return "⇧⌘ \(index + 1)"
+    }
+
+    static func rowHeight(
+        for record: ClipboardItemRecord,
+        thumbnail: NSImage?,
+        maxWidth: CGFloat,
+        maxHeight: CGFloat
+    ) -> CGFloat {
+        guard record.contentType == .image else { return 29 }
+        let thumb = thumbnailDisplaySize(
+            record: record,
+            image: thumbnail,
+            maxWidth: maxWidth,
+            maxHeight: maxHeight
+        )
+        return max(36, thumb.height + 10)
     }
 
     static func matchesQuery(_ record: ClipboardItemRecord, query: String) -> Bool {
@@ -91,12 +107,12 @@ enum ClipboardFormatting {
             targetW = maxWidth
             targetH = targetW / aspect
         }
-        if targetH < 20 {
-            targetH = 20
-            targetW = min(maxWidth, max(24, targetH * aspect))
+        if targetH < 24 {
+            targetH = 24
+            targetW = min(maxWidth, max(28, targetH * aspect))
         }
-        if targetW < 24 {
-            targetW = 24
+        if targetW < 28 {
+            targetW = 28
         }
         return NSSize(width: round(targetW), height: round(targetH))
     }

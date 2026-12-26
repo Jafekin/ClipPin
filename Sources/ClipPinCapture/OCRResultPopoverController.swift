@@ -39,11 +39,12 @@ final class OCRResultPopoverController: NSObject {
         let effect = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: width, height: height))
         effect.material = .hudWindow
         effect.state = .active
-        effect.blendingMode = .withinWindow
+        effect.blendingMode = .behindWindow
         effect.wantsLayer = true
-        effect.layer?.cornerRadius = 12
+        effect.layer?.cornerRadius = 13
+        effect.layer?.cornerCurve = .continuous
         effect.layer?.masksToBounds = true
-        effect.layer?.borderWidth = 0.75
+        effect.layer?.borderWidth = 0.5
         effect.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.35).cgColor
         panel.contentView = effect
 
@@ -110,9 +111,15 @@ final class OCRResultPopoverController: NSObject {
 
             let scroll = NSScrollView()
             scroll.hasVerticalScroller = true
-            scroll.borderType = .bezelBorder
+            scroll.autohidesScrollers = true
+            scroll.borderType = .noBorder
             scroll.drawsBackground = true
-            scroll.backgroundColor = NSColor.textBackgroundColor.withAlphaComponent(0.65)
+            scroll.backgroundColor = NSColor.textBackgroundColor.withAlphaComponent(0.75)
+            scroll.wantsLayer = true
+            scroll.layer?.cornerRadius = 8
+            scroll.layer?.cornerCurve = .continuous
+            scroll.layer?.borderWidth = 0.5
+            scroll.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.45).cgColor
             scroll.translatesAutoresizingMaskIntoConstraints = false
 
             let textView = NSTextView()

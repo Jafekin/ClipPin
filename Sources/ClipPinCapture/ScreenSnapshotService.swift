@@ -125,7 +125,7 @@ enum ScreenSnapshotService {
             }
 
             let finalSnapshots = snapshots
-            DispatchQueue.main.async {
+            await MainActor.run {
                 completion(finalSnapshots)
             }
         }
