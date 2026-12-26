@@ -65,6 +65,28 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
         teardownSession()
     }
 
+    func startCaptureForTesting(
+        snapshots: [DisplayCaptureSnapshot],
+        windows: [WindowSnapshot] = [],
+        immediateCopy: Bool = false
+    ) {
+        if isCapturing {
+            cancelCapture()
+        }
+        mode = immediateCopy ? .immediateCopy : .edit
+        isCapturing = true
+        cachedWindows = windows
+        presentOverlays(for: snapshots)
+    }
+
+    var activeOverlayPanelForTesting: CaptureOverlayPanel? { activePanel }
+    var activeAnnotationControllerForTesting: AnnotationSessionController? { annotationController }
+
+    @discardableResult
+    func processKeyEventForTesting(_ event: NSEvent) -> NSEvent? {
+        handleLocalEvent(event)
+    }
+
     private func presentOverlays(for snapshots: [DisplayCaptureSnapshot]) {
         NSApp.activate(ignoringOtherApps: true)
         panels.removeAll()
@@ -308,18 +330,19 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
 
         // ESC: close floating NSColorPanel first if key, otherwise step back or cancel capture.
         if keyCode == 53 { // ESC
-            if NSColorPanel.sharedColorPanelExists, NSColorPanel.shared.isVisible, NSColorPanel.shared.isKeyWindow {
-                NSColorPanel.shared.orderOut(nil)
-                activePanel?.makeKeyAndOrderFront(nil)
-                return nil
-            }
-            handleEscape()
+            stepBackOrCancel()
             return nil
         }
 
         // If user is typing inside an annotation text box, watermark field, or NSColorPanel hex input, pass keys through!
         if activeEditableTextView(in: event.window) != nil {
             return event
+        }
+
+        // Cmd+A: Snap active display panel's selection to full screen and enter/update .editing mode immediately.
+        if flags == .command && keyCode == 0 { // A
+            selectFullScreenOnActivePanel()
+            return nil
         }
 
         // Space hold to pan selection rect cleanly (works both while dragging a new selection and while editing!).
@@ -506,20 +529,96 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
         ToastHUD.show(message: "已复制色值 \(text)", near: globalPt)
     }
 
-    private func handleEscape() {
+    private func selectFullScreenOnActivePanel() {
+        if annotationController == nil {
+            let mouseLoc = NSEvent.mouseLocation
+            if let hoveredPanel = panels.first(where: { $0.snapshot.frame.contains(mouseLoc) }),
+               hoveredPanel !== activePanel {
+                switchActivePanel(to: hoveredPanel)
+            }
+        }
+        guard let panel = activePanel else { return }
+        let fullRect = panel.overlayView.bounds
+        guard fullRect.width >= 4, fullRect.height >= 4 else { return }
+
+        if let annot = annotationController {
+            _ = panel.overlayView.selectFullScreen()
+            if let crop = CaptureImageHelper.crop(
+                image: panel.snapshot.image,
+                localRect: fullRect,
+                screenFrame: panel.snapshot.frame
+            ) {
+                annot.updateBaseImage(crop, dpiScale: panel.snapshot.scaleFactor)
+            }
+            if activeEditableTextView(in: panel) == nil {
+                panel.makeFirstResponder(annot.canvasView)
+            }
+        } else {
+            _ = panel.overlayView.selectFullScreen()
+            if mode == .immediateCopy {
+                mode = .edit
+            }
+            guard let crop = CaptureImageHelper.crop(
+                image: panel.snapshot.image,
+                localRect: fullRect,
+                screenFrame: panel.snapshot.frame
+            ) else {
+                panel.overlayView.clearSelectionBackToHover()
+                return
+            }
+            mountAnnotationSession(on: panel, baseImage: crop, dpiScale: panel.snapshot.scaleFactor)
+        }
+    }
+
+    private func stepBackOrCancel(from clickedPanel: CaptureOverlayPanel? = nil, atLocalPoint localPoint: CGPoint? = nil) {
+        guard isCapturing, !isSavePanelOpen else { return }
+
         if ocrPopover.isVisible {
             ocrPopover.close()
             return
         }
-        if let annot = annotationController {
-            if annot.deselectOrStepBack() {
-                return
-            }
-            // Clear selection back to hover-select stage.
-            annotationController = nil
-            activePanel?.overlayView.clearSelectionBackToHover()
+
+        if NSColorPanel.sharedColorPanelExists, NSColorPanel.shared.isVisible, NSColorPanel.shared.isKeyWindow {
+            NSColorPanel.shared.orderOut(nil)
+            activePanel?.makeKeyAndOrderFront(nil)
             return
         }
+
+        if let annot = annotationController {
+            if let panel = activePanel,
+               activeEditableTextView(in: panel) != nil,
+               annot.activeTool == .watermark {
+                panel.makeFirstResponder(annot.canvasView)
+            }
+
+            if annot.deselectOrStepBack() {
+                if let panel = activePanel {
+                    if activeEditableTextView(in: panel) == nil {
+                        panel.makeFirstResponder(annot.canvasView)
+                    }
+                    panel.overlayView.refreshCursorAtLastPoint()
+                }
+                return
+            }
+
+            // Clear selection back to .hover window-snap mode so user can re-pick another window without restarting capture.
+            annotationController = nil
+            let targetPanel = clickedPanel ?? activePanel
+            if let prevActive = activePanel, let targetPanel, prevActive !== targetPanel {
+                prevActive.overlayView.clearSelectionBackToHover()
+                prevActive.overlayView.hideMagnifierAndHover()
+                activePanel = targetPanel
+                targetPanel.makeKeyAndOrderFront(nil)
+            } else {
+                activePanel?.overlayView.clearSelectionBackToHover()
+            }
+            if let targetPanel {
+                let hoverPoint = localPoint ?? targetPanel.overlayView.currentCursorLocalPoint
+                targetPanel.overlayView.seedHover(atLocalPoint: hoverPoint)
+            }
+            return
+        }
+
         cancelCapture()
     }
 
@@ -571,6 +670,10 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
     func overlayDidRequestDoubleClickCopy(on panel: CaptureOverlayPanel) {
         guard annotationController != nil else { return }
         finishCopyCurrentSelection()
+    }
+
+    func overlayDidRightClick(atLocalPoint point: CGPoint, on panel: CaptureOverlayPanel) {
+        stepBackOrCancel(from: panel, atLocalPoint: point)
     }
 
     private func switchActivePanel(to panel: CaptureOverlayPanel) {

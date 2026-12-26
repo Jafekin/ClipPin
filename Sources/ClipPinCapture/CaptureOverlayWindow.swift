@@ -10,6 +10,7 @@ protocol CaptureOverlayDelegate: AnyObject {
     func overlayDidCompleteSelection(_ localRect: CGRect, on panel: CaptureOverlayPanel)
     func overlayDidUpdateSelectionGeometry(_ localRect: CGRect, on panel: CaptureOverlayPanel, finished: Bool)
     func overlayDidRequestDoubleClickCopy(on panel: CaptureOverlayPanel)
+    func overlayDidRightClick(atLocalPoint point: CGPoint, on panel: CaptureOverlayPanel)
 }
 
 final class CaptureOverlayPanel: NSPanel {
@@ -45,6 +46,18 @@ final class CaptureOverlayPanel: NSPanel {
         isReleasedWhenClosed = false
         contentView = overlayView
         setFrame(snapshot.frame, display: true)
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .rightMouseDown:
+            overlayView.rightMouseDown(with: event)
+            return
+        case .rightMouseDragged, .rightMouseUp:
+            return
+        default:
+            super.sendEvent(event)
+        }
     }
 
     func teardown() {
@@ -372,6 +385,29 @@ final class CaptureOverlayView: NSView {
         applySelectionRect(moved, notifyFinished: true)
     }
 
+    @discardableResult
+    func selectFullScreen() -> CGRect {
+        dragOp = .none
+        hoveredWindow = nil
+        hoverLocalRect = nil
+        magnifierView.isHidden = true
+        let fullRect = bounds
+        selectionLocalRect = fullRect
+        phase = .editing
+        if let canvas = mountedCanvasView {
+            canvas.frame = fullRect
+            positionToolbarSmartly()
+        }
+        updateCursor(at: lastCursorLocalPoint, allowCanvasPassThrough: mountedCanvasView != nil)
+        needsDisplay = true
+        restoreCanvasFirstResponderIfAppropriate()
+        return fullRect
+    }
+
+    func refreshCursorAtLastPoint() {
+        updateCursor(at: lastCursorLocalPoint, allowCanvasPassThrough: true)
+    }
+
     func applySelectionForShowcase(_ rect: CGRect, asActiveDrag: Bool = false) {
         let clamped = CaptureGeometry.clampRect(rect, to: bounds)
         hoveredWindow = nil
@@ -618,6 +654,31 @@ final class CaptureOverlayView: NSView {
 
         case .none:
             break
+        }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        lastCursorLocalPoint = local
+        activeModifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+
+        // Mid-drag right-click cancels the in-progress drag operation cleanly.
+        switch dragOp {
+        case .creating:
+            clearSelectionBackToHover()
+            return
+        case .resizing(_, let startRect, _), .moving(let startRect, _):
+            dragOp = .none
+            applySelectionRect(startRect, notifyFinished: true)
+            updateCursor(at: local, allowCanvasPassThrough: true)
+            restoreCanvasFirstResponderIfAppropriate()
+            return
+        case .none:
+            break
+        }
+
+        if let panel = ownerPanel {
+            delegate?.overlayDidRightClick(atLocalPoint: local, on: panel)
         }
     }
 
