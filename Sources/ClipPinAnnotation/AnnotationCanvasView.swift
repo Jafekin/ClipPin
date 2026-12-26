@@ -29,6 +29,23 @@ protocol AnnotationCanvasDelegate: AnyObject {
     func canvasDidCancelTextEdit()
     func canvasDidChangePolylineState(isDrawing: Bool)
     func canvasDidRequestRefreshToolbar()
+    func canvasDidSelectShortcutTool(_ tool: AnnotationToolKind, lineMode: Bool?)
+    func canvasDidAdjustActiveSize(deltaSteps: Int)
+    func canvasDidDeleteSelectedItem() -> Bool
+    func canvasDidDuplicateSelectedItem() -> Bool
+}
+
+/// Custom inline `NSTextView` tracking IME marked-text transitions across `keyDown`
+/// so Chinese Pinyin candidate confirmation (`Return`) or cancellation (`ESC`) never
+/// prematurely commits or aborts the text annotation.
+private final class AnnotationInlineTextView: NSTextView {
+    private(set) var hadMarkedTextAtKeyDown = false
+
+    override func keyDown(with event: NSEvent) {
+        hadMarkedTextAtKeyDown = hasMarkedText()
+        super.keyDown(with: event)
+        hadMarkedTextAtKeyDown = false
+    }
 }
 
 final class AnnotationCanvasView: NSView, NSTextViewDelegate {
@@ -36,6 +53,9 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
+
+    private static let nwseResizeCursor: NSCursor = makeDiagonalResizeCursor(nwse: true)
+    private static let neswResizeCursor: NSCursor = makeDiagonalResizeCursor(nwse: false)
 
     // Drag / interaction state
     private enum DragMode {
@@ -51,13 +71,16 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
     private var previewItem: AnnotationItem?
     private var freehandPoints: [NormalizedPoint] = []
     private var inProgressPolylinePoints: [NormalizedPoint] = []
+    private var rawCursorNormalizedPoint: NormalizedPoint?
     private var cursorNormalizedPoint: NormalizedPoint?
+    private var lastDragNormalizedPoint: NormalizedPoint?
+    private var isShiftConstraintActive = false
     private var hoveredAutoMosaicID: String?
     private var trackingArea: NSTrackingArea?
 
     // In-place text editor state
     private var textContainerView: NSView?
-    private var activeTextView: NSTextView?
+    private var activeTextView: AnnotationInlineTextView?
     private var editingOriginNorm: NormalizedPoint?
     private var editingStyle: AnnotationToolStyle?
     private var isEditingExistingText = false
@@ -70,6 +93,17 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window, activeTextView == nil else { return }
+        DispatchQueue.main.async { [weak self, weak window] in
+            guard let self, let window, self.window === window, self.activeTextView == nil else { return }
+            if !(window.firstResponder is NSText) {
+                window.makeFirstResponder(self)
+            }
+        }
     }
 
     override func updateTrackingAreas() {
@@ -93,8 +127,29 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         activeTextView != nil
     }
 
+    var hasActiveMarkedText: Bool {
+        activeTextView?.hasMarkedText() == true
+    }
+
+    /// Discards active IME marked text composition while keeping the text editor open.
+    /// Returns `true` if marked text was active and discarded.
+    func discardMarkedTextIfNeeded() -> Bool {
+        guard let tv = activeTextView, tv.hasMarkedText() else { return false }
+        tv.inputContext?.discardMarkedText()
+        tv.unmarkText()
+        resizeTextEditorToFit()
+        return true
+    }
+
     var isDrawingPolyline: Bool {
         !inProgressPolylinePoints.isEmpty
+    }
+
+    func focusCanvasIfAppropriate() {
+        guard let window, activeTextView == nil else { return }
+        if !(window.firstResponder is NSText) {
+            window.makeFirstResponder(self)
+        }
     }
 
     func finishPolylineIfNeeded() -> Bool {
@@ -102,6 +157,7 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         guard !inProgressPolylinePoints.isEmpty else { return false }
         let points = inProgressPolylinePoints
         inProgressPolylinePoints = []
+        rawCursorNormalizedPoint = nil
         cursorNormalizedPoint = nil
         delegate.canvasDidChangePolylineState(isDrawing: false)
 
@@ -138,18 +194,17 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         editingStyle = style
         let unitScale = currentUnitScale()
         let scaledSize = max(10.0, CGFloat(style.fontSize) * unitScale)
-        let weight: NSFont.Weight = style.isBold ? .bold : .regular
-        tv.font = NSFont.systemFont(ofSize: scaledSize, weight: weight)
+        let attrs = AnnotationGeometry.textAttributes(
+            fontSize: scaledSize,
+            isBold: style.isBold,
+            color: style.color.nsColor
+        )
+        tv.font = attrs[.font] as? NSFont
         tv.textColor = style.color.nsColor
+        tv.insertionPointColor = style.color.nsColor
+        tv.typingAttributes = attrs
         if let container = textContainerView {
-            if style.textPillBackground {
-                let lum = 0.299 * style.color.red + 0.587 * style.color.green + 0.114 * style.color.blue
-                container.layer?.backgroundColor = (lum > 0.6
-                    ? NSColor.black.withAlphaComponent(0.72)
-                    : NSColor.white.withAlphaComponent(0.88)).cgColor
-            } else {
-                container.layer?.backgroundColor = NSColor.clear.cgColor
-            }
+            styleTextEditorContainer(container, style: style, unitScale: unitScale)
         }
         resizeTextEditorToFit()
     }
@@ -159,6 +214,9 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
               let origin = editingOriginNorm,
               let style = editingStyle,
               let delegate else { return }
+        if tv.hasMarkedText() {
+            tv.unmarkText()
+        }
         let text = tv.string
         teardownTextEditor()
         delegate.canvasDidFinishTextEdit(text: text, origin: origin, style: style)
@@ -232,37 +290,36 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
 
     override func mouseDown(with event: NSEvent) {
         guard let delegate else { return }
-        window?.makeFirstResponder(self)
+        isShiftConstraintActive = event.modifierFlags.contains(.shift)
 
         let viewPt = convert(event.locationInWindow, from: nil)
-        let normPt = NormalizedPoint(cgPoint: viewPt, in: bounds.size).clamped()
+        let rawNormPt = NormalizedPoint(cgPoint: viewPt, in: bounds.size)
+        let normPt = rawNormPt.clamped()
         let imgPt = normPt.cgPoint(in: delegate.imagePointSize)
+        lastDragNormalizedPoint = isShiftConstraintActive ? rawNormPt : normPt
 
         // Commit any open text editor first when clicking elsewhere on the canvas.
         if activeTextView != nil {
             commitTextEditor()
+            window?.makeFirstResponder(self)
             return
         }
+        window?.makeFirstResponder(self)
 
-        // Double-click handling: finish polyline OR re-edit existing text item.
+        // Double-click handling: finish polyline OR re-edit existing text item (from ANY tool including .select!).
         if event.clickCount >= 2 {
             if delegate.activeTool == .polyline && !inProgressPolylinePoints.isEmpty {
                 _ = finishPolylineIfNeeded()
                 return
             }
-            if let hitIdx = AnnotationGeometry.hitTestItemIndex(
-                in: delegate.document.items,
-                at: imgPt,
-                imagePointSize: delegate.imagePointSize
-            ) {
-                let item = delegate.document.items[hitIdx]
-                if case let .text(origin, text, fontSize, isBold, color, hasPill) = item.payload {
+            if let textItem = hitTestableTextItem(at: imgPt) {
+                if case let .text(origin, text, fontSize, isBold, color, hasPill) = textItem.payload {
                     var editStyle = delegate.currentStyle
                     editStyle.fontSize = fontSize
                     editStyle.isBold = isBold
                     editStyle.color = color
                     editStyle.textPillBackground = hasPill
-                    beginTextEditor(existingItemID: item.id, origin: origin, initialText: text, style: editStyle)
+                    beginTextEditor(existingItemID: textItem.id, origin: origin, initialText: text, style: editStyle, selectAllOnOpen: true)
                     return
                 }
             }
@@ -274,27 +331,27 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         case .polyline:
             if inProgressPolylinePoints.isEmpty {
                 inProgressPolylinePoints = [normPt]
+                rawCursorNormalizedPoint = normPt
                 cursorNormalizedPoint = normPt
                 delegate.canvasDidChangePolylineState(isDrawing: true)
             } else {
-                inProgressPolylinePoints.append(normPt)
-                cursorNormalizedPoint = normPt
+                let nextPt = effectivePolylinePoint(for: normPt, shiftHeld: isShiftConstraintActive)
+                inProgressPolylinePoints.append(nextPt)
+                rawCursorNormalizedPoint = normPt
+                cursorNormalizedPoint = nextPt
             }
             needsDisplay = true
         case .text:
-            if let hitIdx = AnnotationGeometry.hitTestItemIndex(
-                in: delegate.document.items,
-                at: imgPt,
-                imagePointSize: delegate.imagePointSize
-            ), case let .text(origin, text, fontSize, isBold, color, hasPill) = delegate.document.items[hitIdx].payload {
+            if let textItem = hitTestableTextItem(at: imgPt),
+               case let .text(origin, text, fontSize, isBold, color, hasPill) = textItem.payload {
                 var editStyle = delegate.currentStyle
                 editStyle.fontSize = fontSize
                 editStyle.isBold = isBold
                 editStyle.color = color
                 editStyle.textPillBackground = hasPill
-                beginTextEditor(existingItemID: delegate.document.items[hitIdx].id, origin: origin, initialText: text, style: editStyle)
+                beginTextEditor(existingItemID: textItem.id, origin: origin, initialText: text, style: editStyle, selectAllOnOpen: false)
             } else {
-                beginTextEditor(existingItemID: nil, origin: normPt, initialText: "", style: delegate.currentStyle)
+                beginTextEditor(existingItemID: nil, origin: normPt, initialText: "", style: delegate.currentStyle, selectAllOnOpen: false)
             }
         case .watermark:
             var doc = delegate.document
@@ -355,33 +412,42 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         case .pencil, .marker, .mosaicBrush:
             freehandPoints = [normPt]
             dragMode = .creating(startNorm: normPt)
-            updateCreationPreview(from: normPt, to: normPt)
+            updateCreationPreview(from: normPt, to: normPt, shiftHeld: isShiftConstraintActive)
             needsDisplay = true
         case .rectangle, .ellipse, .spotlight, .arrow, .magnifier, .mosaicRect:
             dragMode = .creating(startNorm: normPt)
-            updateCreationPreview(from: normPt, to: normPt)
+            updateCreationPreview(from: normPt, to: normPt, shiftHeld: isShiftConstraintActive)
             needsDisplay = true
         }
     }
 
     override func mouseDragged(with event: NSEvent) {
         guard let delegate else { return }
+        isShiftConstraintActive = event.modifierFlags.contains(.shift)
         let viewPt = convert(event.locationInWindow, from: nil)
-        let normPt = NormalizedPoint(cgPoint: viewPt, in: bounds.size).clamped()
+        let rawNormPt = NormalizedPoint(cgPoint: viewPt, in: bounds.size)
+        let normPt = rawNormPt.clamped()
         let imgPt = normPt.cgPoint(in: delegate.imagePointSize)
+        lastDragNormalizedPoint = isShiftConstraintActive ? rawNormPt : normPt
 
         switch dragMode {
         case .none:
             return
         case let .movingItem(itemIndex, originalDoc, startNorm, _):
             guard originalDoc.items.indices.contains(itemIndex) else { return }
-            let dx = normPt.x - startNorm.x
-            let dy = normPt.y - startNorm.y
+            var dx = normPt.x - startNorm.x
+            var dy = normPt.y - startNorm.y
+            if isShiftConstraintActive {
+                let pxDX = abs(dx) * Double(delegate.imagePointSize.width)
+                let pxDY = abs(dy) * Double(delegate.imagePointSize.height)
+                if pxDX >= pxDY { dy = 0 } else { dx = 0 }
+            }
             let moved = hypot(dx, dy) > 0.0005
             var doc = originalDoc
             doc.items[itemIndex] = AnnotationGeometry.moving(originalDoc.items[itemIndex], by: NormalizedPoint(x: dx, y: dy))
             delegate.canvasDidUpdateDocumentWithoutUndo(doc)
             dragMode = .movingItem(itemIndex: itemIndex, originalDoc: originalDoc, startNorm: startNorm, didMove: moved)
+            NSCursor.closedHand.set()
             needsDisplay = true
         case let .resizingItem(itemIndex, handle, originalDoc, _):
             guard originalDoc.items.indices.contains(itemIndex) else { return }
@@ -389,11 +455,13 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
             doc.items[itemIndex] = AnnotationGeometry.resizing(
                 originalDoc.items[itemIndex],
                 handle: handle,
-                to: normPt,
-                imagePointSize: delegate.imagePointSize
+                to: isShiftConstraintActive ? rawNormPt : normPt,
+                imagePointSize: delegate.imagePointSize,
+                constrainAspect: isShiftConstraintActive
             )
             delegate.canvasDidUpdateDocumentWithoutUndo(doc)
             dragMode = .resizingItem(itemIndex: itemIndex, handle: handle, originalDoc: originalDoc, didMove: true)
+            cursor(for: handle, isDragging: true).set()
             needsDisplay = true
         case let .erasing(didErase, beganUndo):
             if let hitIdx = AnnotationGeometry.hitTestItemIndex(
@@ -435,20 +503,24 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
                     freehandPoints = [normPt]
                 }
             }
-            updateCreationPreview(from: startNorm, to: normPt)
+            updateCreationPreview(from: startNorm, to: isShiftConstraintActive ? rawNormPt : normPt, shiftHeld: isShiftConstraintActive)
             needsDisplay = true
         }
     }
 
     override func mouseUp(with event: NSEvent) {
         guard let delegate else { return }
+        isShiftConstraintActive = event.modifierFlags.contains(.shift)
         let viewPt = convert(event.locationInWindow, from: nil)
-        let normPt = NormalizedPoint(cgPoint: viewPt, in: bounds.size).clamped()
+        let rawNormPt = NormalizedPoint(cgPoint: viewPt, in: bounds.size)
+        let normPt = rawNormPt.clamped()
 
         defer {
             dragMode = .none
             previewItem = nil
             freehandPoints = []
+            lastDragNormalizedPoint = nil
+            updateCursor(at: normPt)
             needsDisplay = true
         }
 
@@ -464,7 +536,7 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         case let .sweepingAutoMosaic(visited):
             if visited.isEmpty { delegate.canvasDidCancelEmptyUndoGroup() }
         case let .creating(startNorm):
-            if let finalItem = makeFinalItem(from: startNorm, to: normPt) {
+            if let finalItem = makeFinalItem(from: startNorm, to: isShiftConstraintActive ? rawNormPt : normPt, shiftHeld: isShiftConstraintActive) {
                 var doc = delegate.document
                 doc.items.append(finalItem)
                 delegate.canvasDidRequestCommitDocument(doc)
@@ -477,11 +549,13 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
 
     override func mouseMoved(with event: NSEvent) {
         guard let delegate else { return }
+        isShiftConstraintActive = event.modifierFlags.contains(.shift)
         let viewPt = convert(event.locationInWindow, from: nil)
         let normPt = NormalizedPoint(cgPoint: viewPt, in: bounds.size).clamped()
 
         if !inProgressPolylinePoints.isEmpty {
-            cursorNormalizedPoint = normPt
+            rawCursorNormalizedPoint = normPt
+            cursorNormalizedPoint = effectivePolylinePoint(for: normPt, shiftHeld: isShiftConstraintActive)
             needsDisplay = true
         }
 
@@ -499,6 +573,44 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         updateCursor(at: normPt)
     }
 
+    override func flagsChanged(with event: NSEvent) {
+        super.flagsChanged(with: event)
+        let shiftNow = event.modifierFlags.contains(.shift)
+        guard shiftNow != isShiftConstraintActive else { return }
+        isShiftConstraintActive = shiftNow
+        guard let delegate else { return }
+
+        // Live-update active Shift-constrain preview immediately without waiting for mouse motion
+        switch dragMode {
+        case let .creating(startNorm):
+            if let cur = lastDragNormalizedPoint {
+                updateCreationPreview(from: startNorm, to: cur, shiftHeld: shiftNow)
+                needsDisplay = true
+            }
+        case let .resizingItem(itemIndex, handle, originalDoc, didMove):
+            if let cur = lastDragNormalizedPoint, originalDoc.items.indices.contains(itemIndex) {
+                var doc = originalDoc
+                doc.items[itemIndex] = AnnotationGeometry.resizing(
+                    originalDoc.items[itemIndex],
+                    handle: handle,
+                    to: cur,
+                    imagePointSize: delegate.imagePointSize,
+                    constrainAspect: shiftNow
+                )
+                delegate.canvasDidUpdateDocumentWithoutUndo(doc)
+                dragMode = .resizingItem(itemIndex: itemIndex, handle: handle, originalDoc: originalDoc, didMove: didMove)
+                needsDisplay = true
+            }
+        default:
+            break
+        }
+
+        if !inProgressPolylinePoints.isEmpty, let rawPt = rawCursorNormalizedPoint {
+            cursorNormalizedPoint = effectivePolylinePoint(for: rawPt, shiftHeld: shiftNow)
+            needsDisplay = true
+        }
+    }
+
     override func mouseExited(with event: NSEvent) {
         if hoveredAutoMosaicID != nil {
             hoveredAutoMosaicID = nil
@@ -506,7 +618,40 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         }
     }
 
-    // MARK: - Keyboard Events
+    // MARK: - Keyboard Events & Power Shortcuts
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard let delegate else {
+            return super.performKeyEquivalent(with: event)
+        }
+        // Never intercept Command shortcuts when any text view / text field (such as watermark field or inline text) is active
+        if isEditingText || (window?.firstResponder is NSText) {
+            return super.performKeyEquivalent(with: event)
+        }
+
+        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+
+        // Cmd+D -> Duplicate selected item with slight offset
+        if flags == .command && (chars == "d" || event.keyCode == 2) {
+            if delegate.canvasDidDuplicateSelectedItem() {
+                needsDisplay = true
+                return true
+            }
+        }
+
+        // Cmd+Z / Shift+Cmd+Z -> Undo / Redo
+        if flags.contains(.command) && !flags.contains(.control) && !flags.contains(.option) && (chars == "z" || event.keyCode == 6) {
+            if flags.contains(.shift) {
+                delegate.canvasDidTriggerRedo()
+            } else {
+                delegate.canvasDidTriggerUndo()
+            }
+            return true
+        }
+
+        return super.performKeyEquivalent(with: event)
+    }
 
     override func keyDown(with event: NSEvent) {
         guard let delegate else {
@@ -514,18 +659,32 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
             return
         }
 
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if isEditingText || (window?.firstResponder is NSText) {
+            super.keyDown(with: event)
+            return
+        }
+
+        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        let nonShiftMods = event.modifierFlags.intersection([.command, .control, .option])
         let keyCode = event.keyCode
         let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
 
         // Undo / Redo
-        if flags.contains(.command) && chars == "z" {
+        if flags.contains(.command) && !flags.contains(.control) && !flags.contains(.option) && (chars == "z" || keyCode == 6) {
             if flags.contains(.shift) {
                 delegate.canvasDidTriggerRedo()
             } else {
                 delegate.canvasDidTriggerUndo()
             }
             return
+        }
+
+        // Cmd+D -> Duplicate selected item
+        if flags == .command && (chars == "d" || keyCode == 2) {
+            if delegate.canvasDidDuplicateSelectedItem() {
+                needsDisplay = true
+                return
+            }
         }
 
         // Escape
@@ -541,15 +700,16 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         }
 
         // Delete / Forward Delete removes selected item
-        if keyCode == 51 || keyCode == 117 {
-            if let selectedID = delegate.selectedItemID,
-               let idx = delegate.document.items.firstIndex(where: { $0.id == selectedID }) {
-                var doc = delegate.document
-                doc.items.remove(at: idx)
-                delegate.canvasDidRequestCommitDocument(doc)
-                delegate.canvasDidSelectItem(nil)
-                delegate.canvasDidRequestRefreshToolbar()
+        if nonShiftMods.isEmpty && (keyCode == 51 || keyCode == 117) {
+            if delegate.canvasDidDeleteSelectedItem() {
                 needsDisplay = true
+                return
+            }
+        }
+
+        // Single-key tool shortcuts & `[` / `]` size adjustments (only when no Cmd / Ctrl / Option modifiers)
+        if nonShiftMods.isEmpty {
+            if handleUnmodifiedShortcut(chars: chars, keyCode: keyCode, shiftHeld: flags.contains(.shift)) {
                 return
             }
         }
@@ -557,7 +717,97 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         super.keyDown(with: event)
     }
 
+    @discardableResult
+    func handleUnmodifiedShortcut(chars: String, keyCode: UInt16, shiftHeld: Bool) -> Bool {
+        guard let delegate, !isEditingText else { return false }
+
+        // `[` (keyCode 33) and `]` (keyCode 30) decrease/increase stroke width or font size
+        if chars == "[" || keyCode == 33 {
+            delegate.canvasDidAdjustActiveSize(deltaSteps: -1)
+            needsDisplay = true
+            return true
+        }
+        if chars == "]" || keyCode == 30 {
+            delegate.canvasDidAdjustActiveSize(deltaSteps: 1)
+            needsDisplay = true
+            return true
+        }
+
+        switch chars {
+        case "v":
+            delegate.canvasDidSelectShortcutTool(.select, lineMode: nil)
+        case "r":
+            delegate.canvasDidSelectShortcutTool(.rectangle, lineMode: nil)
+        case "o":
+            delegate.canvasDidSelectShortcutTool(.ellipse, lineMode: nil)
+        case "s":
+            delegate.canvasDidSelectShortcutTool(.spotlight, lineMode: nil)
+        case "a":
+            delegate.canvasDidSelectShortcutTool(.arrow, lineMode: false)
+        case "l":
+            if shiftHeld {
+                delegate.canvasDidSelectShortcutTool(.polyline, lineMode: nil)
+            } else {
+                delegate.canvasDidSelectShortcutTool(.arrow, lineMode: true)
+            }
+        case "b":
+            delegate.canvasDidSelectShortcutTool(.pencil, lineMode: nil)
+        case "h":
+            delegate.canvasDidSelectShortcutTool(.marker, lineMode: nil)
+        case "m":
+            delegate.canvasDidSelectShortcutTool(.magnifier, lineMode: nil)
+        case "t":
+            delegate.canvasDidSelectShortcutTool(.text, lineMode: nil)
+        case "n":
+            delegate.canvasDidSelectShortcutTool(.serial, lineMode: nil)
+        case "x":
+            delegate.canvasDidSelectShortcutTool(.mosaicRect, lineMode: nil)
+        case "e":
+            delegate.canvasDidSelectShortcutTool(.eraser, lineMode: nil)
+        default:
+            return false
+        }
+
+        if let norm = rawCursorNormalizedPoint {
+            updateCursor(at: norm)
+        }
+        needsDisplay = true
+        return true
+    }
+
     // MARK: - Private Helpers
+
+    private func hitTestableTextItem(at imgPt: CGPoint) -> AnnotationItem? {
+        guard let delegate else { return nil }
+        // Prioritize currently selected text item if point is inside its padded bounds
+        if let selID = delegate.selectedItemID,
+           let selected = delegate.document.items.first(where: { $0.id == selID }),
+           case .text = selected.payload,
+           AnnotationGeometry.itemBoundsPoints(selected, imagePointSize: delegate.imagePointSize)
+               .insetBy(dx: -6, dy: -6).contains(imgPt) {
+            return selected
+        }
+        // Then check top-most text item at imgPt (even if a spotlight/unfilled rect sits above it)
+        for item in delegate.document.items.reversed() {
+            if case .text = item.payload,
+               AnnotationGeometry.itemBoundsPoints(item, imagePointSize: delegate.imagePointSize)
+                   .insetBy(dx: -5, dy: -5).contains(imgPt) {
+                return item
+            }
+        }
+        return nil
+    }
+
+    private func effectivePolylinePoint(for rawTarget: NormalizedPoint, shiftHeld: Bool) -> NormalizedPoint {
+        guard shiftHeld, let anchor = inProgressPolylinePoints.last, let delegate else {
+            return rawTarget
+        }
+        return AnnotationGeometry.snapPointTo45Degrees(
+            from: anchor,
+            to: rawTarget,
+            imagePointSize: delegate.imagePointSize
+        )
+    }
 
     private func handleSelectMouseDown(imgPt: CGPoint, normPt: NormalizedPoint) {
         guard let delegate else { return }
@@ -578,6 +828,7 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
                     originalDoc: delegate.document,
                     didMove: false
                 )
+                cursor(for: handle, isDragging: true).set()
                 return
             }
         }
@@ -597,6 +848,7 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
                 startNorm: normPt,
                 didMove: false
             )
+            NSCursor.closedHand.set()
             delegate.canvasDidRequestRefreshToolbar()
             needsDisplay = true
         } else {
@@ -606,15 +858,20 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         }
     }
 
-    private func updateCreationPreview(from start: NormalizedPoint, to end: NormalizedPoint) {
-        previewItem = makePreviewOrFinalItem(from: start, to: end, isFinal: false)
+    private func updateCreationPreview(from start: NormalizedPoint, to end: NormalizedPoint, shiftHeld: Bool) {
+        previewItem = makePreviewOrFinalItem(from: start, to: end, shiftHeld: shiftHeld, isFinal: false)
     }
 
-    private func makeFinalItem(from start: NormalizedPoint, to end: NormalizedPoint) -> AnnotationItem? {
-        makePreviewOrFinalItem(from: start, to: end, isFinal: true)
+    private func makeFinalItem(from start: NormalizedPoint, to end: NormalizedPoint, shiftHeld: Bool) -> AnnotationItem? {
+        makePreviewOrFinalItem(from: start, to: end, shiftHeld: shiftHeld, isFinal: true)
     }
 
-    private func makePreviewOrFinalItem(from start: NormalizedPoint, to end: NormalizedPoint, isFinal: Bool) -> AnnotationItem? {
+    private func makePreviewOrFinalItem(
+        from start: NormalizedPoint,
+        to end: NormalizedPoint,
+        shiftHeld: Bool,
+        isFinal: Bool
+    ) -> AnnotationItem? {
         guard let delegate else { return nil }
         let style = delegate.currentStyle
         let imgSize = delegate.imagePointSize
@@ -626,9 +883,12 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         switch delegate.activeTool {
         case .rectangle:
             if isFinal && dragDistPts < 4 { return nil }
+            let rect = shiftHeld
+                ? AnnotationGeometry.constrainedSquareRect(from: start, to: end, imagePointSize: imgSize)
+                : NormalizedRect(from: start, to: end)
             return AnnotationItem(payload: .shape(
                 kind: .rectangle,
-                rect: NormalizedRect(from: start, to: end),
+                rect: rect,
                 color: style.color,
                 lineWidth: style.lineWidth,
                 isFilled: style.isFilled,
@@ -636,9 +896,12 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
             ))
         case .ellipse:
             if isFinal && dragDistPts < 4 { return nil }
+            let rect = shiftHeld
+                ? AnnotationGeometry.constrainedSquareRect(from: start, to: end, imagePointSize: imgSize)
+                : NormalizedRect(from: start, to: end)
             return AnnotationItem(payload: .shape(
                 kind: .ellipse,
-                rect: NormalizedRect(from: start, to: end),
+                rect: rect,
                 color: style.color,
                 lineWidth: style.lineWidth,
                 isFilled: style.isFilled,
@@ -646,18 +909,24 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
             ))
         case .spotlight:
             if isFinal && dragDistPts < 6 { return nil }
+            let rect = shiftHeld
+                ? AnnotationGeometry.constrainedSquareRect(from: start, to: end, imagePointSize: imgSize)
+                : NormalizedRect(from: start, to: end)
             return AnnotationItem(payload: .spotlight(
                 mode: style.spotlightMode,
-                rect: NormalizedRect(from: start, to: end),
+                rect: rect,
                 color: style.color,
                 opacity: style.spotlightOpacity,
                 isRounded: style.isRounded
             ))
         case .arrow:
             if isFinal && dragDistPts < 6 { return nil }
+            let effectiveEnd = shiftHeld
+                ? AnnotationGeometry.snapPointTo45Degrees(from: start, to: end, imagePointSize: imgSize)
+                : end
             return AnnotationItem(payload: .arrow(
                 start: start,
-                end: end,
+                end: effectiveEnd,
                 color: style.color,
                 lineWidth: style.lineWidth,
                 hasArrowhead: style.arrowHasHead
@@ -680,8 +949,11 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
             ))
         case .mosaicRect:
             if isFinal && dragDistPts < 4 { return nil }
+            let rect = shiftHeld
+                ? AnnotationGeometry.constrainedSquareRect(from: start, to: end, imagePointSize: imgSize)
+                : NormalizedRect(from: start, to: end)
             return AnnotationItem(payload: .mosaicRect(
-                rect: NormalizedRect(from: start, to: end),
+                rect: rect,
                 mode: style.mosaicMode,
                 strength: style.mosaicStrength,
                 autoRedactionID: nil
@@ -699,7 +971,9 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
             let lensRatio = min(max(srcRatio * style.magnifierZoom * 0.72, 0.12), 0.24)
             let lensCenter: NormalizedPoint
             if dragDistPts >= 18 {
-                lensCenter = end
+                lensCenter = shiftHeld
+                    ? AnnotationGeometry.snapPointTo45Degrees(from: start, to: end, imagePointSize: imgSize)
+                    : end
             } else {
                 let offsetX = start.x > 0.65 ? -0.24 : 0.24
                 let offsetY = start.y > 0.65 ? -0.18 : 0.12
@@ -742,17 +1016,54 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         return max(0.1, bounds.width / max(delegate.imagePointSize.width, 1.0))
     }
 
+    private func cursor(for handle: AnnotationHandleKind, isDragging: Bool) -> NSCursor {
+        switch handle {
+        case .topLeft, .bottomRight:
+            return Self.nwseResizeCursor
+        case .topRight, .bottomLeft:
+            return Self.neswResizeCursor
+        case .magnifierSourceRadius, .magnifierLensRadius:
+            return .resizeLeftRight
+        case .magnifierSource, .magnifierLens:
+            return isDragging ? .closedHand : .openHand
+        case .start, .end, .vertex:
+            return .crosshair
+        case .move:
+            return isDragging ? .closedHand : .openHand
+        case .none:
+            return .arrow
+        }
+    }
+
     private func updateCursor(at normPt: NormalizedPoint) {
         guard let delegate else { return }
         switch delegate.activeTool {
         case .select:
             let imgPt = normPt.cgPoint(in: delegate.imagePointSize)
             if let selID = delegate.selectedItemID,
-               let item = delegate.document.items.first(where: { $0.id == selID }),
-               AnnotationGeometry.hitTestHandle(item: item, at: imgPt, imagePointSize: delegate.imagePointSize) != .none {
-                NSCursor.crosshair.set()
-            } else if AnnotationGeometry.hitTestItemIndex(in: delegate.document.items, at: imgPt, imagePointSize: delegate.imagePointSize) != nil {
-                NSCursor.openHand.set()
+               let item = delegate.document.items.first(where: { $0.id == selID }) {
+                let hitHandle = AnnotationGeometry.hitTestHandle(
+                    item: item,
+                    at: imgPt,
+                    imagePointSize: delegate.imagePointSize,
+                    tolerance: max(9.0, 9.0 / max(currentUnitScale(), 0.25))
+                )
+                if hitHandle != .none {
+                    cursor(for: hitHandle, isDragging: false).set()
+                    return
+                }
+            }
+            if let hitIdx = AnnotationGeometry.hitTestItemIndex(
+                in: delegate.document.items,
+                at: imgPt,
+                imagePointSize: delegate.imagePointSize,
+                tolerance: max(8.0, 8.0 / max(currentUnitScale(), 0.25))
+            ) {
+                if case .text = delegate.document.items[hitIdx].payload {
+                    NSCursor.openHand.set()
+                } else {
+                    NSCursor.openHand.set()
+                }
             } else {
                 NSCursor.arrow.set()
             }
@@ -765,48 +1076,126 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         }
     }
 
-    // MARK: - In-Place Text Editor
+    private static func makeDiagonalResizeCursor(nwse: Bool) -> NSCursor {
+        let size = NSSize(width: 18, height: 18)
+        let image = NSImage(size: size, flipped: false) { rect in
+            guard let cg = NSGraphicsContext.current?.cgContext else { return false }
+            cg.translateBy(x: rect.midX, y: rect.midY)
+            cg.rotate(by: nwse ? -CGFloat.pi / 4 : CGFloat.pi / 4)
+            let path = NSBezierPath()
+            path.move(to: NSPoint(x: -6, y: 0))
+            path.line(to: NSPoint(x: 6, y: 0))
+            path.move(to: NSPoint(x: -3.5, y: 2.5))
+            path.line(to: NSPoint(x: -6, y: 0))
+            path.line(to: NSPoint(x: -3.5, y: -2.5))
+            path.move(to: NSPoint(x: 3.5, y: 2.5))
+            path.line(to: NSPoint(x: 6, y: 0))
+            path.line(to: NSPoint(x: 3.5, y: -2.5))
+            path.lineWidth = 2.8
+            path.lineCapStyle = .round
+            path.lineJoinStyle = .round
+            NSColor.white.setStroke()
+            path.stroke()
+            path.lineWidth = 1.4
+            NSColor.black.setStroke()
+            path.stroke()
+            return true
+        }
+        return NSCursor(image: image, hotSpot: NSPoint(x: 9, y: 9))
+    }
 
-    private func beginTextEditor(existingItemID: UUID?, origin: NormalizedPoint, initialText: String, style: AnnotationToolStyle) {
-        teardownTextEditor()
-        guard let delegate else { return }
+    // MARK: - In-Place Text Editor (Zero-Jump Geometry & Full Chinese Pinyin IME Guard)
 
-        editingOriginNorm = origin
-        editingStyle = style
-        isEditingExistingText = (existingItemID != nil)
-        delegate.canvasDidStartTextEdit(existingItemID: existingItemID, origin: origin, initialText: initialText, style: style)
+    private func editorContainerPadding(style: AnnotationToolStyle, unitScale: CGFloat) -> (padX: CGFloat, padY: CGFloat, corner: CGFloat) {
+        if style.textPillBackground {
+            let m = AnnotationGeometry.textPillMetrics(fontSize: CGFloat(style.fontSize), hasPillBackground: true)
+            return (m.padX * unitScale, m.padY * unitScale, m.cornerRadius * unitScale)
+        } else {
+            return (6.0, 4.0, 6.0)
+        }
+    }
 
-        let unitScale = currentUnitScale()
-        let scaledSize = max(10.0, CGFloat(style.fontSize) * unitScale)
-        let originPt = origin.cgPoint(in: bounds.size)
+    private func styleTextEditorContainer(_ container: NSView, style: AnnotationToolStyle, unitScale: CGFloat) {
+        let padding = editorContainerPadding(style: style, unitScale: unitScale)
+        container.layer?.cornerRadius = padding.corner
+        container.layer?.cornerCurve = .continuous
+        container.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.92).cgColor
+        container.layer?.borderWidth = 1.35
 
-        let container = NSView(frame: CGRect(x: originPt.x - 4, y: originPt.y - 3, width: max(120, 140), height: scaledSize * 1.6 + 10))
-        container.wantsLayer = true
-        container.layer?.cornerRadius = 4
-        container.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.9).cgColor
-        container.layer?.borderWidth = 1.2
         if style.textPillBackground {
             let lum = 0.299 * style.color.red + 0.587 * style.color.green + 0.114 * style.color.blue
             container.layer?.backgroundColor = (lum > 0.6
-                ? NSColor.black.withAlphaComponent(0.72)
-                : NSColor.white.withAlphaComponent(0.88)).cgColor
+                ? NSColor(calibratedWhite: 0.09, alpha: 0.80)
+                : NSColor.white.withAlphaComponent(0.92)).cgColor
         } else {
-            container.layer?.backgroundColor = NSColor.clear.cgColor
+            let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            container.layer?.backgroundColor = (isDark
+                ? NSColor.black.withAlphaComponent(0.22)
+                : NSColor.white.withAlphaComponent(0.26)).cgColor
+        }
+    }
+
+    private func beginTextEditor(
+        existingItemID: UUID?,
+        origin: NormalizedPoint,
+        initialText: String,
+        style: AnnotationToolStyle,
+        selectAllOnOpen: Bool
+    ) {
+        teardownTextEditor()
+        guard let delegate else { return }
+
+        let unitScale = currentUnitScale()
+        let scaledSize = max(10.0, CGFloat(style.fontSize) * unitScale)
+
+        // Clamp origin once on new-text creation near right/bottom edges so live NSTextView & committed CG text share the exact same origin
+        let effectiveOrigin: NormalizedPoint
+        if existingItemID == nil && bounds.width > 64 && bounds.height > 32 {
+            let rawPt = origin.cgPoint(in: bounds.size)
+            let clampedX = min(max(6.0, rawPt.x), max(6.0, bounds.width - max(56.0, scaledSize * 2.5)))
+            let clampedY = min(max(4.0, rawPt.y), max(4.0, bounds.height - scaledSize * 1.4))
+            effectiveOrigin = NormalizedPoint(cgPoint: CGPoint(x: clampedX, y: clampedY), in: bounds.size).clamped()
+        } else {
+            effectiveOrigin = origin
         }
 
-        let tv = NSTextView(frame: container.bounds.insetBy(dx: 3, dy: 2))
+        editingOriginNorm = effectiveOrigin
+        editingStyle = style
+        isEditingExistingText = (existingItemID != nil)
+        delegate.canvasDidStartTextEdit(existingItemID: existingItemID, origin: effectiveOrigin, initialText: initialText, style: style)
+
+        let container = NSView(frame: .zero)
+        container.wantsLayer = true
+        container.layer?.shadowColor = NSColor.black.cgColor
+        container.layer?.shadowOpacity = 0.22
+        container.layer?.shadowRadius = 6.0
+        container.layer?.shadowOffset = CGSize(width: 0, height: 1.5)
+        styleTextEditorContainer(container, style: style, unitScale: unitScale)
+
+        let attrs = AnnotationGeometry.textAttributes(
+            fontSize: scaledSize,
+            isBold: style.isBold,
+            color: style.color.nsColor
+        )
+        let tv = AnnotationInlineTextView(frame: .zero)
         tv.drawsBackground = false
         tv.isRichText = false
+        tv.importsGraphics = false
+        tv.isAutomaticQuoteSubstitutionEnabled = false
+        tv.isAutomaticDashSubstitutionEnabled = false
         tv.isEditable = true
         tv.isSelectable = true
         tv.allowsUndo = true
         tv.isHorizontallyResizable = false
         tv.isVerticallyResizable = true
+        tv.textContainerInset = .zero
         tv.textContainer?.widthTracksTextView = true
         tv.textContainer?.lineFragmentPadding = 0
-        tv.font = NSFont.systemFont(ofSize: scaledSize, weight: style.isBold ? .bold : .regular)
+        tv.defaultParagraphStyle = attrs[.paragraphStyle] as? NSParagraphStyle
+        tv.font = attrs[.font] as? NSFont
         tv.textColor = style.color.nsColor
         tv.insertionPointColor = style.color.nsColor
+        tv.typingAttributes = attrs
         tv.string = initialText
         tv.delegate = self
 
@@ -817,7 +1206,11 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         activeTextView = tv
         resizeTextEditorToFit()
         window?.makeFirstResponder(tv)
-        tv.setSelectedRange(NSRange(location: initialText.utf16.count, length: 0))
+        if selectAllOnOpen && !initialText.isEmpty {
+            tv.setSelectedRange(NSRange(location: 0, length: initialText.utf16.count))
+        } else {
+            tv.setSelectedRange(NSRange(location: initialText.utf16.count, length: 0))
+        }
         needsDisplay = true
     }
 
@@ -835,40 +1228,91 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
     private func resizeTextEditorToFit() {
         guard let container = textContainerView,
               let tv = activeTextView,
-              let origin = editingOriginNorm else { return }
+              let origin = editingOriginNorm,
+              let style = editingStyle else { return }
+        let unitScale = currentUnitScale()
         let originPt = origin.cgPoint(in: bounds.size)
         let font = tv.font ?? NSFont.systemFont(ofSize: 18)
-        let maxW = max(80.0, bounds.width - originPt.x - 6.0)
-        let sample = tv.string.isEmpty ? "输入文字" : tv.string + " "
-        let attrs: [NSAttributedString.Key: Any] = [.font: font]
-        let rect = (sample as NSString).boundingRect(
-            with: CGSize(width: maxW, height: .greatestFiniteMagnitude),
+        let padding = editorContainerPadding(style: style, unitScale: unitScale)
+        styleTextEditorContainer(container, style: style, unitScale: unitScale)
+
+        let maxTextWidth = max(48.0, bounds.width - originPt.x - 4.0 * unitScale)
+        // Include any active marked IME text cleanly since `tv.string` already contains marked characters in NSTextView
+        let rawText = tv.string
+        let measureSample = rawText.isEmpty ? "输入文字" : (rawText.hasSuffix("\n") ? rawText + " " : rawText + " ")
+        let attrs = AnnotationGeometry.textAttributes(
+            fontSize: font.pointSize,
+            isBold: style.isBold,
+            color: style.color.nsColor
+        )
+        let measured = (measureSample as NSString).boundingRect(
+            with: CGSize(width: maxTextWidth, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading],
             attributes: attrs
         )
-        let width = min(maxW, max(96.0, ceil(rect.width) + 18.0))
-        let height = max(ceil(font.pointSize * 1.45) + 10.0, ceil(rect.height) + 12.0)
-        let x = min(max(2, originPt.x - 4), max(2, bounds.width - width - 2))
-        let y = min(max(2, originPt.y - 3), max(2, bounds.height - height - 2))
-        container.frame = CGRect(x: x, y: y, width: width, height: height)
-        tv.frame = container.bounds.insetBy(dx: 4, dy: 3)
+
+        let textW = min(maxTextWidth, max(ceil(font.pointSize * 3.6), ceil(measured.width) + 6.0))
+        let textH = max(ceil(font.pointSize * 1.32) + 2.0, ceil(measured.height) + 2.0)
+
+        // Place tv's glyph origin at EXACTLY `originPt` so committed CoreGraphics drawText has 0.0pt jump!
+        container.frame = CGRect(
+            x: originPt.x - padding.padX,
+            y: originPt.y - padding.padY,
+            width: textW + padding.padX * 2.0,
+            height: textH + padding.padY * 2.0
+        )
+        tv.frame = CGRect(
+            x: padding.padX,
+            y: padding.padY,
+            width: textW,
+            height: textH
+        )
     }
 
     func textDidChange(_ notification: Notification) {
         resizeTextEditorToFit()
     }
 
+    func textViewDidChangeSelection(_ notification: Notification) {
+        // Resize while Pinyin IME marked text expands before final candidate commit
+        if activeTextView?.hasMarkedText() == true {
+            resizeTextEditorToFit()
+        }
+    }
+
     func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        // CRITICAL Chinese Pinyin IME guard: never intercept Return or ESC while marked text is active!
+        if textView.hasMarkedText() || (textView as? AnnotationInlineTextView)?.hadMarkedTextAtKeyDown == true {
+            return false
+        }
+
         if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            if !isEditingExistingText && textView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                abortTextEditor()
+            } else {
+                commitTextEditor()
+            }
+            return true
+        }
+
+        // Option+Return or Shift+Return inserts a newline (`insertNewlineIgnoringFieldEditor:` or `insertLineBreak:`)
+        if commandSelector == #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)) ||
+           commandSelector == #selector(NSResponder.insertLineBreak(_:)) {
+            textView.insertNewlineIgnoringFieldEditor(nil)
+            return true
+        }
+
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            let flags = NSApp.currentEvent?.modifierFlags.intersection([.command, .shift, .option, .control]) ?? []
+            if flags.contains(.shift) || flags.contains(.option) {
+                textView.insertNewlineIgnoringFieldEditor(nil)
+                return true
+            }
+            // Plain Return or Cmd+Return commits the annotation cleanly when not in IME composition!
             commitTextEditor()
             return true
         }
-        if commandSelector == #selector(NSResponder.insertNewline(_:)),
-           let event = NSApp.currentEvent,
-           event.modifierFlags.contains(.command) {
-            commitTextEditor()
-            return true
-        }
+
         return false
     }
 }

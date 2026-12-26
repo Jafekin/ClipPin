@@ -19,7 +19,7 @@ public enum AnnotationHandleKind: Equatable, Sendable {
 }
 
 public enum AnnotationGeometry {
-    // MARK: - Text Layout Measurement
+    // MARK: - Text Layout & Pill Geometry
 
     public static func textAttributes(
         fontSize: CGFloat,
@@ -39,6 +39,20 @@ public enum AnnotationGeometry {
         ]
     }
 
+    public static func textPillMetrics(
+        fontSize: CGFloat,
+        hasPillBackground: Bool
+    ) -> (padX: CGFloat, padY: CGFloat, cornerRadius: CGFloat) {
+        if hasPillBackground {
+            let padX = max(7.0, fontSize * 0.42)
+            let padY = max(4.0, fontSize * 0.22)
+            let corner = max(6.0, min(10.0, fontSize * 0.36))
+            return (padX, padY, corner)
+        } else {
+            return (2.0, 1.0, 5.0)
+        }
+    }
+
     public static func textBoundsPoints(
         text: String,
         origin: NormalizedPoint,
@@ -48,21 +62,211 @@ public enum AnnotationGeometry {
         imagePointSize: CGSize
     ) -> CGRect {
         let displayText = text.isEmpty ? " " : text
-        let attrs = textAttributes(fontSize: CGFloat(fontSize), isBold: isBold, color: .white)
+        let scaledFont = max(8.0, CGFloat(fontSize))
+        let attrs = textAttributes(fontSize: scaledFont, isBold: isBold, color: .white)
+        let originPt = origin.cgPoint(in: imagePointSize)
+        let maxTextWidth = max(imagePointSize.width - originPt.x - 4.0, scaledFont * 4.0, 120.0)
         let measured = (displayText as NSString).boundingRect(
-            with: CGSize(width: max(imagePointSize.width * 0.92, 120), height: .greatestFiniteMagnitude),
+            with: CGSize(width: maxTextWidth, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading],
             attributes: attrs
         )
-        let padX: CGFloat = hasPillBackground ? max(6.0, CGFloat(fontSize) * 0.4) : 2.0
-        let padY: CGFloat = hasPillBackground ? max(3.0, CGFloat(fontSize) * 0.22) : 1.0
-        let originPt = origin.cgPoint(in: imagePointSize)
+        let metrics = textPillMetrics(fontSize: scaledFont, hasPillBackground: hasPillBackground)
         return CGRect(
-            x: originPt.x - padX,
-            y: originPt.y - padY,
-            width: max(measured.width, CGFloat(fontSize) * 0.6) + padX * 2.0,
-            height: max(measured.height, CGFloat(fontSize) * 1.2) + padY * 2.0
+            x: originPt.x - metrics.padX,
+            y: originPt.y - metrics.padY,
+            width: max(ceil(measured.width) + 2.0, scaledFont * 0.6) + metrics.padX * 2.0,
+            height: max(ceil(measured.height) + 2.0, scaledFont * 1.2) + metrics.padY * 2.0
         )
+    }
+
+    // MARK: - Tapered Modern Arrow Geometry
+
+    /// Constructs a CleanShot X / PixPin style tapered polygon arrow with a rounded tail cap,
+    /// smoothly widening shaft, and swept-back barbed arrowhead wings.
+    public static func taperedArrowPolygon(
+        start p0: CGPoint,
+        end p1: CGPoint,
+        lineWidth: Double,
+        unitScale: CGFloat = 1.0
+    ) -> CGPath {
+        let dx = p1.x - p0.x
+        let dy = p1.y - p0.y
+        let length = hypot(dx, dy)
+        let path = CGMutablePath()
+        guard length >= 1.2 else { return path }
+
+        let strokeW = max(1.5 * unitScale, CGFloat(lineWidth) * unitScale)
+        let angle = atan2(dy, dx)
+        let ux = cos(angle)
+        let uy = sin(angle)
+        let nx = -uy
+        let ny = ux
+
+        let idealHeadLen = max(14.0 * unitScale, strokeW * 4.6)
+        let headLength = min(length * 0.62, idealHeadLen)
+        let wingHalfWidth = max(strokeW * 1.18, headLength * 0.50)
+        let notchBack = headLength * 0.75
+        let neckHalfWidth = min(wingHalfWidth * 0.40, max(strokeW * 0.48, headLength * 0.145))
+        let tailHalfWidth = min(neckHalfWidth * 0.48, max(0.85 * unitScale, strokeW * 0.18))
+
+        if length <= notchBack + tailHalfWidth * 1.6 {
+            let baseCenter = CGPoint(x: p1.x - ux * length, y: p1.y - uy * length)
+            let indentCenter = CGPoint(x: p1.x - ux * (length * 0.76), y: p1.y - uy * (length * 0.76))
+            let shortHalfW = max(strokeW * 0.9, length * 0.50)
+            path.move(to: p1)
+            path.addLine(to: CGPoint(x: baseCenter.x + nx * shortHalfW, y: baseCenter.y + ny * shortHalfW))
+            path.addLine(to: indentCenter)
+            path.addLine(to: CGPoint(x: baseCenter.x - nx * shortHalfW, y: baseCenter.y - ny * shortHalfW))
+            path.closeSubpath()
+            return path
+        }
+
+        let tailCenter = CGPoint(x: p0.x + ux * tailHalfWidth, y: p0.y + uy * tailHalfWidth)
+        let neckCenter = CGPoint(x: p1.x - ux * notchBack, y: p1.y - uy * notchBack)
+        let wingBaseCenter = CGPoint(x: p1.x - ux * headLength, y: p1.y - uy * headLength)
+
+        path.move(to: CGPoint(x: tailCenter.x - nx * tailHalfWidth, y: tailCenter.y - ny * tailHalfWidth))
+        path.addLine(to: CGPoint(x: neckCenter.x - nx * neckHalfWidth, y: neckCenter.y - ny * neckHalfWidth))
+        path.addLine(to: CGPoint(x: wingBaseCenter.x - nx * wingHalfWidth, y: wingBaseCenter.y - ny * wingHalfWidth))
+        path.addLine(to: p1)
+        path.addLine(to: CGPoint(x: wingBaseCenter.x + nx * wingHalfWidth, y: wingBaseCenter.y + ny * wingHalfWidth))
+        path.addLine(to: CGPoint(x: neckCenter.x + nx * neckHalfWidth, y: neckCenter.y + ny * neckHalfWidth))
+        path.addLine(to: CGPoint(x: tailCenter.x + nx * tailHalfWidth, y: tailCenter.y + ny * tailHalfWidth))
+        path.addArc(
+            center: tailCenter,
+            radius: tailHalfWidth,
+            startAngle: angle + .pi * 0.5,
+            endAngle: angle + .pi * 1.5,
+            clockwise: false
+        )
+        path.closeSubpath()
+        return path
+    }
+
+    /// Constructs a swept-back barbed arrowhead polygon for polyline endpoints.
+    public static func barbedArrowheadPolygon(
+        from pPrev: CGPoint,
+        to pTip: CGPoint,
+        lineWidth: Double,
+        unitScale: CGFloat = 1.0
+    ) -> (headPath: CGPath, shaftEnd: CGPoint)? {
+        let dx = pTip.x - pPrev.x
+        let dy = pTip.y - pPrev.y
+        let segLen = hypot(dx, dy)
+        guard segLen > 2.0 else { return nil }
+
+        let strokeW = max(1.5 * unitScale, CGFloat(lineWidth) * unitScale)
+        let headLen = min(segLen * 0.68, max(12.5 * unitScale, strokeW * 4.2))
+        let headHalfW = max(strokeW * 1.12, headLen * 0.50)
+        let notchBack = headLen * 0.74
+
+        let ux = dx / segLen
+        let uy = dy / segLen
+        let nx = -uy
+        let ny = ux
+
+        let baseCenter = CGPoint(x: pTip.x - ux * headLen, y: pTip.y - uy * headLen)
+        let notchCenter = CGPoint(x: pTip.x - ux * notchBack, y: pTip.y - uy * notchBack)
+        let shaftEnd = CGPoint(x: pTip.x - ux * (notchBack * 0.92), y: pTip.y - uy * (notchBack * 0.92))
+
+        let head = CGMutablePath()
+        head.move(to: pTip)
+        head.addLine(to: CGPoint(x: baseCenter.x + nx * headHalfW, y: baseCenter.y + ny * headHalfW))
+        head.addLine(to: notchCenter)
+        head.addLine(to: CGPoint(x: baseCenter.x - nx * headHalfW, y: baseCenter.y - ny * headHalfW))
+        head.closeSubpath()
+        return (head, shaftEnd)
+    }
+
+    // MARK: - Shift-Constrain Helpers (Pixel / Point Space)
+
+    /// Constrains a rectangle between `anchor` and `target` into a 1:1 square/circle in `imagePointSize` pixel aspect space,
+    /// clamped cleanly inside `[0, 1] × [0, 1]` without squishing aspect ratio near canvas borders.
+    public static func constrainedSquareRect(
+        from anchor: NormalizedPoint,
+        to target: NormalizedPoint,
+        imagePointSize: CGSize
+    ) -> NormalizedRect {
+        let w = max(imagePointSize.width, 1.0)
+        let h = max(imagePointSize.height, 1.0)
+        let a = anchor.clamped().cgPoint(in: CGSize(width: w, height: h))
+        let b = target.cgPoint(in: CGSize(width: w, height: h))
+
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let signX: CGFloat = dx < 0 ? -1.0 : 1.0
+        let signY: CGFloat = dy < 0 ? -1.0 : 1.0
+
+        let rawSide = max(abs(dx), abs(dy))
+        let maxAvailX = signX > 0 ? (w - a.x) : a.x
+        let maxAvailY = signY > 0 ? (h - a.y) : a.y
+        let side = max(0.0, min(rawSide, maxAvailX, maxAvailY))
+
+        let endPt = CGPoint(x: a.x + signX * side, y: a.y + signY * side)
+        let anchorNorm = NormalizedPoint(cgPoint: a, in: CGSize(width: w, height: h))
+        let endNorm = NormalizedPoint(cgPoint: endPt, in: CGSize(width: w, height: h))
+        return NormalizedRect(from: anchorNorm, to: endNorm)
+    }
+
+    /// Snaps `target` relative to `anchor` onto crisp 45° increments (`0°, 45°, 90°, 135°, 180°, …`)
+    /// measured in `imagePointSize` pixel aspect space and clamped along the ray inside `[0, 1] × [0, 1]`.
+    public static func snapPointTo45Degrees(
+        from anchor: NormalizedPoint,
+        to target: NormalizedPoint,
+        imagePointSize: CGSize
+    ) -> NormalizedPoint {
+        let w = max(imagePointSize.width, 1.0)
+        let h = max(imagePointSize.height, 1.0)
+        let size = CGSize(width: w, height: h)
+        let a = anchor.clamped().cgPoint(in: size)
+        let b = target.cgPoint(in: size)
+
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let dist = hypot(dx, dy)
+        guard dist >= 0.001 else {
+            return NormalizedPoint(cgPoint: a, in: size)
+        }
+
+        let step = CGFloat.pi / 4.0
+        let octant = Int((atan2(dy, dx) / step).rounded())
+        let diag = CGFloat(0.5).squareRoot()
+
+        let ux: CGFloat
+        let uy: CGFloat
+        switch ((octant % 8) + 8) % 8 {
+        case 0: ux = 1.0; uy = 0.0
+        case 1: ux = diag; uy = diag
+        case 2: ux = 0.0; uy = 1.0
+        case 3: ux = -diag; uy = diag
+        case 4: ux = -1.0; uy = 0.0
+        case 5: ux = -diag; uy = -diag
+        case 6: ux = 0.0; uy = -1.0
+        default: ux = diag; uy = -diag
+        }
+
+        let maxDistX: CGFloat
+        if ux > 1e-6 {
+            maxDistX = (w - a.x) / ux
+        } else if ux < -1e-6 {
+            maxDistX = -a.x / ux
+        } else {
+            maxDistX = .greatestFiniteMagnitude
+        }
+
+        let maxDistY: CGFloat
+        if uy > 1e-6 {
+            maxDistY = (h - a.y) / uy
+        } else if uy < -1e-6 {
+            maxDistY = -a.y / uy
+        } else {
+            maxDistY = .greatestFiniteMagnitude
+        }
+
+        let clampedDist = max(0.0, min(dist, maxDistX, maxDistY))
+        let snappedPt = CGPoint(x: a.x + ux * clampedDist, y: a.y + uy * clampedDist)
+        return NormalizedPoint(cgPoint: snappedPt, in: size).clamped()
     }
 
     // MARK: - Bounding Box & Handles
@@ -74,7 +278,19 @@ public enum AnnotationGeometry {
             return rect.cgRect(in: imagePointSize).insetBy(dx: -CGFloat(lineWidth) * 0.5, dy: -CGFloat(lineWidth) * 0.5)
         case let .spotlight(_, rect, _, _, _):
             return rect.cgRect(in: imagePointSize)
-        case let .arrow(start, end, _, lineWidth, _):
+        case let .arrow(start, end, _, lineWidth, hasHead):
+            if hasHead {
+                let poly = taperedArrowPolygon(
+                    start: start.cgPoint(in: imagePointSize),
+                    end: end.cgPoint(in: imagePointSize),
+                    lineWidth: lineWidth,
+                    unitScale: 1.0
+                )
+                let box = poly.boundingBoxOfPath
+                if !box.isNull && !box.isEmpty {
+                    return box.insetBy(dx: -4.0, dy: -4.0)
+                }
+            }
             let r = NormalizedRect(from: start, to: end).cgRect(in: imagePointSize)
             let pad = max(8.0, CGFloat(lineWidth) * 2.5)
             return r.insetBy(dx: -pad, dy: -pad)
@@ -213,15 +429,36 @@ public enum AnnotationGeometry {
                 if rect.cgRect(in: imagePointSize).insetBy(dx: -2, dy: -2).contains(pointInImagePoints) {
                     return idx
                 }
-            case let .arrow(start, end, _, lineWidth, _):
-                let dist = distanceFromPoint(
-                    pointInImagePoints,
-                    toSegmentFrom: start.cgPoint(in: imagePointSize),
-                    to: end.cgPoint(in: imagePointSize)
-                )
-                if dist <= max(tolerance, CGFloat(lineWidth) * 1.4 + 4.0) { return idx }
-            case let .polyline(points, _, lineWidth, _):
+            case let .arrow(start, end, _, lineWidth, hasHead):
+                let p0 = start.cgPoint(in: imagePointSize)
+                let p1 = end.cgPoint(in: imagePointSize)
+                if hasHead {
+                    let poly = taperedArrowPolygon(start: p0, end: p1, lineWidth: lineWidth, unitScale: 1.0)
+                    if poly.contains(pointInImagePoints) {
+                        return idx
+                    }
+                    let halo = poly.copy(
+                        strokingWithWidth: max(4.0, tolerance),
+                        lineCap: .round,
+                        lineJoin: .round,
+                        miterLimit: 2.0
+                    )
+                    if halo.contains(pointInImagePoints) {
+                        return idx
+                    }
+                }
+                let dist = distanceFromPoint(pointInImagePoints, toSegmentFrom: p0, to: p1)
+                if dist <= max(tolerance, CGFloat(lineWidth) * 1.3 + 4.0) { return idx }
+            case let .polyline(points, _, lineWidth, hasHead):
                 let tol = max(tolerance, CGFloat(lineWidth) * 0.9 + 4.0)
+                if hasHead && points.count >= 2 {
+                    let pPrev = points[points.count - 2].cgPoint(in: imagePointSize)
+                    let pLast = points[points.count - 1].cgPoint(in: imagePointSize)
+                    if let head = barbedArrowheadPolygon(from: pPrev, to: pLast, lineWidth: lineWidth, unitScale: 1.0)?.headPath,
+                       head.contains(pointInImagePoints) {
+                        return idx
+                    }
+                }
                 if hitsPolyline(points, at: pointInImagePoints, imagePointSize: imagePointSize, tolerance: tol) {
                     return idx
                 }
@@ -298,36 +535,73 @@ public enum AnnotationGeometry {
         return copy
     }
 
+    /// Creates a fresh-UUID duplicate of `item` shifted by a clean pixel offset (`offsetPoints`, default `16pt`)
+    /// while reversing direction near right/bottom canvas edges so repeated `⌘D` duplicates stay visible in-bounds.
+    public static func duplicating(
+        _ item: AnnotationItem,
+        imagePointSize: CGSize,
+        offsetPoints: CGFloat = 16.0
+    ) -> AnnotationItem {
+        let w = max(imagePointSize.width, 1.0)
+        let h = max(imagePointSize.height, 1.0)
+        let bounds = itemBoundsPoints(item, imagePointSize: CGSize(width: w, height: h))
+
+        let rawStepX = min(Double(offsetPoints / w), 0.12)
+        let rawStepY = min(Double(offsetPoints / h), 0.12)
+        let dx = (bounds.maxX + offsetPoints > w - 4.0 && bounds.minX - offsetPoints >= 2.0) ? -rawStepX : rawStepX
+        let dy = (bounds.maxY + offsetPoints > h - 4.0 && bounds.minY - offsetPoints >= 2.0) ? -rawStepY : rawStepY
+
+        var duplicated = moving(item, by: NormalizedPoint(x: dx, y: dy))
+        duplicated.id = UUID()
+        if case let .mosaicRect(rect, mode, strength, _) = duplicated.payload {
+            duplicated.payload = .mosaicRect(rect: rect.clampedToUnit(), mode: mode, strength: strength, autoRedactionID: nil)
+        }
+        return duplicated
+    }
+
     public static func resizing(
         _ item: AnnotationItem,
         handle: AnnotationHandleKind,
         to targetNormalized: NormalizedPoint,
-        imagePointSize: CGSize
+        imagePointSize: CGSize,
+        constrainAspect: Bool = false
     ) -> AnnotationItem {
         let clamped = targetNormalized.clamped()
+        let effectiveTarget = constrainAspect ? targetNormalized : clamped
         var copy = item
         let minDim = max(min(Double(imagePointSize.width), Double(imagePointSize.height)), 1.0)
 
         switch item.payload {
         case let .shape(kind, rect, color, lineWidth, isFilled, isRounded):
-            let updated = resizedRect(rect, handle: handle, to: clamped)
+            let updated = resizedRect(rect, handle: handle, to: effectiveTarget, imagePointSize: imagePointSize, constrainAspect: constrainAspect)
             copy.payload = .shape(kind: kind, rect: updated, color: color, lineWidth: lineWidth, isFilled: isFilled, isRounded: isRounded)
         case let .spotlight(mode, rect, color, opacity, isRounded):
-            let updated = resizedRect(rect, handle: handle, to: clamped)
+            let updated = resizedRect(rect, handle: handle, to: effectiveTarget, imagePointSize: imagePointSize, constrainAspect: constrainAspect)
             copy.payload = .spotlight(mode: mode, rect: updated, color: color, opacity: opacity, isRounded: isRounded)
         case let .mosaicRect(rect, mode, strength, autoID):
-            let updated = resizedRect(rect, handle: handle, to: clamped)
+            let updated = resizedRect(rect, handle: handle, to: effectiveTarget, imagePointSize: imagePointSize, constrainAspect: constrainAspect)
             copy.payload = .mosaicRect(rect: updated, mode: mode, strength: strength, autoRedactionID: autoID)
         case let .arrow(start, end, color, lineWidth, hasHead):
             if handle == .start {
-                copy.payload = .arrow(start: clamped, end: end, color: color, lineWidth: lineWidth, hasArrowhead: hasHead)
+                let pt = constrainAspect
+                    ? snapPointTo45Degrees(from: end, to: targetNormalized, imagePointSize: imagePointSize)
+                    : clamped
+                copy.payload = .arrow(start: pt, end: end, color: color, lineWidth: lineWidth, hasArrowhead: hasHead)
             } else if handle == .end {
-                copy.payload = .arrow(start: start, end: clamped, color: color, lineWidth: lineWidth, hasArrowhead: hasHead)
+                let pt = constrainAspect
+                    ? snapPointTo45Degrees(from: start, to: targetNormalized, imagePointSize: imagePointSize)
+                    : clamped
+                copy.payload = .arrow(start: start, end: pt, color: color, lineWidth: lineWidth, hasArrowhead: hasHead)
             }
         case let .polyline(points, color, lineWidth, hasHead):
             if case let .vertex(index) = handle, points.indices.contains(index) {
                 var pts = points
-                pts[index] = clamped
+                if constrainAspect, points.count >= 2 {
+                    let refIndex = index > 0 ? (index - 1) : 1
+                    pts[index] = snapPointTo45Degrees(from: points[refIndex], to: targetNormalized, imagePointSize: imagePointSize)
+                } else {
+                    pts[index] = clamped
+                }
                 copy.payload = .polyline(points: pts, color: color, lineWidth: lineWidth, hasArrowhead: hasHead)
             }
         case let .magnifier(src, srcR, lens, lensR, zoom, shape, borderColor, borderWidth):
@@ -414,9 +688,25 @@ public enum AnnotationGeometry {
     private static func resizedRect(
         _ rect: NormalizedRect,
         handle: AnnotationHandleKind,
-        to target: NormalizedPoint
+        to target: NormalizedPoint,
+        imagePointSize: CGSize,
+        constrainAspect: Bool
     ) -> NormalizedRect {
         let s = rect.standardized
+        if constrainAspect {
+            let anchor: NormalizedPoint?
+            switch handle {
+            case .topLeft: anchor = NormalizedPoint(x: s.x + s.width, y: s.y + s.height)
+            case .topRight: anchor = NormalizedPoint(x: s.x, y: s.y + s.height)
+            case .bottomLeft: anchor = NormalizedPoint(x: s.x + s.width, y: s.y)
+            case .bottomRight: anchor = NormalizedPoint(x: s.x, y: s.y)
+            default: anchor = nil
+            }
+            if let anchor {
+                return constrainedSquareRect(from: anchor, to: target, imagePointSize: imagePointSize)
+            }
+        }
+
         var minX = s.x
         var maxX = s.x + s.width
         var minY = s.y

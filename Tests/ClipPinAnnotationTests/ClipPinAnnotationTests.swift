@@ -260,6 +260,9 @@ struct ClipPinAnnotationTests {
             ("arrow", base, AnnotationDocument(items: [
                 AnnotationItem(payload: .arrow(start: NormalizedPoint(x: 0.1, y: 0.8), end: NormalizedPoint(x: 0.8, y: 0.2), color: .red, lineWidth: 4, hasArrowhead: true))
             ])),
+            ("whiteArrowOnWhiteBackground", base, AnnotationDocument(items: [
+                AnnotationItem(payload: .arrow(start: NormalizedPoint(x: 0.15, y: 0.75), end: NormalizedPoint(x: 0.82, y: 0.25), color: .white, lineWidth: 4, hasArrowhead: true))
+            ])),
             ("polyline", base, AnnotationDocument(items: [
                 AnnotationItem(payload: .polyline(points: [NormalizedPoint(x: 0.1, y: 0.1), NormalizedPoint(x: 0.5, y: 0.2), NormalizedPoint(x: 0.7, y: 0.8)], color: .green, lineWidth: 4, hasArrowhead: true))
             ])),
@@ -276,8 +279,11 @@ struct ClipPinAnnotationTests {
                 AnnotationItem(payload: .text(origin: NormalizedPoint(x: 0.2, y: 0.3), text: "ClipPin 标注", fontSize: 22, isBold: true, color: .red, hasPillBackground: true))
             ])),
             ("watermark", base, AnnotationDocument(items: [], watermark: AnnotationWatermark(isEnabled: true, text: "CONFIDENTIAL", color: .gray, opacity: 0.35, fontSize: 20, rotationDegrees: -30))),
-            ("serial", base, AnnotationDocument(items: [
+            ("serialSingleDigit", base, AnnotationDocument(items: [
                 AnnotationItem(payload: .serial(center: NormalizedPoint(x: 0.5, y: 0.5), number: 1, radiusPoints: 16, color: .red, isFilled: true))
+            ])),
+            ("serialMultiDigit", base, AnnotationDocument(items: [
+                AnnotationItem(payload: .serial(center: NormalizedPoint(x: 0.5, y: 0.5), number: 28, radiusPoints: 16, color: .blue, isFilled: true))
             ])),
             ("mosaicRectPixelate", patternedBase, AnnotationDocument(items: [
                 AnnotationItem(payload: .mosaicRect(rect: NormalizedRect(x: 0.25, y: 0.25, width: 0.45, height: 0.45), mode: .pixelate, strength: 16, autoRedactionID: nil))
@@ -448,5 +454,277 @@ struct ClipPinAnnotationTests {
         #expect(controller.document.items.count == detection.boxes.count)
         let redacted = controller.renderCompositeCGImage()
         #expect(changedPixelCount(between: baseline, and: redacted) > 50)
+    }
+
+    // MARK: - 5. Round 1 Polish: 45° Angle Snapping, Square/Circle Shift Constraints, Tapered Arrows, Duplication & Shortcuts
+
+    @Test("Shift 45° angle snapping operates in true pixel space across all 8 octants and respects borders")
+    func shiftAngleSnappingInPixelSpace() {
+        // Non-square 2:1 image (800 × 400) verifies snapping is in image pixel space, not normalized 0...1 space!
+        let size = CGSize(width: 800, height: 400)
+        let anchor = NormalizedPoint(x: 0.5, y: 0.5) // (400, 200)
+
+        // ~8° above horizontal -> snaps to exact 0° (y == 200)
+        let snap0 = AnnotationGeometry.snapPointTo45Degrees(
+            from: anchor,
+            to: NormalizedPoint(cgPoint: CGPoint(x: 560, y: 215), in: size),
+            imagePointSize: size
+        ).cgPoint(in: size)
+        #expect(abs(snap0.y - 200.0) < 0.001)
+        #expect(snap0.x > 550.0)
+
+        // ~41° diagonal -> snaps to exact +45° in pixel space (|dx| == |dy|)
+        let snap45 = AnnotationGeometry.snapPointTo45Degrees(
+            from: anchor,
+            to: NormalizedPoint(cgPoint: CGPoint(x: 540, y: 325), in: size),
+            imagePointSize: size
+        ).cgPoint(in: size)
+        #expect(abs((snap45.x - 400.0) - (snap45.y - 200.0)) < 0.01)
+
+        // ~94° vertical -> snaps to exact +90° (x == 400)
+        let snap90 = AnnotationGeometry.snapPointTo45Degrees(
+            from: anchor,
+            to: NormalizedPoint(cgPoint: CGPoint(x: 392, y: 350), in: size),
+            imagePointSize: size
+        ).cgPoint(in: size)
+        #expect(abs(snap90.x - 400.0) < 0.001)
+        #expect(snap90.y > 340.0)
+
+        // ~-132° up-left diagonal -> snaps to exact -135° (dx < 0, dy < 0, |dx| == |dy|)
+        let snapNeg135 = AnnotationGeometry.snapPointTo45Degrees(
+            from: anchor,
+            to: NormalizedPoint(cgPoint: CGPoint(x: 270, y: 80), in: size),
+            imagePointSize: size
+        ).cgPoint(in: size)
+        #expect(snapNeg135.x < 400.0 && snapNeg135.y < 200.0)
+        #expect(abs(abs(snapNeg135.x - 400.0) - abs(snapNeg135.y - 200.0)) < 0.01)
+
+        // Near bottom border: 45° ray clamping preserves exact 45° angle instead of distorting via per-axis clamp!
+        let nearBottomAnchor = NormalizedPoint(cgPoint: CGPoint(x: 400, y: 360), in: size)
+        let clamped45 = AnnotationGeometry.snapPointTo45Degrees(
+            from: nearBottomAnchor,
+            to: NormalizedPoint(cgPoint: CGPoint(x: 490, y: 455), in: size),
+            imagePointSize: size
+        ).cgPoint(in: size)
+        #expect(abs(clamped45.y - 400.0) < 0.01)
+        #expect(abs((clamped45.x - 400.0) - (clamped45.y - 360.0)) < 0.01)
+
+        // Resizing an arrow endpoint with constrainAspect: true snaps to 45°
+        let arrow = AnnotationItem(payload: .arrow(
+            start: anchor,
+            end: NormalizedPoint(x: 0.7, y: 0.6),
+            color: .red,
+            lineWidth: 3.5,
+            hasArrowhead: true
+        ))
+        let resizedArrow = AnnotationGeometry.resizing(
+            arrow,
+            handle: .end,
+            to: NormalizedPoint(cgPoint: CGPoint(x: 550, y: 335), in: size),
+            imagePointSize: size,
+            constrainAspect: true
+        )
+        if case let .arrow(s, e, _, _, _) = resizedArrow.payload {
+            let sp = s.cgPoint(in: size)
+            let ep = e.cgPoint(in: size)
+            #expect(abs((ep.x - sp.x) - (ep.y - sp.y)) < 0.01)
+        } else {
+            Issue.record("Expected arrow payload")
+        }
+    }
+
+    @Test("Shift square/circle constraint produces exact 1:1 pixel dimensions on non-square canvases")
+    func shiftSquareCircleConstraintInPixelSpace() {
+        let size = CGSize(width: 800, height: 400) // 2:1 aspect ratio
+        let anchor = NormalizedPoint(cgPoint: CGPoint(x: 200, y: 120), in: size)
+
+        // Dragging down-right (dx=180, dy=90) -> 180×180 square in pixel space
+        let sqBR = AnnotationGeometry.constrainedSquareRect(
+            from: anchor,
+            to: NormalizedPoint(cgPoint: CGPoint(x: 380, y: 210), in: size),
+            imagePointSize: size
+        ).cgRect(in: size)
+        #expect(abs(sqBR.width - 180.0) < 0.01)
+        #expect(abs(sqBR.height - 180.0) < 0.01)
+
+        // Dragging up-left (dx=-90, dy=-100) -> clamped to available top space (120px), still exact 1:1!
+        let sqTL = AnnotationGeometry.constrainedSquareRect(
+            from: anchor,
+            to: NormalizedPoint(cgPoint: CGPoint(x: 40, y: 10), in: size),
+            imagePointSize: size
+        ).cgRect(in: size)
+        #expect(abs(sqTL.width - sqTL.height) < 0.01)
+        #expect(sqTL.minX >= -0.01 && sqTL.minY >= -0.01)
+
+        // Shift-resizing an ellipse handle produces a perfect circle in pixel space
+        let ellipse = AnnotationItem(payload: .shape(
+            kind: .ellipse,
+            rect: NormalizedRect(cgRect: CGRect(x: 100, y: 80, width: 160, height: 90), in: size),
+            color: .blue,
+            lineWidth: 3.0,
+            isFilled: false,
+            isRounded: false
+        ))
+        let circle = AnnotationGeometry.resizing(
+            ellipse,
+            handle: .bottomRight,
+            to: NormalizedPoint(cgPoint: CGPoint(x: 320, y: 220), in: size),
+            imagePointSize: size,
+            constrainAspect: true
+        )
+        if case let .shape(kind, rect, _, _, _, _) = circle.payload {
+            #expect(kind == .ellipse)
+            let pxRect = rect.cgRect(in: size)
+            #expect(abs(pxRect.width - pxRect.height) < 0.01)
+        } else {
+            Issue.record("Expected ellipse payload")
+        }
+    }
+
+    @Test("Tapered arrow polygon geometry and barbed wing hit-testing")
+    func taperedArrowPolygonGeometryAndHitTesting() {
+        let size = CGSize(width: 400, height: 300)
+        let p0 = CGPoint(x: 60, y: 150)
+        let p1 = CGPoint(x: 260, y: 150)
+        let poly = AnnotationGeometry.taperedArrowPolygon(start: p0, end: p1, lineWidth: 5.0, unitScale: 1.0)
+
+        #expect(!poly.isEmpty)
+        // Tapered shaft widens from tail toward neck, and barbed wing extends wider than shaft
+        #expect(poly.contains(CGPoint(x: 150, y: 150))) // shaft center
+        #expect(poly.contains(CGPoint(x: 242, y: 158))) // wide barbed wing
+        #expect(!poly.contains(CGPoint(x: 80, y: 158))) // narrow tail does NOT reach y=158!
+        #expect(!poly.contains(CGPoint(x: 270, y: 150))) // past tip
+
+        // Short arrow fallback remains valid and non-empty
+        let shortPoly = AnnotationGeometry.taperedArrowPolygon(
+            start: CGPoint(x: 100, y: 100),
+            end: CGPoint(x: 108, y: 100),
+            lineWidth: 4.0,
+            unitScale: 1.0
+        )
+        #expect(!shortPoly.isEmpty)
+        #expect(shortPoly.contains(CGPoint(x: 104, y: 100)))
+
+        // Item hit-testing hits wide barbed wing directly
+        let arrowItem = AnnotationItem(payload: .arrow(
+            start: NormalizedPoint(cgPoint: p0, in: size),
+            end: NormalizedPoint(cgPoint: p1, in: size),
+            color: .red,
+            lineWidth: 6.0,
+            hasArrowhead: true
+        ))
+        let hitWing = AnnotationGeometry.hitTestItemIndex(
+            in: [arrowItem],
+            at: CGPoint(x: 238, y: 162),
+            imagePointSize: size,
+            tolerance: 2.0
+        )
+        #expect(hitWing == 0)
+
+        let missFar = AnnotationGeometry.hitTestItemIndex(
+            in: [arrowItem],
+            at: CGPoint(x: 150, y: 200),
+            imagePointSize: size,
+            tolerance: 4.0
+        )
+        #expect(missFar == nil)
+    }
+
+    @Test("Item duplication (Cmd+D), Undo/Redo, single-key shortcuts, size brackets, and NSColorPanel window level")
+    func itemDuplicationShortcutsAndColorPanelLevel() throws {
+        let base = makeTestImage(width: 400, height: 300)
+        let controller = AnnotationSessionController(baseImage: base, dpiScale: 2.0) // imagePointSize = 200×150
+
+        let original = AnnotationItem(payload: .mosaicRect(
+            rect: NormalizedRect(x: 0.2, y: 0.2, width: 0.25, height: 0.2),
+            mode: .pixelate,
+            strength: 12,
+            autoRedactionID: "ocr-0-200-200"
+        ))
+        controller.canvasDidRequestCommitDocument(AnnotationDocument(items: [original]))
+        controller.canvasDidSelectItem(original.id)
+
+        let duplicated = try #require(controller.duplicateSelectedItem())
+        #expect(duplicated.id != original.id)
+        #expect(controller.document.items.count == 2)
+        #expect(controller.selectedItemID == duplicated.id)
+
+        if case let .mosaicRect(dupRect, _, _, autoID) = duplicated.payload {
+            #expect(autoID == nil, "Duplicated mosaicRect should clear autoRedactionID")
+            #expect(dupRect.x > 0.2 && dupRect.y > 0.2)
+        } else {
+            Issue.record("Expected mosaicRect payload")
+        }
+
+        // Near bottom-right corner, duplication reverses offset instead of pushing item off-canvas
+        let cornerText = AnnotationItem(payload: .text(
+            origin: NormalizedPoint(x: 0.90, y: 0.90),
+            text: "Edge",
+            fontSize: 16,
+            isBold: true,
+            color: .red,
+            hasPillBackground: true
+        ))
+        let cornerDup = AnnotationGeometry.duplicating(cornerText, imagePointSize: CGSize(width: 200, height: 150))
+        if case let .text(dupOrigin, _, _, _, _, _) = cornerDup.payload {
+            #expect(dupOrigin.x < 0.90 && dupOrigin.y < 0.90)
+        } else {
+            Issue.record("Expected text payload")
+        }
+
+        // Undo removes duplicate cleanly
+        controller.undo()
+        #expect(controller.document.items.count == 1)
+        controller.redo()
+        #expect(controller.document.items.count == 2)
+
+        // Single-key tool shortcuts & `[` / `]` active size adjustments on canvasView
+        let canvas = try #require(controller.canvasView as? AnnotationCanvasView)
+        let shortcuts: [(String, AnnotationToolKind)] = [
+            ("r", .rectangle),
+            ("o", .ellipse),
+            ("s", .spotlight),
+            ("a", .arrow),
+            ("l", .arrow),
+            ("b", .pencil),
+            ("h", .marker),
+            ("m", .magnifier),
+            ("t", .text),
+            ("n", .serial),
+            ("x", .mosaicRect),
+            ("e", .eraser),
+            ("v", .select)
+        ]
+        for (key, expectedTool) in shortcuts {
+            #expect(canvas.handleUnmodifiedShortcut(chars: key, keyCode: 0, shiftHeld: false))
+            #expect(controller.activeTool == expectedTool, "Key '\(key)' should activate \(expectedTool)")
+            if key == "l" {
+                #expect(controller.currentStyle.arrowHasHead == false, "'L' shortcut should enable straight line mode")
+            } else if key == "a" {
+                #expect(controller.currentStyle.arrowHasHead == true, "'A' shortcut should enable arrowhead mode")
+            }
+        }
+
+        // `[` and `]` adjust active stroke width / font size
+        controller.activeTool = .arrow
+        let initialArrowWidth = controller.currentStyle.lineWidth
+        #expect(canvas.handleUnmodifiedShortcut(chars: "]", keyCode: 30, shiftHeld: false))
+        #expect(controller.currentStyle.lineWidth > initialArrowWidth)
+        #expect(canvas.handleUnmodifiedShortcut(chars: "[", keyCode: 33, shiftHeld: false))
+        #expect(abs(controller.currentStyle.lineWidth - initialArrowWidth) < 0.001)
+
+        // NSColorPanel window level raises above .screenSaver when hosted inside screenSaver overlay
+        let dummyPanel = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: true
+        )
+        dummyPanel.level = .screenSaver
+        let resolvedOverlayLevel = AnnotationSessionController.resolvedColorPanelLevel(for: dummyPanel)
+        #expect(resolvedOverlayLevel.rawValue > NSWindow.Level.screenSaver.rawValue)
+
+        let resolvedNilLevel = AnnotationSessionController.resolvedColorPanelLevel(for: nil)
+        #expect(resolvedNilLevel.rawValue >= NSWindow.Level.floating.rawValue)
     }
 }

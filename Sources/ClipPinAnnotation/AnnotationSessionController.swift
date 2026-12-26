@@ -120,6 +120,9 @@ public final class AnnotationSessionController: NSObject {
         if let panel = attachedColorPanel {
             panel.setTarget(nil)
             panel.setAction(nil)
+            if panel.level.rawValue > NSWindow.Level.floating.rawValue {
+                panel.level = .floating
+            }
         }
     }
 
@@ -146,6 +149,10 @@ public final class AnnotationSessionController: NSObject {
 
     public func deselectOrStepBack() -> Bool {
         if internalCanvasView.isEditingText {
+            // If Chinese Pinyin IME marked text is currently active, cancel only the marked composition!
+            if internalCanvasView.discardMarkedTextIfNeeded() {
+                return true
+            }
             internalCanvasView.commitTextEditor()
             return true
         }
@@ -182,6 +189,64 @@ public final class AnnotationSessionController: NSObject {
         guard let next = redoStack.popLast() else { return }
         undoStack.append(document)
         document = next
+    }
+
+    @discardableResult
+    public func deleteSelectedItem() -> Bool {
+        guard let selID = selectedItemID,
+              let idx = document.items.firstIndex(where: { $0.id == selID }) else { return false }
+        var doc = document
+        doc.items.remove(at: idx)
+        selectedItemID = nil
+        commitDocument(doc)
+        return true
+    }
+
+    @discardableResult
+    public func duplicateSelectedItem() -> AnnotationItem? {
+        guard let selID = selectedItemID,
+              let original = document.items.first(where: { $0.id == selID }) else {
+            return nil
+        }
+        let duplicated = AnnotationGeometry.duplicating(
+            original,
+            imagePointSize: imagePointSize
+        )
+        var doc = document
+        doc.items.append(duplicated)
+        commitDocument(doc)
+        selectedItemID = duplicated.id
+        internalCanvasView.needsDisplay = true
+        internalToolbarView.updateState()
+        return duplicated
+    }
+
+    /// Adjusts active stroke width, font size, serial badge radius, or mosaic strength via `[` / `]`.
+    public func adjustActiveSize(deltaSteps: Int) {
+        guard deltaSteps != 0 else { return }
+        let stepSign = Double(deltaSteps)
+        let targetTool = styleToolKey(for: activeTool, selectedItem: selectedItem)
+
+        switch targetTool {
+        case .text:
+            applyStyleMutation { $0.fontSize = min(max($0.fontSize + stepSign * 2.0, 10.0), 72.0) }
+        case .watermark:
+            applyStyleMutation { $0.watermarkFontSize = min(max($0.watermarkFontSize + stepSign * 2.0, 12.0), 64.0) }
+        case .serial:
+            applyStyleMutation { $0.serialRadius = min(max($0.serialRadius + stepSign * 1.5, 9.0), 36.0) }
+        case .mosaicBrush:
+            applyStyleMutation { $0.mosaicBrushWidth = min(max($0.mosaicBrushWidth + stepSign * 3.0, 8.0), 56.0) }
+        case .mosaicRect, .autoMosaic:
+            applyStyleMutation { $0.mosaicStrength = min(max($0.mosaicStrength + stepSign * 2.0, 4.0), 44.0) }
+        case .spotlight:
+            applyStyleMutation { $0.spotlightOpacity = min(max($0.spotlightOpacity + stepSign * 0.06, 0.15), 0.85) }
+        case .marker:
+            applyStyleMutation { $0.lineWidth = min(max($0.lineWidth + stepSign * 2.0, 4.0), 36.0) }
+        case .rectangle, .ellipse, .arrow, .polyline, .pencil, .magnifier:
+            applyStyleMutation { $0.lineWidth = min(max($0.lineWidth + stepSign * 1.0, 1.0), 24.0) }
+        case .select, .eraser:
+            break
+        }
     }
 
     public func renderCompositeCGImage() -> CGImage {
@@ -327,7 +392,7 @@ public final class AnnotationSessionController: NSObject {
                 item.payload = .polyline(points: points, color: updated.color, lineWidth: updated.lineWidth, hasArrowhead: updated.polylineHasHead)
             case let .stroke(points, isMarker, _, _):
                 item.payload = .stroke(points: points, isMarker: isMarker, color: updated.color, lineWidth: updated.lineWidth)
-            case let .magnifier(src, srcR, lens, _, _, _, _, borderWidth):
+            case let .magnifier(src, srcR, lens, _, _, _, _, _):
                 let newLensR = min(max(srcR * updated.magnifierZoom * 0.72, 0.08), 0.35)
                 item.payload = .magnifier(
                     sourceCenter: src,
@@ -337,7 +402,7 @@ public final class AnnotationSessionController: NSObject {
                     zoom: updated.magnifierZoom,
                     shape: updated.magnifierShape,
                     borderColor: updated.color,
-                    borderWidth: borderWidth
+                    borderWidth: updated.lineWidth
                 )
             case let .text(origin, text, _, _, _, _):
                 item.payload = .text(origin: origin, text: text, fontSize: updated.fontSize, isBold: updated.isBold, color: updated.color, hasPillBackground: updated.textPillBackground)
@@ -430,6 +495,11 @@ public final class AnnotationSessionController: NSObject {
     func setAutoMosaicBoxesForTesting(_ boxes: [AutoMosaicTextBox]) {
         autoMosaicBoxes = boxes
         hasDetectedAutoMosaicForCurrentImage = true
+    }
+
+    static func resolvedColorPanelLevel(for senderWindow: NSWindow?) -> NSWindow.Level {
+        let senderRaw = senderWindow?.level.rawValue ?? 0
+        return NSWindow.Level(rawValue: max(senderRaw + 1, NSWindow.Level.floating.rawValue))
     }
 
     private func ensureAutoMosaicDetection() {
@@ -589,6 +659,26 @@ extension AnnotationSessionController: AnnotationCanvasDelegate {
     func canvasDidRequestRefreshToolbar() {
         internalToolbarView.updateState()
     }
+
+    func canvasDidSelectShortcutTool(_ tool: AnnotationToolKind, lineMode: Bool?) {
+        if let lineMode, tool == .arrow {
+            _ = styleStore.update(for: .arrow) { $0.arrowHasHead = !lineMode }
+        }
+        activeTool = tool
+        internalToolbarView.updateState()
+    }
+
+    func canvasDidAdjustActiveSize(deltaSteps: Int) {
+        adjustActiveSize(deltaSteps: deltaSteps)
+    }
+
+    func canvasDidDeleteSelectedItem() -> Bool {
+        deleteSelectedItem()
+    }
+
+    func canvasDidDuplicateSelectedItem() -> Bool {
+        duplicateSelectedItem() != nil
+    }
 }
 
 // MARK: - AnnotationToolbarDelegate
@@ -601,30 +691,40 @@ extension AnnotationSessionController: AnnotationToolbarDelegate {
 
     var autoMosaicStatusText: String {
         if isDetectingAutoMosaic {
-            return "正在识别文字…"
+            return "识别中…"
         }
         if let autoMosaicErrorText, !autoMosaicErrorText.isEmpty {
             return "识别失败"
         }
         if hasDetectedAutoMosaicForCurrentImage {
-            return autoMosaicBoxes.isEmpty ? "未检测到文字" : "检测到 \(autoMosaicBoxes.count) 处文字"
+            return autoMosaicBoxes.isEmpty ? "无文字" : "\(autoMosaicBoxes.count) 处文字"
         }
         return "待识别"
     }
 
     func toolbarDidSelectTool(_ tool: AnnotationToolKind) {
         activeTool = tool
+        internalCanvasView.focusCanvasIfAppropriate()
     }
 
     func toolbarDidUpdateStyle(_ mutate: (inout AnnotationToolStyle) -> Void) {
         applyStyleMutation(mutate)
+        internalCanvasView.focusCanvasIfAppropriate()
     }
 
-    func toolbarDidClickUndo() { undo() }
-    func toolbarDidClickRedo() { redo() }
+    func toolbarDidClickUndo() {
+        undo()
+        internalCanvasView.focusCanvasIfAppropriate()
+    }
+
+    func toolbarDidClickRedo() {
+        redo()
+        internalCanvasView.focusCanvasIfAppropriate()
+    }
 
     func toolbarDidClickFinishPolyline() {
         _ = internalCanvasView.finishPolylineIfNeeded()
+        internalCanvasView.focusCanvasIfAppropriate()
     }
 
     func toolbarDidClickAutoMosaicAll() {
@@ -651,21 +751,24 @@ extension AnnotationSessionController: AnnotationToolbarDelegate {
         if addedAny {
             commitDocument(doc)
         }
+        internalCanvasView.focusCanvasIfAppropriate()
     }
 
     func toolbarDidClickDeleteSelected() {
-        guard let selID = selectedItemID,
-              let idx = document.items.firstIndex(where: { $0.id == selID }) else { return }
-        var doc = document
-        doc.items.remove(at: idx)
-        selectedItemID = nil
-        commitDocument(doc)
+        _ = deleteSelectedItem()
+        internalCanvasView.focusCanvasIfAppropriate()
+    }
+
+    func toolbarDidClickDuplicateSelected() {
+        _ = duplicateSelectedItem()
+        internalCanvasView.focusCanvasIfAppropriate()
     }
 
     func toolbarDidAdjustSerialNextNumber(delta: Int) {
         var doc = document
         doc.serialNextNumber = max(1, doc.serialNextNumber + delta)
         document = doc
+        internalCanvasView.focusCanvasIfAppropriate()
     }
 
     func toolbarDidToggleWatermarkEnabled(_ enabled: Bool) {
@@ -685,6 +788,7 @@ extension AnnotationSessionController: AnnotationToolbarDelegate {
         }
         doc.watermark = wm
         commitDocument(doc)
+        internalCanvasView.focusCanvasIfAppropriate()
     }
 
     func toolbarDidChangeWatermarkText(_ text: String) {
@@ -706,12 +810,19 @@ extension AnnotationSessionController: AnnotationToolbarDelegate {
 
     func toolbarDidRequestColorPanel(from sender: NSButton) {
         let panel = NSColorPanel.shared
+        panel.showsAlpha = true
+        panel.isContinuous = true
+        panel.hidesOnDeactivate = false
         panel.color = currentStyle.color.nsColor
-        panel.showsAlpha = false
+        panel.level = Self.resolvedColorPanelLevel(for: sender.window)
+        panel.collectionBehavior.insert(.canJoinAllSpaces)
+        panel.collectionBehavior.insert(.fullScreenAuxiliary)
         panel.setTarget(self)
         panel.setAction(#selector(handleColorPanelColorChanged(_:)))
         attachedColorPanel = panel
+        NSApp.activate()
         panel.makeKeyAndOrderFront(sender)
+        panel.orderFrontRegardless()
     }
 
     func toolbarDidChangeLayout() {

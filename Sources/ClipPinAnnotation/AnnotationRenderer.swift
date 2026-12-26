@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import CoreImage
+import CoreText
 import Foundation
 
 /// Detected OCR text line box for AutoMosaic smart redaction.
@@ -17,7 +18,7 @@ public struct AutoMosaicTextBox: Equatable, Sendable {
 }
 
 /// Shared vector + CoreImage renderer used by both the interactive canvas and full-resolution export.
-final class AnnotationRenderer {
+public final class AnnotationRenderer {
     private struct MosaicCacheKey: Hashable {
         let mode: MosaicMode
         let strengthBucket: Int
@@ -28,7 +29,9 @@ final class AnnotationRenderer {
     private var mosaicCacheOrder: [MosaicCacheKey] = []
     private let maxCachedMosaicEntries = 4
 
-    func clearCaches() {
+    public init() {}
+
+    public func clearCaches() {
         mosaicCache.removeAll()
         mosaicCacheOrder.removeAll()
         ciContext?.clearCaches()
@@ -40,7 +43,7 @@ final class AnnotationRenderer {
     }
 
     /// Renders `baseImage` + `document` at exact `baseImage.width × baseImage.height` native resolution.
-    func renderCompositeCGImage(
+    public func renderCompositeCGImage(
         baseImage: CGImage,
         dpiScale: CGFloat,
         document: AnnotationDocument
@@ -124,7 +127,14 @@ final class AnnotationRenderer {
         for item in allItems {
             switch item.payload {
             case .mosaicRect, .mosaicBrush:
-                drawMosaicItem(item, baseImage: baseImage, in: ctx, targetSize: targetSize, unitScale: unitScale, nativeDPI: nativeDPI(baseImage: baseImage, imagePointSize: imagePointSize))
+                drawMosaicItem(
+                    item,
+                    baseImage: baseImage,
+                    in: ctx,
+                    targetSize: targetSize,
+                    unitScale: unitScale,
+                    nativeDPI: nativeDPI(baseImage: baseImage, imagePointSize: imagePointSize)
+                )
             default:
                 break
             }
@@ -210,22 +220,21 @@ final class AnnotationRenderer {
                 targetSize: targetSize,
                 unitScale: unitScale
             )
-            // Small vertex dots for clarity while clicking segments
             ctx.saveGState()
             for pt in inProgressPolylinePoints {
                 let p = pt.cgPoint(in: targetSize)
-                let r = max(3.0, 3.5 * unitScale)
+                let r = max(3.2, 3.6 * unitScale)
                 ctx.setFillColor(NSColor.white.cgColor)
                 ctx.fillEllipse(in: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2))
                 ctx.setStrokeColor(style.color.cgColor)
-                ctx.setLineWidth(max(1.2, 1.5 * unitScale))
+                ctx.setLineWidth(max(1.3, 1.5 * unitScale))
                 ctx.strokeEllipse(in: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2))
             }
             ctx.restoreGState()
         }
     }
 
-    /// Renders interactive selection outline and handles (on-screen only).
+    /// Renders interactive selection outline and crisp `7.5pt` white circular handles (on-screen only).
     func drawSelectionOverlay(
         for item: AnnotationItem,
         in ctx: CGContext,
@@ -233,30 +242,97 @@ final class AnnotationRenderer {
         imagePointSize: CGSize,
         unitScale: CGFloat
     ) {
-        let boundsPt = AnnotationGeometry.itemBoundsPoints(item, imagePointSize: imagePointSize)
-        let scaledBounds = CGRect(
-            x: boundsPt.origin.x * unitScale,
-            y: boundsPt.origin.y * unitScale,
-            width: boundsPt.width * unitScale,
-            height: boundsPt.height * unitScale
-        )
-
+        let accent = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? NSColor.systemBlue
         ctx.saveGState()
-        ctx.setStrokeColor(NSColor.controlAccentColor.withAlphaComponent(0.9).cgColor)
-        ctx.setLineWidth(1.25)
-        ctx.setLineDash(phase: 0, lengths: [4, 3])
-        ctx.stroke(scaledBounds.insetBy(dx: -3, dy: -3))
-        ctx.setLineDash(phase: 0, lengths: [])
 
+        switch item.payload {
+        case let .arrow(start, end, _, _, _):
+            let p0 = start.cgPoint(in: targetSize)
+            let p1 = end.cgPoint(in: targetSize)
+            ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.65).cgColor)
+            ctx.setLineWidth(2.0)
+            ctx.move(to: p0)
+            ctx.addLine(to: p1)
+            ctx.strokePath()
+            ctx.setStrokeColor(accent.withAlphaComponent(0.92).cgColor)
+            ctx.setLineWidth(1.15)
+            ctx.setLineDash(phase: 0, lengths: [4, 2.5])
+            ctx.move(to: p0)
+            ctx.addLine(to: p1)
+            ctx.strokePath()
+            ctx.setLineDash(phase: 0, lengths: [])
+
+        case let .polyline(points, _, _, _):
+            if points.count >= 2 {
+                let pts = points.map { $0.cgPoint(in: targetSize) }
+                ctx.setStrokeColor(accent.withAlphaComponent(0.85).cgColor)
+                ctx.setLineWidth(1.15)
+                ctx.setLineDash(phase: 0, lengths: [4, 2.5])
+                ctx.move(to: pts[0])
+                for p in pts.dropFirst() { ctx.addLine(to: p) }
+                ctx.strokePath()
+                ctx.setLineDash(phase: 0, lengths: [])
+            }
+
+        case .magnifier:
+            // Magnifier has dedicated source & lens rings; render clean radius guide whiskers to handles.
+            let minDim = min(targetSize.width, targetSize.height)
+            if case let .magnifier(src, srcR, lens, lensR, _, _, _, _) = item.payload {
+                let sc = src.cgPoint(in: targetSize)
+                let lc = lens.cgPoint(in: targetSize)
+                let sr = CGFloat(srcR) * minDim
+                let lr = CGFloat(lensR) * minDim
+                ctx.setStrokeColor(accent.withAlphaComponent(0.75).cgColor)
+                ctx.setLineWidth(1.1)
+                ctx.setLineDash(phase: 0, lengths: [3, 2.5])
+                ctx.strokeEllipse(in: CGRect(x: sc.x - sr - 2, y: sc.y - sr - 2, width: (sr + 2) * 2, height: (sr + 2) * 2))
+                ctx.strokeEllipse(in: CGRect(x: lc.x - lr - 3, y: lc.y - lr - 3, width: (lr + 3) * 2, height: (lr + 3) * 2))
+                ctx.setLineDash(phase: 0, lengths: [])
+            }
+
+        default:
+            let boundsPt = AnnotationGeometry.itemBoundsPoints(item, imagePointSize: imagePointSize)
+            let scaledBounds = CGRect(
+                x: boundsPt.origin.x * unitScale,
+                y: boundsPt.origin.y * unitScale,
+                width: boundsPt.width * unitScale,
+                height: boundsPt.height * unitScale
+            ).insetBy(dx: -2.5, dy: -2.5)
+            let framePath = CGPath(roundedRect: scaledBounds, cornerWidth: 3.5, cornerHeight: 3.5, transform: nil)
+
+            ctx.addPath(framePath)
+            ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.55).cgColor)
+            ctx.setLineWidth(2.1)
+            ctx.strokePath()
+
+            ctx.addPath(framePath)
+            ctx.setStrokeColor(accent.withAlphaComponent(0.95).cgColor)
+            ctx.setLineWidth(1.2)
+            ctx.setLineDash(phase: 0, lengths: [4.5, 2.8])
+            ctx.strokePath()
+            ctx.setLineDash(phase: 0, lengths: [])
+        }
+
+        // Crisp 7.5pt circular white handles with controlAccentColor border and soft drop shadow
         for (kind, pt) in AnnotationGeometry.handles(for: item, imagePointSize: imagePointSize) {
             let viewPt = CGPoint(x: pt.x * unitScale, y: pt.y * unitScale)
             let isSecondaryHandle = (kind == .magnifierSourceRadius || kind == .magnifierLensRadius)
-            let r: CGFloat = isSecondaryHandle ? 4.5 : 5.0
-            let circle = CGRect(x: viewPt.x - r, y: viewPt.y - r, width: r * 2, height: r * 2)
-            ctx.setFillColor(isSecondaryHandle ? NSColor.systemOrange.cgColor : NSColor.white.cgColor)
+            let diameter: CGFloat = isSecondaryHandle ? 6.8 : 7.5
+            let r = diameter * 0.5
+            let circle = CGRect(x: viewPt.x - r, y: viewPt.y - r, width: diameter, height: diameter)
+
+            ctx.saveGState()
+            ctx.setShadow(
+                offset: CGSize(width: 0, height: 1.0),
+                blur: 2.6,
+                color: NSColor.black.withAlphaComponent(0.32).cgColor
+            )
+            ctx.setFillColor((isSecondaryHandle ? NSColor.systemOrange : NSColor.white).cgColor)
             ctx.fillEllipse(in: circle)
-            ctx.setStrokeColor(NSColor.controlAccentColor.cgColor)
-            ctx.setLineWidth(1.6)
+            ctx.restoreGState()
+
+            ctx.setStrokeColor(accent.cgColor)
+            ctx.setLineWidth(1.55)
             ctx.strokeEllipse(in: circle)
         }
         ctx.restoreGState()
@@ -275,20 +351,20 @@ final class AnnotationRenderer {
             let rect = box.rect.cgRect(in: targetSize).insetBy(dx: -2, dy: -1)
             let isRedacted = redactedIDs.contains(box.id)
             let isHovered = (hoveredID == box.id)
-            let path = CGPath(roundedRect: rect, cornerWidth: 3, cornerHeight: 3, transform: nil)
+            let path = CGPath(roundedRect: rect, cornerWidth: 3.5, cornerHeight: 3.5, transform: nil)
 
             if isRedacted {
-                ctx.setStrokeColor(NSColor.systemGreen.withAlphaComponent(isHovered ? 0.95 : 0.75).cgColor)
-                ctx.setLineWidth(isHovered ? 2.0 : 1.2)
+                ctx.setStrokeColor(NSColor.systemGreen.withAlphaComponent(isHovered ? 0.95 : 0.78).cgColor)
+                ctx.setLineWidth(isHovered ? 2.0 : 1.25)
                 ctx.addPath(path)
                 ctx.strokePath()
             } else {
-                ctx.setFillColor(NSColor.systemOrange.withAlphaComponent(isHovered ? 0.25 : 0.08).cgColor)
+                ctx.setFillColor(NSColor.systemOrange.withAlphaComponent(isHovered ? 0.25 : 0.09).cgColor)
                 ctx.addPath(path)
                 ctx.fillPath()
-                ctx.setStrokeColor(NSColor.systemOrange.withAlphaComponent(isHovered ? 0.95 : 0.65).cgColor)
-                ctx.setLineWidth(isHovered ? 1.8 : 1.0)
-                ctx.setLineDash(phase: 0, lengths: [3, 2])
+                ctx.setStrokeColor(NSColor.systemOrange.withAlphaComponent(isHovered ? 0.95 : 0.68).cgColor)
+                ctx.setLineWidth(isHovered ? 1.8 : 1.05)
+                ctx.setLineDash(phase: 0, lengths: [3.5, 2.2])
                 ctx.addPath(path)
                 ctx.strokePath()
                 ctx.setLineDash(phase: 0, lengths: [])
@@ -303,12 +379,37 @@ final class AnnotationRenderer {
         max(1.0, CGFloat(baseImage.width) / max(imagePointSize.width, 1.0))
     }
 
+    private func colorLuminance(_ color: AnnotationColor) -> Double {
+        0.299 * color.red + 0.587 * color.green + 0.114 * color.blue
+    }
+
+    private func applyAdaptiveCalloutShadow(
+        for color: AnnotationColor,
+        in ctx: CGContext,
+        unitScale: CGFloat,
+        elevation: CGFloat = 1.0
+    ) {
+        let lum = colorLuminance(color)
+        // Bright colors (white, yellow) need a slightly crisper dark shadow halo so they pop on white UI screenshots.
+        let alpha: CGFloat = lum > 0.74 ? 0.40 : (lum > 0.45 ? 0.30 : 0.24)
+        ctx.setShadow(
+            offset: CGSize(width: 0, height: 1.2 * elevation * unitScale),
+            blur: max(2.0, 3.2 * elevation * unitScale),
+            color: NSColor.black.withAlphaComponent(alpha).cgColor
+        )
+    }
+
     private func drawCGImageUpright(_ image: CGImage, in rect: CGRect, context: CGContext) {
         context.saveGState()
         context.translateBy(x: rect.minX, y: rect.maxY)
         context.scaleBy(x: 1, y: -1)
         context.draw(image, in: CGRect(origin: .zero, size: rect.size))
         context.restoreGState()
+    }
+
+    private func smoothSpotlightCornerRadius(for rect: CGRect, unitScale: CGFloat) -> CGFloat {
+        let minSide = min(rect.width, rect.height)
+        return min(max(5.0 * unitScale, minSide * 0.11), minSide * 0.30, 18.0 * unitScale)
     }
 
     private func drawShape(
@@ -330,7 +431,7 @@ final class AnnotationRenderer {
         switch kind {
         case .rectangle:
             if isRounded {
-                let rad = min(max(4.0, 8.0 * unitScale), min(r.width, r.height) * 0.28)
+                let rad = min(max(4.5, 8.5 * unitScale), min(r.width, r.height) * 0.26)
                 path = CGPath(roundedRect: r, cornerWidth: rad, cornerHeight: rad, transform: nil)
             } else {
                 path = CGPath(rect: r, transform: nil)
@@ -339,6 +440,7 @@ final class AnnotationRenderer {
             path = CGPath(ellipseIn: r, transform: nil)
         }
 
+        applyAdaptiveCalloutShadow(for: color, in: ctx, unitScale: unitScale, elevation: 0.9)
         if isFilled {
             ctx.setFillColor(color.cgColor)
             ctx.addPath(path)
@@ -367,7 +469,7 @@ final class AnnotationRenderer {
             let r = rect.cgRect(in: targetSize)
             guard r.width > 1 && r.height > 1 else { continue }
             if isRounded {
-                let rad = min(max(4.0, 8.0 * unitScale), min(r.width, r.height) * 0.25)
+                let rad = smoothSpotlightCornerRadius(for: r, unitScale: unitScale)
                 compound.addRoundedRect(in: r, cornerWidth: rad, cornerHeight: rad)
             } else {
                 compound.addRect(r)
@@ -377,20 +479,31 @@ final class AnnotationRenderer {
         ctx.setFillColor(first.1.withAlpha(first.2).cgColor)
         ctx.fillPath(using: .evenOdd)
 
-        // Subtle crisp outline around each spotlight window
+        // Dual-rim highlight around each spotlight cutout (subtle outer dark separation + crisp inner white rim)
         for (rect, _, _, isRounded) in cutouts {
             let r = rect.cgRect(in: targetSize)
             guard r.width > 1 && r.height > 1 else { continue }
-            let outline: CGPath
+
+            let outerRect = r.insetBy(dx: -0.6 * unitScale, dy: -0.6 * unitScale)
+            let outerPath: CGPath
+            let innerPath: CGPath
             if isRounded {
-                let rad = min(max(4.0, 8.0 * unitScale), min(r.width, r.height) * 0.25)
-                outline = CGPath(roundedRect: r, cornerWidth: rad, cornerHeight: rad, transform: nil)
+                let rad = smoothSpotlightCornerRadius(for: r, unitScale: unitScale)
+                outerPath = CGPath(roundedRect: outerRect, cornerWidth: rad + 0.6 * unitScale, cornerHeight: rad + 0.6 * unitScale, transform: nil)
+                innerPath = CGPath(roundedRect: r, cornerWidth: rad, cornerHeight: rad, transform: nil)
             } else {
-                outline = CGPath(rect: r, transform: nil)
+                outerPath = CGPath(rect: outerRect, transform: nil)
+                innerPath = CGPath(rect: r, transform: nil)
             }
-            ctx.addPath(outline)
-            ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.35).cgColor)
-            ctx.setLineWidth(max(1.0, 1.0 * unitScale))
+
+            ctx.addPath(outerPath)
+            ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.26).cgColor)
+            ctx.setLineWidth(max(0.8, 1.0 * unitScale))
+            ctx.strokePath()
+
+            ctx.addPath(innerPath)
+            ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.54).cgColor)
+            ctx.setLineWidth(max(1.0, 1.15 * unitScale))
             ctx.strokePath()
         }
         ctx.restoreGState()
@@ -410,7 +523,7 @@ final class AnnotationRenderer {
         ctx.saveGState()
         let path: CGPath
         if isRounded {
-            let rad = min(max(3.0, 6.0 * unitScale), min(r.width, r.height) * 0.25)
+            let rad = smoothSpotlightCornerRadius(for: r, unitScale: unitScale) * 0.7
             path = CGPath(roundedRect: r, cornerWidth: rad, cornerHeight: rad, transform: nil)
         } else {
             path = CGPath(rect: r, transform: nil)
@@ -438,8 +551,11 @@ final class AnnotationRenderer {
         guard length >= 1.5 else { return }
 
         let strokeW = max(1.5, CGFloat(lineWidth) * unitScale)
+        let lum = colorLuminance(color)
 
         ctx.saveGState()
+        applyAdaptiveCalloutShadow(for: color, in: ctx, unitScale: unitScale, elevation: 1.05)
+
         if !hasArrowhead {
             ctx.setStrokeColor(color.cgColor)
             ctx.setLineWidth(strokeW)
@@ -451,33 +567,27 @@ final class AnnotationRenderer {
             return
         }
 
-        // Proportional tapered PixPin-style arrow polygon
-        let angle = atan2(p1.y - p0.y, p1.x - p0.x)
-        let headLength = min(length * 0.6, max(12.0 * unitScale, strokeW * 4.4))
-        let headHalfWidth = headLength * 0.56
-        let neckHalfWidth = max(strokeW * 0.55, headHalfWidth * 0.30)
-        let tailHalfWidth = max(0.8 * unitScale, strokeW * 0.22)
-        let neckBack = headLength * 0.74
-
-        let ux = cos(angle), uy = sin(angle)
-        let nx = -uy, ny = ux
-
-        let neckCenter = CGPoint(x: p1.x - ux * neckBack, y: p1.y - uy * neckBack)
-        let headBaseCenter = CGPoint(x: p1.x - ux * headLength, y: p1.y - uy * headLength)
-
-        let path = CGMutablePath()
-        path.move(to: CGPoint(x: p0.x + nx * tailHalfWidth, y: p0.y + ny * tailHalfWidth))
-        path.addLine(to: CGPoint(x: neckCenter.x + nx * neckHalfWidth, y: neckCenter.y + ny * neckHalfWidth))
-        path.addLine(to: CGPoint(x: headBaseCenter.x + nx * headHalfWidth, y: headBaseCenter.y + ny * headHalfWidth))
-        path.addLine(to: p1)
-        path.addLine(to: CGPoint(x: headBaseCenter.x - nx * headHalfWidth, y: headBaseCenter.y - ny * headHalfWidth))
-        path.addLine(to: CGPoint(x: neckCenter.x - nx * neckHalfWidth, y: neckCenter.y - ny * neckHalfWidth))
-        path.addLine(to: CGPoint(x: p0.x - nx * tailHalfWidth, y: p0.y - ny * tailHalfWidth))
-        path.closeSubpath()
+        let arrowPath = AnnotationGeometry.taperedArrowPolygon(
+            start: p0,
+            end: p1,
+            lineWidth: lineWidth,
+            unitScale: unitScale
+        )
 
         ctx.setFillColor(color.cgColor)
-        ctx.addPath(path)
+        ctx.addPath(arrowPath)
         ctx.fillPath()
+
+        // Crisp hairline contrast rim for high-luminance arrows (white / bright yellow) so edges stay razor-sharp
+        if lum > 0.78 {
+            ctx.setShadow(offset: .zero, blur: 0, color: nil)
+            ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.18).cgColor)
+            ctx.setLineWidth(max(0.5, 0.65 * unitScale))
+            ctx.setLineJoin(.round)
+            ctx.addPath(arrowPath)
+            ctx.strokePath()
+        }
+
         ctx.restoreGState()
     }
 
@@ -494,29 +604,28 @@ final class AnnotationRenderer {
         let cgPts = points.map { $0.cgPoint(in: targetSize) }
         let strokeW = max(1.5, CGFloat(lineWidth) * unitScale)
 
+        let barbedHead: (headPath: CGPath, shaftEnd: CGPoint)?
+        if hasArrowhead {
+            barbedHead = AnnotationGeometry.barbedArrowheadPolygon(
+                from: cgPts[cgPts.count - 2],
+                to: cgPts[cgPts.count - 1],
+                lineWidth: lineWidth,
+                unitScale: unitScale
+            )
+        } else {
+            barbedHead = nil
+        }
+
         ctx.saveGState()
+        applyAdaptiveCalloutShadow(for: color, in: ctx, unitScale: unitScale, elevation: 1.0)
+        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+
         ctx.setStrokeColor(color.cgColor)
         ctx.setLineWidth(strokeW)
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
 
-        let bodyEnd: CGPoint
-        if hasArrowhead {
-            let pPrev = cgPts[cgPts.count - 2]
-            let pLast = cgPts[cgPts.count - 1]
-            let segLen = hypot(pLast.x - pPrev.x, pLast.y - pPrev.y)
-            let headLen = min(segLen * 0.65, max(11.0 * unitScale, strokeW * 4.0))
-            if segLen > 2.0 {
-                let ux = (pLast.x - pPrev.x) / segLen
-                let uy = (pLast.y - pPrev.y) / segLen
-                bodyEnd = CGPoint(x: pLast.x - ux * headLen * 0.65, y: pLast.y - uy * headLen * 0.65)
-            } else {
-                bodyEnd = pLast
-            }
-        } else {
-            bodyEnd = cgPts[cgPts.count - 1]
-        }
-
+        let bodyEnd = barbedHead?.shaftEnd ?? cgPts[cgPts.count - 1]
         ctx.move(to: cgPts[0])
         for i in 1..<(cgPts.count - 1) {
             ctx.addLine(to: cgPts[i])
@@ -524,27 +633,13 @@ final class AnnotationRenderer {
         ctx.addLine(to: bodyEnd)
         ctx.strokePath()
 
-        if hasArrowhead {
-            let pPrev = cgPts[cgPts.count - 2]
-            let pLast = cgPts[cgPts.count - 1]
-            let segLen = hypot(pLast.x - pPrev.x, pLast.y - pPrev.y)
-            if segLen > 2.0 {
-                let angle = atan2(pLast.y - pPrev.y, pLast.x - pPrev.x)
-                let headLen = min(segLen * 0.65, max(11.0 * unitScale, strokeW * 4.0))
-                let headHalfW = headLen * 0.56
-                let ux = cos(angle), uy = sin(angle)
-                let nx = -uy, ny = ux
-                let baseCenter = CGPoint(x: pLast.x - ux * headLen, y: pLast.y - uy * headLen)
-                let head = CGMutablePath()
-                head.move(to: pLast)
-                head.addLine(to: CGPoint(x: baseCenter.x + nx * headHalfW, y: baseCenter.y + ny * headHalfW))
-                head.addLine(to: CGPoint(x: baseCenter.x - nx * headHalfW, y: baseCenter.y - ny * headHalfW))
-                head.closeSubpath()
-                ctx.setFillColor(color.cgColor)
-                ctx.addPath(head)
-                ctx.fillPath()
-            }
+        if let barbedHead {
+            ctx.setFillColor(color.cgColor)
+            ctx.addPath(barbedHead.headPath)
+            ctx.fillPath()
         }
+
+        ctx.endTransparencyLayer()
         ctx.restoreGState()
     }
 
@@ -587,7 +682,10 @@ final class AnnotationRenderer {
         let path = smoothPath(for: cgPts)
 
         ctx.saveGState()
-        let drawColor = isMarker ? color.withAlpha(0.42) : color
+        if !isMarker {
+            applyAdaptiveCalloutShadow(for: color, in: ctx, unitScale: unitScale, elevation: 0.7)
+        }
+        let drawColor = isMarker ? color.withAlpha(0.40) : color
         ctx.setStrokeColor(drawColor.cgColor)
         ctx.setLineWidth(max(1.0, CGFloat(lineWidth) * unitScale))
         ctx.setLineCap(isMarker ? .butt : .round)
@@ -616,14 +714,16 @@ final class AnnotationRenderer {
         let sr = max(6.0, CGFloat(sourceRadiusRatio) * minDim)
         let lc = lensCenter.cgPoint(in: targetSize)
         let lr = max(14.0, CGFloat(lensRadiusRatio) * minDim)
-        let strokeW = max(1.5, CGFloat(borderWidth) * unitScale)
+        let strokeW = max(1.8 * unitScale, CGFloat(borderWidth) * unitScale)
 
         let srcRectTarget = CGRect(x: sc.x - sr, y: sc.y - sr, width: sr * 2, height: sr * 2)
         let lensRectTarget = CGRect(x: lc.x - lr, y: lc.y - lr, width: lr * 2, height: lr * 2)
+        let lensCorner = min(10.0 * unitScale, lr * 0.28)
+        let srcCorner = min(5.0 * unitScale, sr * 0.28)
 
         ctx.saveGState()
 
-        // Connecting leader line between source edge and lens edge
+        // Connecting leader line between source edge and lens edge with crisp contrast halo
         let dx = lc.x - sc.x
         let dy = lc.y - sc.y
         let dist = hypot(dx, dy)
@@ -631,39 +731,51 @@ final class AnnotationRenderer {
             let ux = dx / dist, uy = dy / dist
             let pA = CGPoint(x: sc.x + ux * sr, y: sc.y + uy * sr)
             let pB = CGPoint(x: lc.x - ux * lr, y: lc.y - uy * lr)
-            ctx.setStrokeColor(borderColor.withAlpha(0.85).cgColor)
-            ctx.setLineWidth(max(1.2, 1.8 * unitScale))
+
+            ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.32).cgColor)
+            ctx.setLineWidth(max(2.2, 2.8 * unitScale))
+            ctx.setLineCap(.round)
+            ctx.move(to: pA)
+            ctx.addLine(to: pB)
+            ctx.strokePath()
+
+            ctx.setStrokeColor(borderColor.withAlpha(0.92).cgColor)
+            ctx.setLineWidth(max(1.3, 1.8 * unitScale))
             ctx.move(to: pA)
             ctx.addLine(to: pB)
             ctx.strokePath()
         }
 
-        // Source indicator ring/box
+        // Source indicator dual-ring reticle
         let srcPath: CGPath = (shape == .circle)
             ? CGPath(ellipseIn: srcRectTarget, transform: nil)
-            : CGPath(roundedRect: srcRectTarget, cornerWidth: 4 * unitScale, cornerHeight: 4 * unitScale, transform: nil)
+            : CGPath(roundedRect: srcRectTarget, cornerWidth: srcCorner, cornerHeight: srcCorner, transform: nil)
         ctx.addPath(srcPath)
         ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.45).cgColor)
-        ctx.setLineWidth(max(2.0, 2.5 * unitScale))
+        ctx.setLineWidth(max(2.2, 2.8 * unitScale))
         ctx.strokePath()
         ctx.addPath(srcPath)
         ctx.setStrokeColor(borderColor.cgColor)
-        ctx.setLineWidth(max(1.2, 1.5 * unitScale))
+        ctx.setLineWidth(max(1.3, 1.6 * unitScale))
         ctx.strokePath()
 
-        // Magnified lens with shadow
+        // Realistic loupe lens with soft elevation drop shadow
         let lensPath: CGPath = (shape == .circle)
             ? CGPath(ellipseIn: lensRectTarget, transform: nil)
-            : CGPath(roundedRect: lensRectTarget, cornerWidth: 8 * unitScale, cornerHeight: 8 * unitScale, transform: nil)
+            : CGPath(roundedRect: lensRectTarget, cornerWidth: lensCorner, cornerHeight: lensCorner, transform: nil)
 
         ctx.saveGState()
-        ctx.setShadow(offset: CGSize(width: 0, height: 3 * unitScale), blur: 10 * unitScale, color: NSColor.black.withAlphaComponent(0.35).cgColor)
+        ctx.setShadow(
+            offset: CGSize(width: 0, height: 4.0 * unitScale),
+            blur: 13.0 * unitScale,
+            color: NSColor.black.withAlphaComponent(0.38).cgColor
+        )
         ctx.addPath(lensPath)
         ctx.setFillColor(NSColor.white.cgColor)
         ctx.fillPath()
         ctx.restoreGState()
 
-        // Sample source crop from full-res baseImage (top-left origin matches CGImage.cropping!)
+        // Sample source crop from full-res baseImage (top-left origin matches CGImage.cropping)
         let imgW = CGFloat(baseImage.width)
         let imgH = CGFloat(baseImage.height)
         let imgMin = min(imgW, imgH)
@@ -676,7 +788,6 @@ final class AnnotationRenderer {
         ctx.addPath(lensPath)
         ctx.clip()
 
-        // Fill lens backdrop in case crop goes near image edge
         ctx.setFillColor(NSColor(white: 0.14, alpha: 1.0).cgColor)
         ctx.fill(lensRectTarget)
 
@@ -690,7 +801,6 @@ final class AnnotationRenderer {
         let validCrop = rawCrop.intersection(imgBounds).integral
         if !validCrop.isNull && validCrop.width >= 1 && validCrop.height >= 1,
            let cropped = baseImage.cropping(to: validCrop) {
-            // Position cropped subrect precisely inside lensRectTarget if near edge
             let rx = (validCrop.minX - rawCrop.minX) / rawCrop.width
             let ry = (validCrop.minY - rawCrop.minY) / rawCrop.height
             let rw = validCrop.width / rawCrop.width
@@ -701,20 +811,57 @@ final class AnnotationRenderer {
                 width: rw * lensRectTarget.width,
                 height: rh * lensRectTarget.height
             )
-            ctx.interpolationQuality = .high
+            // High clarity zoom: crisp pixel edges at high magnification, smooth vector clarity at 2x
+            ctx.interpolationQuality = clampedZoom >= 3.5 ? .none : .high
             drawCGImageUpright(cropped, in: destRect, context: ctx)
+        }
+
+        // Subtle inner rim vignette/highlight right along the glass perimeter (never altering center pixels)
+        let innerRimInset = strokeW * 0.6 + 0.7 * unitScale
+        let innerRimRect = lensRectTarget.insetBy(dx: innerRimInset, dy: innerRimInset)
+        if innerRimRect.width > 4 && innerRimRect.height > 4 {
+            let innerRimPath: CGPath = (shape == .circle)
+                ? CGPath(ellipseIn: innerRimRect, transform: nil)
+                : CGPath(
+                    roundedRect: innerRimRect,
+                    cornerWidth: max(2.0, lensCorner - innerRimInset),
+                    cornerHeight: max(2.0, lensCorner - innerRimInset),
+                    transform: nil
+                )
+            ctx.addPath(innerRimPath)
+            ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.22).cgColor)
+            ctx.setLineWidth(max(0.8, 1.1 * unitScale))
+            ctx.strokePath()
         }
         ctx.restoreGState()
 
-        // Lens border ring
+        // Dual-ring glass bezel (outer dark contrast hairline + main bezel ring + crisp white specular inner rim)
         ctx.addPath(lensPath)
-        ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.35).cgColor)
-        ctx.setLineWidth(strokeW + 1.5 * unitScale)
+        ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.38).cgColor)
+        ctx.setLineWidth(strokeW + 1.8 * unitScale)
         ctx.strokePath()
+
         ctx.addPath(lensPath)
         ctx.setStrokeColor(borderColor.cgColor)
         ctx.setLineWidth(strokeW)
         ctx.strokePath()
+
+        let specularInset = strokeW * 0.35
+        let specRect = lensRectTarget.insetBy(dx: specularInset, dy: specularInset)
+        if specRect.width > 4 && specRect.height > 4 {
+            let specPath: CGPath = (shape == .circle)
+                ? CGPath(ellipseIn: specRect, transform: nil)
+                : CGPath(
+                    roundedRect: specRect,
+                    cornerWidth: max(2.0, lensCorner - specularInset),
+                    cornerHeight: max(2.0, lensCorner - specularInset),
+                    transform: nil
+                )
+            ctx.addPath(specPath)
+            ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.55).cgColor)
+            ctx.setLineWidth(max(0.6, 0.8 * unitScale))
+            ctx.strokePath()
+        }
 
         ctx.restoreGState()
     }
@@ -739,44 +886,80 @@ final class AnnotationRenderer {
             isBold: isBold,
             color: color.nsColor
         )
-        let maxTextWidth = max(targetSize.width - ptOrigin.x - 4 * unitScale, scaledFontSize * 4)
+        let maxTextWidth = max(targetSize.width - ptOrigin.x - 4.0 * unitScale, scaledFontSize * 4.0)
         let measured = (text as NSString).boundingRect(
             with: CGSize(width: maxTextWidth, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading],
             attributes: attrs
         )
-        let textRect = CGRect(
+        let exactBounds = CGRect(
             x: ptOrigin.x,
             y: ptOrigin.y,
-            width: ceil(measured.width) + 2,
-            height: ceil(measured.height) + 2
+            width: ceil(measured.width),
+            height: ceil(measured.height)
+        )
+        let textDrawRect = CGRect(
+            x: ptOrigin.x,
+            y: ptOrigin.y,
+            width: ceil(measured.width) + 4.0,
+            height: ceil(measured.height) + 2.0
         )
 
         ctx.saveGState()
         if hasPillBackground {
-            let padX = max(6.0 * unitScale, scaledFontSize * 0.4)
-            let padY = max(3.0 * unitScale, scaledFontSize * 0.22)
-            let pillRect = textRect.insetBy(dx: -padX, dy: -padY)
-            let luminance = 0.299 * color.red + 0.587 * color.green + 0.114 * color.blue
-            let bgColor = luminance > 0.6
-                ? NSColor.black.withAlphaComponent(0.72)
-                : NSColor.white.withAlphaComponent(0.88)
-            let pillPath = CGPath(roundedRect: pillRect, cornerWidth: 6 * unitScale, cornerHeight: 6 * unitScale, transform: nil)
+            let baseMetrics = AnnotationGeometry.textPillMetrics(fontSize: CGFloat(fontSize), hasPillBackground: true)
+            let padX = baseMetrics.padX * unitScale
+            let padY = baseMetrics.padY * unitScale
+            let corner = baseMetrics.cornerRadius * unitScale
+            let pillRect = exactBounds.insetBy(dx: -padX, dy: -padY)
+            let luminance = colorLuminance(color)
+            let isDarkPill = luminance > 0.6
+            let bgColor = isDarkPill
+                ? NSColor(calibratedWhite: 0.09, alpha: 0.80)
+                : NSColor.white.withAlphaComponent(0.92)
+            let borderColor = isDarkPill
+                ? NSColor.white.withAlphaComponent(0.18)
+                : NSColor.black.withAlphaComponent(0.12)
+            let pillPath = CGPath(roundedRect: pillRect, cornerWidth: corner, cornerHeight: corner, transform: nil)
+
+            ctx.saveGState()
+            ctx.setShadow(
+                offset: CGSize(width: 0, height: 1.8 * unitScale),
+                blur: 5.0 * unitScale,
+                color: NSColor.black.withAlphaComponent(0.24).cgColor
+            )
             ctx.addPath(pillPath)
             ctx.setFillColor(bgColor.cgColor)
             ctx.fillPath()
+            ctx.restoreGState()
+
+            ctx.addPath(pillPath)
+            ctx.setStrokeColor(borderColor.cgColor)
+            ctx.setLineWidth(max(0.75, 0.9 * unitScale))
+            ctx.strokePath()
+        } else {
+            applyAdaptiveCalloutShadow(for: color, in: ctx, unitScale: unitScale, elevation: 0.85)
         }
 
         let previous = NSGraphicsContext.current
         let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: true)
         NSGraphicsContext.current = nsCtx
         (text as NSString).draw(
-            with: textRect,
+            with: textDrawRect,
             options: [.usesLineFragmentOrigin, .usesFontLeading],
             attributes: attrs
         )
         NSGraphicsContext.current = previous
         ctx.restoreGState()
+    }
+
+    private func roundedBoldFont(size: CGFloat) -> NSFont {
+        let base = NSFont.systemFont(ofSize: size, weight: .bold)
+        if let roundedDesc = base.fontDescriptor.withDesign(.rounded),
+           let rounded = NSFont(descriptor: roundedDesc, size: size) {
+            return rounded
+        }
+        return base
     }
 
     private func drawSerial(
@@ -790,39 +973,87 @@ final class AnnotationRenderer {
         unitScale: CGFloat
     ) {
         let c = center.cgPoint(in: targetSize)
-        let r = max(8.0 * unitScale, CGFloat(radiusPoints) * unitScale)
+        let r = max(8.5 * unitScale, CGFloat(radiusPoints) * unitScale)
         let circle = CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)
 
         ctx.saveGState()
-        ctx.setShadow(offset: CGSize(width: 0, height: 1.5 * unitScale), blur: 4 * unitScale, color: NSColor.black.withAlphaComponent(0.28).cgColor)
         if isFilled {
+            let ringWidth = max(1.6, 1.9 * unitScale)
+            let outerCircle = circle.insetBy(dx: -ringWidth * 0.5, dy: -ringWidth * 0.5)
+
+            // Soft badge drop shadow under white outer ring
+            ctx.saveGState()
+            ctx.setShadow(
+                offset: CGSize(width: 0, height: 1.8 * unitScale),
+                blur: 4.8 * unitScale,
+                color: NSColor.black.withAlphaComponent(0.32).cgColor
+            )
+            ctx.setFillColor(NSColor.white.cgColor)
+            ctx.fillEllipse(in: circle.insetBy(dx: -ringWidth, dy: -ringWidth))
+            ctx.restoreGState()
+
+            // Crisp filled interior + white outer ring
             ctx.setFillColor(color.cgColor)
             ctx.fillEllipse(in: circle)
-            ctx.setShadow(offset: .zero, blur: 0, color: nil)
-            ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.85).cgColor)
-            ctx.setLineWidth(max(1.2, 1.4 * unitScale))
-            ctx.strokeEllipse(in: circle)
+
+            ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.96).cgColor)
+            ctx.setLineWidth(ringWidth)
+            ctx.strokeEllipse(in: outerCircle)
         } else {
-            ctx.setFillColor(NSColor.white.withAlphaComponent(0.92).cgColor)
+            ctx.saveGState()
+            ctx.setShadow(
+                offset: CGSize(width: 0, height: 1.6 * unitScale),
+                blur: 4.2 * unitScale,
+                color: NSColor.black.withAlphaComponent(0.24).cgColor
+            )
+            ctx.setFillColor(NSColor.white.withAlphaComponent(0.95).cgColor)
             ctx.fillEllipse(in: circle)
-            ctx.setShadow(offset: .zero, blur: 0, color: nil)
+            ctx.restoreGState()
+
             ctx.setStrokeColor(color.cgColor)
-            ctx.setLineWidth(max(1.8, 2.4 * unitScale))
+            ctx.setLineWidth(max(1.9, 2.4 * unitScale))
             ctx.strokeEllipse(in: circle)
         }
 
+        // Auto-scaling SF Rounded Bold numeral optically centered via exact CoreText glyph ink bounds
         let label = "\(number)"
-        let fontSize = r * (label.count >= 2 ? 0.92 : 1.12)
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: fontSize, weight: .bold),
-            .foregroundColor: isFilled ? NSColor.white : color.nsColor
-        ]
-        let size = (label as NSString).size(withAttributes: attrs)
-        let drawPt = CGPoint(x: c.x - size.width * 0.5, y: c.y - size.height * 0.5)
-        let previous = NSGraphicsContext.current
-        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
-        (label as NSString).draw(at: drawPt, withAttributes: attrs)
-        NSGraphicsContext.current = previous
+        let scaleRatio: CGFloat
+        switch label.count {
+        case 1: scaleRatio = 1.12
+        case 2: scaleRatio = 0.88
+        default: scaleRatio = 0.68
+        }
+        var fontSize = max(7.0, r * scaleRatio)
+        var font = roundedBoldFont(size: fontSize)
+        let textColor = isFilled
+            ? (colorLuminance(color) > 0.80 ? NSColor(calibratedWhite: 0.10, alpha: 1.0) : NSColor.white)
+            : color.nsColor
+
+        var attrStr = NSAttributedString(
+            string: label,
+            attributes: [.font: font, .foregroundColor: textColor]
+        )
+        var ctLine = CTLineCreateWithAttributedString(attrStr)
+        var glyphBounds = CTLineGetBoundsWithOptions(ctLine, [.useGlyphPathBounds])
+        let maxAllowedWidth = r * 1.48
+        if glyphBounds.width > maxAllowedWidth && glyphBounds.width > 0.1 {
+            fontSize *= (maxAllowedWidth / glyphBounds.width)
+            font = roundedBoldFont(size: fontSize)
+            attrStr = NSAttributedString(
+                string: label,
+                attributes: [.font: font, .foregroundColor: textColor]
+            )
+            ctLine = CTLineCreateWithAttributedString(attrStr)
+            glyphBounds = CTLineGetBoundsWithOptions(ctLine, [.useGlyphPathBounds])
+        }
+
+        ctx.saveGState()
+        ctx.translateBy(x: c.x, y: c.y)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.textPosition = CGPoint(x: -glyphBounds.midX, y: -glyphBounds.midY)
+        CTLineDraw(ctLine, ctx)
+        ctx.restoreGState()
+
         ctx.restoreGState()
     }
 
@@ -885,7 +1116,7 @@ final class AnnotationRenderer {
             guard r.width > 1 && r.height > 1 else { return }
             mode = m
             strength = s
-            clipPath = CGPath(roundedRect: r, cornerWidth: 2 * unitScale, cornerHeight: 2 * unitScale, transform: nil)
+            clipPath = CGPath(roundedRect: r, cornerWidth: 2.5 * unitScale, cornerHeight: 2.5 * unitScale, transform: nil)
         case let .mosaicBrush(points, m, s, brushWidth):
             guard !points.isEmpty else { return }
             mode = m
