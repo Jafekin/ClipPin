@@ -198,7 +198,6 @@ enum DemoPreviewHelper {
             NSApp.activate(ignoringOtherApps: true)
             waitUntilAppActive(maxSeconds: 0.6)
 
-            let demoRecords = buildRichDemoRecords()
             let canUseScreenCapture = CGPreflightScreenCaptureAccess()
             var generatedFiles: [String] = []
 
@@ -207,7 +206,7 @@ enum DemoPreviewHelper {
                 ("dark", .darkAqua)
             ]
 
-            // 1. Settings Window — All 4 Native NSToolbar Tabs (Light & Dark)
+            // 1. Settings Window — All 4 Native NSToolbar Tabs (Light & Dark, captured before allocating demo images)
             let tabSnapshots: [(name: String, tab: SettingsTab)] = [
                 ("settings_about", .about),
                 ("settings_hotkeys", .hotkeys),
@@ -217,9 +216,18 @@ enum DemoPreviewHelper {
             for entry in tabSnapshots {
                 autoreleasepool {
                     settingsController.showWindow(tab: entry.tab, animated: false)
+                    if entry.tab == .about {
+                        autoreleasepool {
+                            settingsController.viewModel.refreshRuntimeMetrics()
+                        }
+                    }
                     if let settingsWin = settingsController.window {
                         centerWindowOnMainScreen(settingsWin)
                         pumpRunLoop(seconds: 0.14)
+                        if entry.tab == .about {
+                            settingsController.viewModel.refreshRuntimeMetrics()
+                            pumpRunLoop(seconds: 0.04)
+                        }
 
                         for theme in themes {
                             let filename = "\(entry.name)_\(theme.suffix).png"
@@ -236,8 +244,11 @@ enum DemoPreviewHelper {
                     }
                 }
             }
-            settingsController.window?.orderOut(nil)
-            pumpRunLoop(seconds: 0.05)
+            // Close Settings and restore dockless .accessory policy before rendering non-activating HUD panels
+            settingsController.closeAndRestoreAccessoryPolicy()
+            pumpRunLoop(seconds: 0.06)
+
+            let demoRecords = buildRichDemoRecords()
 
             // 2. Clipboard Collapsed, Expanded Code, and Rich Preview Cards (Image+OCR, Color, URL, File)
             autoreleasepool {

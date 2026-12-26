@@ -91,7 +91,7 @@ private final class PreferencesWindow: NSWindow {
     }
 }
 
-final class SettingsWindowController: NSWindowController, NSToolbarDelegate {
+final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSWindowDelegate {
     static let contentWidth: CGFloat = 660
 
     let viewModel: SettingsViewModel
@@ -127,6 +127,7 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate {
 
         super.init(window: window)
 
+        window.delegate = self
         vm.hostWindow = window
 
         toolbar.delegate = self
@@ -183,9 +184,31 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate {
         if let origin {
             window.setFrameOrigin(origin)
         }
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
+        NSApp.applicationIconImage = AppBrandIcon.appIcon
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+        if window.canBecomeMain {
+            window.makeMain()
+        }
         window.orderFrontRegardless()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        viewModel.recordingAction = nil
+        if NSApp.activationPolicy() != .accessory {
+            NSApp.setActivationPolicy(.accessory)
+        }
+    }
+
+    func closeAndRestoreAccessoryPolicy() {
+        viewModel.recordingAction = nil
+        window?.orderOut(nil)
+        if NSApp.activationPolicy() != .accessory {
+            NSApp.setActivationPolicy(.accessory)
+        }
     }
 
     // MARK: - Tab Selection & Smooth Top-Left Anchored Resize

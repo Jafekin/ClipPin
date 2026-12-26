@@ -10,6 +10,7 @@ import Foundation
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let reopenNotification = Notification.Name("com.jafekin.ClipPin.reopen")
+    private static let openSettingsNotification = Notification.Name("com.jafekin.ClipPin.openSettings")
 
     private var statusItem: NSStatusItem?
     private let statusMenu = NSMenu()
@@ -166,6 +167,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 PinWindowManager.shared.toggleAllPinsVisibility()
             }
         }
+
+        NotificationCenter.default.publisher(for: Self.openSettingsNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] note in
+                guard let self, !self.isIsolatedMode else { return }
+                let requestedTab = (note.userInfo?["tab"] as? String)
+                    .flatMap(SettingsTab.init(rawValue:)) ?? .clipboard
+                self.openSettings(tab: requestedTab)
+            }
+            .store(in: &cancellables)
     }
 
     // MARK: - Standard Main Menu (App / File / Edit / Window for LSUIElement windows)
