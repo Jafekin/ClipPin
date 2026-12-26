@@ -695,4 +695,29 @@ final class ClipPinCoreTests {
         #expect(!FileManager.default.fileExists(atPath: orphanFileURL.path))
         #expect(FileManager.default.fileExists(atPath: sharedFileURL.path))
     }
+
+    @Test func sqliteWALCheckpointTruncateAndPragmaOptimize() throws {
+        let walURL = tempDir.appendingPathComponent("db.sqlite3-wal")
+        for idx in 0..<12 {
+            _ = try #require(storage.upsertText("wal-checkpoint-payload-\(idx)", contentType: .text))
+        }
+
+        let walSizeBefore = ((try? FileManager.default.attributesOfItem(atPath: walURL.path))?[.size] as? NSNumber)?.int64Value ?? 0
+        #expect(walSizeBefore > 0, "Expected non-empty WAL frames before truncate checkpoint")
+
+        // Isolated preview mode must leave WAL untouched (strict no-op).
+        storage.isIsolatedPreviewMode = true
+        storage.checkpointAndOptimize()
+        let walSizeIsolated = ((try? FileManager.default.attributesOfItem(atPath: walURL.path))?[.size] as? NSNumber)?.int64Value ?? 0
+        #expect(walSizeIsolated == walSizeBefore)
+
+        // Normal mode runs PRAGMA optimize + SQLITE_CHECKPOINT_TRUNCATE, truncating db.sqlite3-wal to 0 bytes
+        // while keeping all 12 rows persisted in db.sqlite3.
+        storage.isIsolatedPreviewMode = false
+        storage.checkpointAndOptimize()
+
+        let walSizeAfter = ((try? FileManager.default.attributesOfItem(atPath: walURL.path))?[.size] as? NSNumber)?.int64Value ?? 0
+        #expect(walSizeAfter == 0, "Expected SQLITE_CHECKPOINT_TRUNCATE to reset db.sqlite3-wal to 0 bytes, got \(walSizeAfter)")
+        #expect(storage.fetchItems(query: "wal-checkpoint-payload-", limit: 50).count == 12)
+    }
 }

@@ -496,6 +496,18 @@ public final class ClipPinStorage {
         }
     }
 
+    /// Runs `PRAGMA optimize;` and performs a `SQLITE_CHECKPOINT_TRUNCATE` WAL checkpoint on the
+    /// serial storage queue so statistics stay fresh and `db.sqlite3-wal` resets cleanly on app exit.
+    /// Strict no-op when `isIsolatedPreviewMode` is enabled.
+    public func checkpointAndOptimize() {
+        guard !isIsolatedPreviewMode else { return }
+        queue.sync {
+            guard let db else { return }
+            execSQL("PRAGMA optimize;", db: db)
+            _ = sqlite3_wal_checkpoint_v2(db, nil, SQLITE_CHECKPOINT_TRUNCATE, nil, nil)
+        }
+    }
+
     // MARK: - Closed Pins Stack (Max 20)
 
     public func pushClosedPin(_ record: ClosedPinRecord) {

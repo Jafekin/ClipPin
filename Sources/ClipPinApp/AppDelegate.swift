@@ -75,6 +75,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !isIsolatedMode {
             PasteboardService.shared.stopMonitoring()
             HotkeyManager.shared.unregisterAll()
+            ClipPinStorage.shared.checkpointAndOptimize()
         }
         DemoPreviewHelper.cleanupTemporaryAssets()
         DistributedNotificationCenter.default().removeObserver(self)
