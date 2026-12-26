@@ -548,6 +548,155 @@ enum ClipboardContentClassifier {
     }
 }
 
+// MARK: - Lossless RFC-8259 JSON Pretty-Printer & Minifier
+
+struct ClipboardJSONInspection: Equatable {
+    let rawText: String
+    let prettyPrinted: String
+    let minified: String
+    let wasOriginallyMinified: Bool
+    let prettyLineCount: Int
+}
+
+enum ClipboardJSONFormatter {
+    static func inspect(_ rawText: String) -> ClipboardJSONInspection? {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2,
+              ((trimmed.hasPrefix("{") && trimmed.hasSuffix("}")) ||
+               (trimmed.hasPrefix("[") && trimmed.hasSuffix("]"))),
+              let data = trimmed.data(using: .utf8),
+              (try? JSONSerialization.jsonObject(with: data, options: [])) != nil else {
+            return nil
+        }
+
+        let compact = minifyValidJSON(trimmed)
+        let pretty = prettyPrintMinifiedJSON(compact)
+        let isSingleLineInput = !trimmed.contains("\n") && !trimmed.contains("\r")
+        let prettyLines = max(1, pretty.reduce(into: 1) { count, ch in
+            if ch == "\n" { count += 1 }
+        })
+
+        return ClipboardJSONInspection(
+            rawText: rawText,
+            prettyPrinted: pretty,
+            minified: compact,
+            wasOriginallyMinified: isSingleLineInput,
+            prettyLineCount: prettyLines
+        )
+    }
+
+    private static func minifyValidJSON(_ trimmed: String) -> String {
+        var out = String()
+        out.reserveCapacity(trimmed.count)
+        var inString = false
+        var escaped = false
+
+        for scalar in trimmed.unicodeScalars {
+            if inString {
+                out.unicodeScalars.append(scalar)
+                if escaped {
+                    escaped = false
+                } else if scalar == "\\" {
+                    escaped = true
+                } else if scalar == "\"" {
+                    inString = false
+                }
+            } else {
+                if scalar == "\"" {
+                    inString = true
+                    out.unicodeScalars.append(scalar)
+                } else if scalar == " " || scalar == "\t" || scalar == "\n" || scalar == "\r" {
+                    continue
+                } else {
+                    out.unicodeScalars.append(scalar)
+                }
+            }
+        }
+        return out
+    }
+
+    private static func prettyPrintMinifiedJSON(_ compact: String) -> String {
+        let scalars = Array(compact.unicodeScalars)
+        var out = String()
+        out.reserveCapacity(compact.count + min(compact.count, 512))
+
+        var inString = false
+        var escaped = false
+        var indent = 0
+        var i = 0
+
+        func appendNewlineAndIndent(_ level: Int) {
+            out.unicodeScalars.append("\n")
+            if level > 0 {
+                for _ in 0..<(level * 2) {
+                    out.unicodeScalars.append(" ")
+                }
+            }
+        }
+
+        while i < scalars.count {
+            let s = scalars[i]
+            if inString {
+                out.unicodeScalars.append(s)
+                if escaped {
+                    escaped = false
+                } else if s == "\\" {
+                    escaped = true
+                } else if s == "\"" {
+                    inString = false
+                }
+                i += 1
+                continue
+            }
+
+            switch s {
+            case "\"":
+                inString = true
+                out.unicodeScalars.append(s)
+
+            case "{":
+                if i + 1 < scalars.count && scalars[i + 1] == "}" {
+                    out.append("{}")
+                    i += 2
+                    continue
+                }
+                out.unicodeScalars.append("{")
+                indent += 1
+                appendNewlineAndIndent(indent)
+
+            case "[":
+                if i + 1 < scalars.count && scalars[i + 1] == "]" {
+                    out.append("[]")
+                    i += 2
+                    continue
+                }
+                out.unicodeScalars.append("[")
+                indent += 1
+                appendNewlineAndIndent(indent)
+
+            case "}", "]":
+                indent = max(0, indent - 1)
+                appendNewlineAndIndent(indent)
+                out.unicodeScalars.append(s)
+
+            case ",":
+                out.unicodeScalars.append(",")
+                appendNewlineAndIndent(indent)
+
+            case ":":
+                out.append(": ")
+
+            default:
+                out.unicodeScalars.append(s)
+            }
+
+            i += 1
+        }
+
+        return out
+    }
+}
+
 // MARK: - CSS & Hex Color Parser
 
 enum ClipboardColorParser {

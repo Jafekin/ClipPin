@@ -360,6 +360,9 @@ public final class ClipboardPanelController: NSObject {
         rightPane.onRevealInFinder = { [weak self] summary in self?.revealFilesInFinder(summary) }
         rightPane.onOpenURL = { [weak self] url in self?.openURLInBrowser(url) }
         rightPane.onCopyColorValue = { [weak self] value in self?.copyLiteralValueToClipboard(value) }
+        rightPane.onCopyTransformedJSON = { [weak self] output, toastMessage in
+            self?.copyTransformedJSON(output, toastMessage: toastMessage)
+        }
         vibrancy.addSubview(rightPane)
 
         // Inline toast overlay
@@ -1323,6 +1326,18 @@ public final class ClipboardPanelController: NSObject {
         case .url(let urlSummary):
             openURLInBrowser(urlSummary.url)
             return true
+        case .text(let flavor, _, _):
+            if case .code(let badge) = flavor,
+               badge == "JSON",
+               let jsonInfo = ClipboardJSONFormatter.inspect(record.textContent ?? "") {
+                if jsonInfo.wasOriginallyMinified {
+                    copyTransformedJSON(jsonInfo.prettyPrinted, toastMessage: "已复制格式化 JSON")
+                } else {
+                    copyTransformedJSON(jsonInfo.minified, toastMessage: "已复制压缩 JSON")
+                }
+                return true
+            }
+            return false
         default:
             return false
         }
@@ -1351,6 +1366,16 @@ public final class ClipboardPanelController: NSObject {
         guard !value.isEmpty else { return }
         PasteboardService.shared.copyTextToClipboard(value, recordInHistory: false)
         toastView?.show(message: "已复制 \(value)", duration: 1.3)
+    }
+
+    private func copyTransformedJSON(_ output: String, toastMessage: String) {
+        guard !output.isEmpty else { return }
+        PasteboardService.shared.copyTextToClipboard(output, recordInHistory: false)
+        toastView?.show(
+            message: toastMessage,
+            symbolName: "checkmark.circle.fill",
+            duration: 1.4
+        )
     }
 
     private func deleteSelectedRecord() {
@@ -1562,6 +1587,21 @@ public final class ClipboardPanelController: NSObject {
                 ))
             }
 
+        case .text(let flavor, _, _):
+            if case .code(let badge) = flavor,
+               badge == "JSON",
+               let jsonInfo = ClipboardJSONFormatter.inspect(record.textContent ?? "") {
+                let title = jsonInfo.wasOriginallyMinified ? "复制格式化 JSON" : "复制压缩 JSON"
+                let symbol = jsonInfo.wasOriginallyMinified ? "curlybraces" : "arrow.down.right.and.arrow.up.left"
+                menu.addItem(makeContextMenuItem(
+                    title: title,
+                    symbolName: symbol,
+                    action: #selector(handleContextMenuTransformJSON),
+                    keyEquivalent: "\r",
+                    modifiers: [.command]
+                ))
+            }
+
         default:
             break
         }
@@ -1665,6 +1705,16 @@ public final class ClipboardPanelController: NSObject {
     @objc private func handleContextMenuCopyOCR() {
         guard let record = contextMenuRecord else { return }
         copyOCRText(from: record)
+    }
+
+    @objc private func handleContextMenuTransformJSON() {
+        guard let record = contextMenuRecord,
+              let jsonInfo = ClipboardJSONFormatter.inspect(record.textContent ?? "") else { return }
+        if jsonInfo.wasOriginallyMinified {
+            copyTransformedJSON(jsonInfo.prettyPrinted, toastMessage: "已复制格式化 JSON")
+        } else {
+            copyTransformedJSON(jsonInfo.minified, toastMessage: "已复制压缩 JSON")
+        }
     }
 
     @objc private func handleContextMenuDelete() {
