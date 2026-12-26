@@ -1,30 +1,59 @@
 import AppKit
 import ClipPinCore
 import Foundation
+import UniformTypeIdentifiers
 
 enum ClipboardFormatting {
     private static let chineseDateFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
-        formatter.dateStyle = .long
-        formatter.timeStyle = .short
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
         return formatter
     }()
 
-    static func formatChineseDate(_ date: Date) -> String {
-        chineseDateFormatter.string(from: date)
+    static func formatChineseDate(_ date: Date, relativeTo now: Date = Date()) -> String {
+        let full = chineseDateFormatter.string(from: date)
+        let elapsed = now.timeIntervalSince(date)
+        guard elapsed >= 0 else { return full }
+        if elapsed < 45 {
+            return "刚刚 · \(full)"
+        } else if elapsed < 3600 {
+            return "\(max(1, Int(elapsed / 60))) 分钟前 · \(full)"
+        } else if elapsed < 86400 {
+            return "\(max(1, Int(elapsed / 3600))) 小时前 · \(full)"
+        }
+        return full
     }
 
-    static func singleLinePreview(for record: ClipboardItemRecord) -> String {
-        switch record.contentType {
-        case .text:
-            let raw = record.textContent ?? ""
-            let collapsed = collapseWhitespace(raw)
-            return collapsed.isEmpty ? "（空白文本）" : collapsed
-        case .file:
-            let raw = record.textContent ?? ""
-            let collapsed = collapseWhitespace(raw)
-            return collapsed.isEmpty ? "（文件）" : collapsed
+    static func formatBytes(_ byteCount: Int64) -> String {
+        guard byteCount > 0 else { return "0 B" }
+        if byteCount < 1024 {
+            return "\(byteCount) B"
+        }
+        let formatter = ByteCountFormatter()
+        formatter.allowedUnits = [.useKB, .useMB, .useGB]
+        formatter.countStyle = .file
+        return formatter.string(fromByteCount: byteCount)
+    }
+
+    static func singleLinePreview(
+        for record: ClipboardItemRecord,
+        semantic: ClipboardSemanticContent
+    ) -> String {
+        switch semantic {
+        case .color(let color):
+            return color.rawText
+
+        case .file(let summary):
+            let primary = summary.primaryEntry.fileName
+            if summary.entries.count > 1 {
+                return "\(primary) 等 \(summary.entries.count) 个项目"
+            }
+            return primary
+
+        case .url(let summary):
+            return summary.rawString
+
         case .image:
             if let ocr = record.ocrText, !ocr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 return collapseWhitespace(ocr)
@@ -33,6 +62,77 @@ enum ClipboardFormatting {
                 return "图片 \(record.imageWidth) × \(record.imageHeight)"
             }
             return "图片"
+
+        case .text:
+            let raw = record.textContent ?? ""
+            let collapsed = collapseWhitespace(raw)
+            return collapsed.isEmpty ? "（空白文本）" : collapsed
+        }
+    }
+
+    static func rowInlineSubtitle(
+        for record: ClipboardItemRecord,
+        semantic: ClipboardSemanticContent
+    ) -> String? {
+        switch semantic {
+        case .color(let color):
+            return color.compactRGBBadge
+        case .file(let summary):
+            if !summary.anyExists {
+                return "未找到"
+            }
+            if summary.entries.count == 1, let size = summary.primaryEntry.byteSize, size > 0 {
+                return formatBytes(size)
+            }
+            return nil
+        case .image:
+            return imageMetadataSummary(for: record)
+        case .url, .text:
+            return nil
+        }
+    }
+
+    static func previewHeaderSummary(
+        for record: ClipboardItemRecord,
+        semantic: ClipboardSemanticContent
+    ) -> String {
+        switch semantic {
+        case .image:
+            var parts: [String] = []
+            if record.imageWidth > 0 && record.imageHeight > 0 {
+                parts.append("\(record.imageWidth) × \(record.imageHeight)")
+            }
+            if record.byteSize > 0 {
+                parts.append(formatBytes(Int64(record.byteSize)))
+            }
+            return parts.joined(separator: " · ")
+
+        case .color(let color):
+            if color.alpha < 0.999 {
+                return "sRGB · 透明度 \(Int(round(color.alpha * 100)))%"
+            }
+            return "sRGB 色值"
+
+        case .file(let summary):
+            if summary.entries.count > 1 {
+                let existingCount = summary.existingURLs.count
+                return "\(existingCount)/\(summary.entries.count) 项就绪"
+            }
+            let entry = summary.primaryEntry
+            if entry.exists, let size = entry.byteSize, size > 0 {
+                return formatBytes(size)
+            }
+            return entry.exists ? "已就绪" : "未找到"
+
+        case .url(let summary):
+            return summary.isSecureHTTPS ? "HTTPS" : "HTTP"
+
+        case .text(_, let charCount, let lineCount):
+            var parts = ["\(charCount) 字符", "\(lineCount) 行"]
+            if record.byteSize > 0 {
+                parts.append(formatBytes(Int64(record.byteSize)))
+            }
+            return parts.joined(separator: " · ")
         }
     }
 
@@ -43,7 +143,7 @@ enum ClipboardFormatting {
 
     static func shortcutLabel(forRow index: Int) -> String? {
         guard index >= 0 && index < 9 else { return nil }
-        return "⇧⌘ \(index + 1)"
+        return "⇧⌘\(index + 1)"
     }
 
     static func rowHeight(
@@ -52,14 +152,16 @@ enum ClipboardFormatting {
         maxWidth: CGFloat,
         maxHeight: CGFloat
     ) -> CGFloat {
-        guard record.contentType == .image else { return 29 }
+        guard record.contentType == .image else {
+            return ClipboardRowCellView.textRowHeight
+        }
         let thumb = thumbnailDisplaySize(
             record: record,
             image: thumbnail,
             maxWidth: maxWidth,
             maxHeight: maxHeight
         )
-        return max(36, thumb.height + 10)
+        return max(44, thumb.height + 12)
     }
 
     static func matchesQuery(_ record: ClipboardItemRecord, query: String) -> Bool {
@@ -96,10 +198,10 @@ enum ClipboardFormatting {
             pixelW = size.width
             pixelH = size.height
         } else {
-            return NSSize(width: min(72, maxWidth), height: maxHeight)
+            return NSSize(width: min(68, maxWidth), height: maxHeight)
         }
 
-        let aspect = pixelW / pixelH
+        let aspect = max(0.15, min(pixelW / max(pixelH, 1), 8.0))
         var targetH = maxHeight
         var targetW = targetH * aspect
 
@@ -107,42 +209,125 @@ enum ClipboardFormatting {
             targetW = maxWidth
             targetH = targetW / aspect
         }
-        if targetH < 24 {
-            targetH = 24
-            targetW = min(maxWidth, max(28, targetH * aspect))
+        if targetH < 28 {
+            targetH = 28
+            targetW = min(maxWidth, max(32, targetH * aspect))
         }
-        if targetW < 28 {
-            targetW = 28
+        if targetW < 32 {
+            targetW = 32
         }
         return NSSize(width: round(targetW), height: round(targetH))
     }
 
     static func appIcon(for bundleID: String?) -> NSImage {
-        if let bundleID = bundleID, !bundleID.isEmpty,
+        if let bundleID, !bundleID.isEmpty,
            let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
             let icon = NSWorkspace.shared.icon(forFile: appURL.path)
             if let copy = icon.copy() as? NSImage {
-                copy.size = NSSize(width: 14, height: 14)
+                copy.size = NSSize(width: 16, height: 16)
+                copy.isTemplate = false
                 return copy
             }
         }
-        let fallback = NSImage(systemSymbolName: "app", accessibilityDescription: "应用图标") ?? NSImage()
-        fallback.size = NSSize(width: 14, height: 14)
+        if let bundleID, !bundleID.isEmpty, let synthesized = synthesizedAppBadgeIcon(for: bundleID) {
+            return synthesized
+        }
+        let fallback = NSImage(systemSymbolName: "macwindow", accessibilityDescription: "应用图标")
+            ?? NSImage(systemSymbolName: "app", accessibilityDescription: "应用图标")
+            ?? NSImage()
+        fallback.size = NSSize(width: 16, height: 16)
         fallback.isTemplate = true
         return fallback
     }
 
-    static func imageMetadataSummary(for record: ClipboardItemRecord) -> String? {
-        guard record.contentType == .image, record.imageWidth > 0, record.imageHeight > 0 else {
+    private static func synthesizedAppBadgeIcon(for bundleID: String) -> NSImage? {
+        let lower = bundleID.lowercased()
+        let spec: (top: NSColor, bottom: NSColor, symbol: String)
+        if lower.contains("xcode") {
+            spec = (
+                NSColor(srgbRed: 0.14, green: 0.62, blue: 0.99, alpha: 1.0),
+                NSColor(srgbRed: 0.05, green: 0.38, blue: 0.90, alpha: 1.0),
+                "hammer.fill"
+            )
+        } else if lower.contains("terminal") || lower.contains("iterm") {
+            spec = (
+                NSColor(srgbRed: 0.24, green: 0.26, blue: 0.30, alpha: 1.0),
+                NSColor(srgbRed: 0.11, green: 0.12, blue: 0.15, alpha: 1.0),
+                "apple.terminal.fill"
+            )
+        } else {
             return nil
         }
-        var parts = ["\(record.imageWidth) × \(record.imageHeight)"]
-        if record.byteSize > 0 {
-            let formatter = ByteCountFormatter()
-            formatter.allowedUnits = [.useKB, .useMB]
-            formatter.countStyle = .file
-            parts.append(formatter.string(fromByteCount: Int64(record.byteSize)))
+
+        let size = NSSize(width: 16, height: 16)
+        let img = NSImage(size: size, flipped: false) { rect in
+            let box = rect.insetBy(dx: 0.5, dy: 0.5)
+            let path = NSBezierPath(roundedRect: box, xRadius: 3.8, yRadius: 3.8)
+            if let gradient = NSGradient(starting: spec.top, ending: spec.bottom) {
+                gradient.draw(in: path, angle: -90)
+            } else {
+                spec.bottom.setFill()
+                path.fill()
+            }
+            NSColor.white.withAlphaComponent(0.22).setStroke()
+            path.lineWidth = 0.5
+            path.stroke()
+
+            let cfg = NSImage.SymbolConfiguration(pointSize: 9.5, weight: .bold)
+            if let sym = NSImage(systemSymbolName: spec.symbol, accessibilityDescription: nil)?
+                .withSymbolConfiguration(cfg) {
+                let symSize = sym.size
+                let drawOrigin = NSPoint(
+                    x: (rect.width - symSize.width) / 2,
+                    y: (rect.height - symSize.height) / 2
+                )
+                let tinted = NSImage(size: symSize, flipped: false) { symRect in
+                    sym.draw(in: symRect)
+                    NSColor.white.setFill()
+                    symRect.fill(using: .sourceAtop)
+                    return true
+                }
+                tinted.draw(in: NSRect(origin: drawOrigin, size: symSize))
+            }
+            return true
         }
-        return parts.joined(separator: " · ")
+        img.isTemplate = false
+        return img
+    }
+
+    static func fileIcon(for entry: ClipboardFileEntry, size: CGFloat = 16) -> NSImage {
+        let baseIcon: NSImage
+        if entry.exists {
+            baseIcon = NSWorkspace.shared.icon(forFile: entry.path)
+        } else if entry.isDirectory {
+            baseIcon = NSWorkspace.shared.icon(for: .folder)
+        } else {
+            let ext = (entry.fileName as NSString).pathExtension
+            if !ext.isEmpty, let utType = UTType(filenameExtension: ext) {
+                baseIcon = NSWorkspace.shared.icon(for: utType)
+            } else {
+                baseIcon = NSWorkspace.shared.icon(for: .data)
+            }
+        }
+
+        if let copy = baseIcon.copy() as? NSImage {
+            copy.size = NSSize(width: size, height: size)
+            copy.isTemplate = false
+            return copy
+        }
+        baseIcon.size = NSSize(width: size, height: size)
+        return baseIcon
+    }
+
+    static func imageMetadataSummary(for record: ClipboardItemRecord) -> String? {
+        guard record.contentType == .image else { return nil }
+        var parts: [String] = []
+        if record.imageWidth > 0 && record.imageHeight > 0 {
+            parts.append("\(record.imageWidth) × \(record.imageHeight)")
+        }
+        if record.byteSize > 0 {
+            parts.append(formatBytes(Int64(record.byteSize)))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }

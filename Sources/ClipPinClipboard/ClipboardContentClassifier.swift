@@ -1,0 +1,750 @@
+import AppKit
+import ClipPinCore
+import Foundation
+import UniformTypeIdentifiers
+
+// MARK: - Filter Category
+
+enum ClipboardFilterCategory: Int, CaseIterable, Equatable {
+    case all = 0
+    case text = 1
+    case image = 2
+    case file = 3
+    case pinned = 4
+
+    var title: String {
+        switch self {
+        case .all: return "全部"
+        case .text: return "文本"
+        case .image: return "图片"
+        case .file: return "文件"
+        case .pinned: return "已固定"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .all: return "square.grid.2x2"
+        case .text: return "text.alignleft"
+        case .image: return "photo"
+        case .file: return "folder"
+        case .pinned: return "pin.fill"
+        }
+    }
+
+    var shortcutIndex: Int {
+        rawValue + 1
+    }
+
+    var tooltipText: String {
+        "\(title) (⌘\(shortcutIndex) / ⌃\(shortcutIndex))"
+    }
+
+    func matches(record: ClipboardItemRecord, semantic: ClipboardSemanticContent) -> Bool {
+        switch self {
+        case .all:
+            return true
+        case .text:
+            return record.contentType == .text && !semantic.isFile
+        case .image:
+            return record.contentType == .image
+        case .file:
+            return record.contentType == .file || semantic.isFile
+        case .pinned:
+            return record.isPinned
+        }
+    }
+
+    func emptyStateMessage(hasSearchQuery: Bool) -> String {
+        if hasSearchQuery {
+            switch self {
+            case .all: return "没有匹配的剪贴板记录"
+            case .text: return "没有匹配的文本记录"
+            case .image: return "没有匹配的图片或图中文字"
+            case .file: return "没有匹配的文件记录"
+            case .pinned: return "没有匹配的已固定记录"
+            }
+        }
+        switch self {
+        case .all: return "复制内容后将自动显示在这里"
+        case .text: return "暂无文本记录"
+        case .image: return "暂无图片记录"
+        case .file: return "暂无文件记录"
+        case .pinned: return "暂无已固定记录（按 ⌥P 可固定）"
+        }
+    }
+}
+
+// MARK: - Semantic Classification Models
+
+struct ClipboardParsedColor: Equatable {
+    let rawText: String
+    let red: Double
+    let green: Double
+    let blue: Double
+    let alpha: Double
+
+    var nsColor: NSColor {
+        NSColor(srgbRed: red, green: green, blue: blue, alpha: alpha)
+    }
+
+    var r255: Int { Int(round(max(0, min(1, red)) * 255.0)) }
+    var g255: Int { Int(round(max(0, min(1, green)) * 255.0)) }
+    var b255: Int { Int(round(max(0, min(1, blue)) * 255.0)) }
+    var a255: Int { Int(round(max(0, min(1, alpha)) * 255.0)) }
+
+    var hexString: String {
+        if alpha < 0.999 {
+            return String(format: "#%02X%02X%02X%02X", a255, r255, g255, b255)
+        }
+        return String(format: "#%02X%02X%02X", r255, g255, b255)
+    }
+
+    var rgbString: String {
+        if alpha < 0.999 {
+            return String(format: "rgba(%d, %d, %d, %.2f)", r255, g255, b255, alpha)
+        }
+        return "rgb(\(r255), \(g255), \(b255))"
+    }
+
+    var compactRGBBadge: String {
+        if alpha < 0.999 {
+            return "RGBA(\(r255), \(g255), \(b255), \(Int(round(alpha * 100)))%)"
+        }
+        return "RGB(\(r255), \(g255), \(b255))"
+    }
+
+    var hslString: String {
+        let (h, s, l) = computeHSL()
+        if alpha < 0.999 {
+            return String(format: "hsla(%d, %d%%, %d%%, %.2f)", h, s, l, alpha)
+        }
+        return "hsl(\(h), \(s)%, \(l)%)"
+    }
+
+    var swiftColorString: String {
+        if alpha < 0.999 {
+            return String(
+                format: "Color(red: %.2f, green: %.2f, blue: %.2f, opacity: %.2f)",
+                red,
+                green,
+                blue,
+                alpha
+            )
+        }
+        return String(
+            format: "Color(red: %.2f, green: %.2f, blue: %.2f)",
+            red,
+            green,
+            blue
+        )
+    }
+
+    var prefersDarkForeground: Bool {
+        func linearize(_ c: Double) -> Double {
+            c <= 0.03928 ? (c / 12.92) : pow((c + 0.055) / 1.055, 2.4)
+        }
+        let lum = 0.2126 * linearize(red) + 0.7152 * linearize(green) + 0.0722 * linearize(blue)
+        let effectiveLum = lum * alpha + 0.85 * (1.0 - alpha)
+        return effectiveLum > 0.42
+    }
+
+    private func computeHSL() -> (Int, Int, Int) {
+        let maxC = max(red, green, blue)
+        let minC = min(red, green, blue)
+        let delta = maxC - minC
+        let l = (maxC + minC) / 2.0
+
+        guard delta > 0.00001 else {
+            return (0, 0, Int(round(l * 100)))
+        }
+
+        let s = delta / (1.0 - abs(2.0 * l - 1.0))
+        var h: Double
+        if maxC == red {
+            h = ((green - blue) / delta).truncatingRemainder(dividingBy: 6.0)
+        } else if maxC == green {
+            h = ((blue - red) / delta) + 2.0
+        } else {
+            h = ((red - green) / delta) + 4.0
+        }
+        h *= 60.0
+        if h < 0 { h += 360.0 }
+
+        return (
+            Int(round(h)) % 360,
+            Int(round(max(0, min(1, s)) * 100)),
+            Int(round(max(0, min(1, l)) * 100))
+        )
+    }
+}
+
+struct ClipboardFileEntry: Equatable {
+    let path: String
+    let displayPath: String
+    let fileName: String
+    let directoryDisplayPath: String
+    let exists: Bool
+    let isDirectory: Bool
+    let byteSize: Int64?
+    let isImageFile: Bool
+
+    var fileURL: URL {
+        URL(fileURLWithPath: path, isDirectory: isDirectory)
+    }
+}
+
+struct ClipboardFileSummary: Equatable {
+    let entries: [ClipboardFileEntry]
+
+    var primaryEntry: ClipboardFileEntry {
+        entries[0]
+    }
+
+    var existingURLs: [URL] {
+        entries.filter(\.exists).map(\.fileURL)
+    }
+
+    var anyExists: Bool {
+        entries.contains(where: \.exists)
+    }
+
+    var allExist: Bool {
+        !entries.isEmpty && entries.allSatisfy(\.exists)
+    }
+
+    var previewImageURL: URL? {
+        entries.first(where: { $0.exists && $0.isImageFile })?.fileURL
+    }
+}
+
+struct ClipboardURLSummary: Equatable {
+    let url: URL
+    let rawString: String
+    let host: String
+    let pathSummary: String
+    let isSecureHTTPS: Bool
+}
+
+enum ClipboardTextFlavor: Equatable {
+    case prose
+    case code(languageBadge: String)
+
+    var badgeTitle: String {
+        switch self {
+        case .prose:
+            return "纯文本"
+        case .code(let lang):
+            return lang
+        }
+    }
+
+    var isMonospaced: Bool {
+        switch self {
+        case .prose: return false
+        case .code: return true
+        }
+    }
+}
+
+enum ClipboardSemanticContent: Equatable {
+    case image
+    case file(ClipboardFileSummary)
+    case color(ClipboardParsedColor)
+    case url(ClipboardURLSummary)
+    case text(flavor: ClipboardTextFlavor, charCount: Int, lineCount: Int)
+
+    var isFile: Bool {
+        if case .file = self { return true }
+        return false
+    }
+
+    var typeBadgeTitle: String {
+        switch self {
+        case .image:
+            return "图片"
+        case .file(let summary):
+            return summary.entries.count > 1 ? "文件 (\(summary.entries.count))" : "文件"
+        case .color:
+            return "颜色"
+        case .url:
+            return "网页链接"
+        case .text(let flavor, _, _):
+            return flavor.badgeTitle
+        }
+    }
+
+    var typeBadgeSymbol: String {
+        switch self {
+        case .image:
+            return "photo"
+        case .file(let summary):
+            return summary.primaryEntry.isDirectory ? "folder.fill" : "doc.fill"
+        case .color:
+            return "paintpalette.fill"
+        case .url(let summary):
+            return summary.isSecureHTTPS ? "lock.fill" : "globe"
+        case .text(let flavor, _, _):
+            return flavor.isMonospaced ? "chevron.left.forwardslash.chevron.right" : "text.alignleft"
+        }
+    }
+}
+
+// MARK: - Classifier
+
+enum ClipboardContentClassifier {
+    private static let imageExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "webp", "heic", "heif", "gif", "tiff", "tif", "bmp", "icns"
+    ]
+
+    static func classify(_ record: ClipboardItemRecord) -> ClipboardSemanticContent {
+        switch record.contentType {
+        case .image:
+            return .image
+
+        case .file:
+            let raw = record.textContent ?? ""
+            if let summary = buildFileSummary(from: raw, requireExistence: false) {
+                return .file(summary)
+            }
+            return .text(flavor: .prose, charCount: raw.count, lineCount: max(1, countLines(raw)))
+
+        case .text:
+            let raw = record.textContent ?? ""
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if let color = ClipboardColorParser.parse(trimmed) {
+                return .color(color)
+            }
+
+            if let urlSummary = parseHTTPURL(trimmed) {
+                return .url(urlSummary)
+            }
+
+            if let fileSummary = detectTextAsFilePaths(trimmed) {
+                return .file(fileSummary)
+            }
+
+            let charCount = raw.count
+            let lineCount = max(1, countLines(raw))
+            let flavor = detectTextFlavor(raw: raw, trimmed: trimmed)
+            return .text(flavor: flavor, charCount: charCount, lineCount: lineCount)
+        }
+    }
+
+    // MARK: - URL Detection
+
+    private static func parseHTTPURL(_ trimmed: String) -> ClipboardURLSummary? {
+        guard !trimmed.isEmpty,
+              trimmed.count <= 2048,
+              !trimmed.contains(where: { $0.isWhitespace || $0.isNewline }) else {
+            return nil
+        }
+        let lower = trimmed.lowercased()
+        guard lower.hasPrefix("https://") || lower.hasPrefix("http://") else {
+            return nil
+        }
+        guard let components = URLComponents(string: trimmed),
+              let url = components.url,
+              let host = components.host,
+              !host.isEmpty else {
+            return nil
+        }
+        let pathPart: String
+        let rawPath = components.percentEncodedPath
+        if rawPath.isEmpty || rawPath == "/" {
+            if let q = components.percentEncodedQuery, !q.isEmpty {
+                pathPart = "/?\(q)"
+            } else {
+                pathPart = "/"
+            }
+        } else {
+            pathPart = rawPath.removingPercentEncoding ?? rawPath
+        }
+        return ClipboardURLSummary(
+            url: url,
+            rawString: trimmed,
+            host: host,
+            pathSummary: pathPart,
+            isSecureHTTPS: lower.hasPrefix("https://")
+        )
+    }
+
+    // MARK: - File Path Detection
+
+    private static func detectTextAsFilePaths(_ trimmed: String) -> ClipboardFileSummary? {
+        guard !trimmed.isEmpty, trimmed.count <= 4096 else { return nil }
+        guard trimmed.hasPrefix("/") || trimmed.hasPrefix("~/") else { return nil }
+        guard !trimmed.contains("://") else { return nil }
+
+        let lines = trimmed
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard !lines.isEmpty, lines.count <= 32 else { return nil }
+        guard lines.allSatisfy({ $0.hasPrefix("/") || $0.hasPrefix("~/") }) else { return nil }
+
+        return buildFileSummary(from: lines.joined(separator: "\n"), requireExistence: true)
+    }
+
+    private static func buildFileSummary(from rawText: String, requireExistence: Bool) -> ClipboardFileSummary? {
+        let lines = rawText
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard !lines.isEmpty else { return nil }
+
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser.path
+        var entries: [ClipboardFileEntry] = []
+        entries.reserveCapacity(lines.count)
+
+        for rawLine in lines {
+            let expanded = (rawLine as NSString).expandingTildeInPath
+            guard expanded.hasPrefix("/") else {
+                if requireExistence { return nil }
+                continue
+            }
+
+            var isDirObj: ObjCBool = false
+            let exists = fm.fileExists(atPath: expanded, isDirectory: &isDirObj)
+            if requireExistence && !exists {
+                return nil
+            }
+
+            let isDir = exists && isDirObj.boolValue
+            var byteSize: Int64?
+            if exists && !isDir {
+                if let attrs = try? fm.attributesOfItem(atPath: expanded),
+                   let num = attrs[.size] as? NSNumber {
+                    byteSize = num.int64Value
+                }
+            }
+
+            let displayPath = abbreviateWithTilde(expanded, home: home)
+            let fileName = (expanded as NSString).lastPathComponent
+            let dirRaw = (expanded as NSString).deletingLastPathComponent
+            let dirDisplay = abbreviateWithTilde(dirRaw, home: home)
+            let ext = (fileName as NSString).pathExtension.lowercased()
+            let isImage = !isDir && imageExtensions.contains(ext)
+
+            entries.append(
+                ClipboardFileEntry(
+                    path: expanded,
+                    displayPath: displayPath,
+                    fileName: fileName.isEmpty ? expanded : fileName,
+                    directoryDisplayPath: dirDisplay,
+                    exists: exists,
+                    isDirectory: isDir,
+                    byteSize: byteSize,
+                    isImageFile: isImage
+                )
+            )
+        }
+
+        guard !entries.isEmpty else { return nil }
+        return ClipboardFileSummary(entries: entries)
+    }
+
+    private static func abbreviateWithTilde(_ path: String, home: String) -> String {
+        guard !home.isEmpty, path.hasPrefix(home) else { return path }
+        let suffix = path.dropFirst(home.count)
+        if suffix.isEmpty { return "~" }
+        if suffix.first == "/" { return "~\(suffix)" }
+        return path
+    }
+
+    // MARK: - Code vs Prose Detection
+
+    private static func detectTextFlavor(raw: String, trimmed: String) -> ClipboardTextFlavor {
+        guard !trimmed.isEmpty else { return .prose }
+
+        // 1. JSON object or array
+        if ((trimmed.hasPrefix("{") && trimmed.hasSuffix("}")) ||
+            (trimmed.hasPrefix("[") && trimmed.hasSuffix("]"))),
+           trimmed.count >= 2,
+           let data = trimmed.data(using: .utf8),
+           (try? JSONSerialization.jsonObject(with: data)) != nil {
+            return .code(languageBadge: "JSON")
+        }
+
+        // 2. Shell / CLI command
+        let shellPrefixes = [
+            "#!/", "bash ", "sh ", "zsh ", "git ", "swift ", "xcodebuild ",
+            "brew ", "npm ", "pnpm ", "yarn ", "bun ", "cargo ", "python ",
+            "python3 ", "pip ", "pip3 ", "curl ", "wget ", "ssh ", "scp ",
+            "docker ", "kubectl ", "cd ", "ls ", "mkdir ", "chmod ", "chown ",
+            "export ", "sudo ", "defaults ", "killall ", "open ", "./"
+        ]
+        if shellPrefixes.contains(where: { trimmed.hasPrefix($0) }) ||
+            ((trimmed.contains(" && ") || trimmed.contains(" | ")) && !trimmed.contains("。")) {
+            return .code(languageBadge: "终端命令")
+        }
+
+        // 3. HTML / XML / SVG
+        if (trimmed.hasPrefix("<!DOCTYPE") || trimmed.hasPrefix("<html") ||
+            trimmed.hasPrefix("<svg") || trimmed.hasPrefix("<?xml") ||
+            (trimmed.hasPrefix("<") && trimmed.hasSuffix(">") && trimmed.contains("</"))) {
+            return .code(languageBadge: "HTML / XML")
+        }
+
+        // 4. SQL
+        let upperPrefix = String(trimmed.prefix(24)).uppercased()
+        if ["SELECT ", "INSERT INTO ", "UPDATE ", "DELETE FROM ", "CREATE TABLE ", "ALTER TABLE ", "PRAGMA "]
+            .contains(where: { upperPrefix.hasPrefix($0) }) {
+            return .code(languageBadge: "SQL")
+        }
+
+        // 5. Reverse-DNS / identifier token (e.g. com.depthpicture.pixpin.metadata)
+        if !trimmed.contains(where: \.isWhitespace),
+           trimmed.split(separator: ".").count >= 3,
+           trimmed.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-" || $0 == "_") }) {
+            return .code(languageBadge: "标识符")
+        }
+
+        // 6. General source code (Swift, JS/TS, Python, Rust, C/C++, Go)
+        var score = 0
+        let codeLinePrefixes = [
+            "//", "/*", "import ", "package ", "public ", "private ", "internal ",
+            "final class ", "class ", "struct ", "enum ", "protocol ", "extension ",
+            "func ", "let ", "var ", "const ", "function ", "export ", "interface ",
+            "type ", "def ", "async ", "return ", "#include", "@objc", "@MainActor", "@Published"
+        ]
+        let lines = trimmed.components(separatedBy: .newlines)
+        for line in lines.prefix(25) {
+            let l = line.trimmingCharacters(in: .whitespaces)
+            if codeLinePrefixes.contains(where: { l.hasPrefix($0) }) {
+                score += 2
+            }
+            if l.hasSuffix("{") || l == "}" || l.hasSuffix("};") || l.hasSuffix(";") {
+                score += 1
+            }
+            if line.hasPrefix("    ") || line.hasPrefix("\t") {
+                score += 1
+            }
+        }
+        if trimmed.contains("->") || trimmed.contains("=>") || trimmed.contains("::") || trimmed.contains(" != ") || trimmed.contains(" == ") {
+            score += 2
+        }
+        if trimmed.contains("\\(") || (trimmed.contains("(") && trimmed.contains(")") && trimmed.contains("=")) {
+            score += 1
+        }
+
+        if score >= 3 {
+            let isSwift = trimmed.contains("let ") || trimmed.contains("func ") || trimmed.contains("guard ") || trimmed.contains("import AppKit") || trimmed.contains("import Foundation") || trimmed.contains("\\(")
+            return .code(languageBadge: isSwift ? "Swift · 代码" : "代码片段")
+        }
+
+        return .prose
+    }
+
+    private static func countLines(_ text: String) -> Int {
+        guard !text.isEmpty else { return 1 }
+        var count = 1
+        for ch in text where ch == "\n" {
+            count += 1
+        }
+        return count
+    }
+}
+
+// MARK: - CSS & Hex Color Parser
+
+enum ClipboardColorParser {
+    static func parse(_ trimmed: String) -> ClipboardParsedColor? {
+        guard !trimmed.isEmpty,
+              trimmed.count <= 64,
+              !trimmed.contains(where: \.isNewline) else {
+            return nil
+        }
+
+        if trimmed.hasPrefix("#") {
+            return parseHex(trimmed)
+        }
+
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("rgb(") || lower.hasPrefix("rgba(") {
+            return parseRGB(raw: trimmed, lower: lower)
+        }
+        if lower.hasPrefix("hsl(") || lower.hasPrefix("hsla(") {
+            return parseHSL(raw: trimmed, lower: lower)
+        }
+        return nil
+    }
+
+    private static func parseHex(_ raw: String) -> ClipboardParsedColor? {
+        let hex = String(raw.dropFirst())
+        guard hex.allSatisfy(\.isHexDigit) else { return nil }
+
+        switch hex.count {
+        case 3: // #RGB
+            let chars = Array(hex)
+            guard let r = hexNibble(chars[0]),
+                  let g = hexNibble(chars[1]),
+                  let b = hexNibble(chars[2]) else { return nil }
+            return ClipboardParsedColor(
+                rawText: raw,
+                red: Double(r * 17) / 255.0,
+                green: Double(g * 17) / 255.0,
+                blue: Double(b * 17) / 255.0,
+                alpha: 1.0
+            )
+
+        case 4: // #RGBA
+            let chars = Array(hex)
+            guard let r = hexNibble(chars[0]),
+                  let g = hexNibble(chars[1]),
+                  let b = hexNibble(chars[2]),
+                  let a = hexNibble(chars[3]) else { return nil }
+            return ClipboardParsedColor(
+                rawText: raw,
+                red: Double(r * 17) / 255.0,
+                green: Double(g * 17) / 255.0,
+                blue: Double(b * 17) / 255.0,
+                alpha: Double(a * 17) / 255.0
+            )
+
+        case 6: // #RRGGBB
+            guard let value = UInt32(hex, radix: 16) else { return nil }
+            let r = Double((value >> 16) & 0xFF) / 255.0
+            let g = Double((value >> 8) & 0xFF) / 255.0
+            let b = Double(value & 0xFF) / 255.0
+            return ClipboardParsedColor(rawText: raw, red: r, green: g, blue: b, alpha: 1.0)
+
+        case 8: // #AARRGGBB
+            guard let value = UInt64(hex, radix: 16) else { return nil }
+            let a = Double((value >> 24) & 0xFF) / 255.0
+            let r = Double((value >> 16) & 0xFF) / 255.0
+            let g = Double((value >> 8) & 0xFF) / 255.0
+            let b = Double(value & 0xFF) / 255.0
+            return ClipboardParsedColor(rawText: raw, red: r, green: g, blue: b, alpha: a)
+
+        default:
+            return nil
+        }
+    }
+
+    private static func hexNibble(_ ch: Character) -> Int? {
+        Int(String(ch), radix: 16)
+    }
+
+    private static func parseRGB(raw: String, lower: String) -> ClipboardParsedColor? {
+        guard let inner = extractFunctionArguments(lower, prefixes: ["rgba(", "rgb("]) else {
+            return nil
+        }
+        let tokens = tokenizeCSSColorArgs(inner)
+        guard tokens.count == 3 || tokens.count == 4 else { return nil }
+
+        guard let r = parseChannel255(tokens[0]),
+              let g = parseChannel255(tokens[1]),
+              let b = parseChannel255(tokens[2]) else {
+            return nil
+        }
+        let a: Double
+        if tokens.count == 4 {
+            guard let parsedAlpha = parseAlpha(tokens[3]) else { return nil }
+            a = parsedAlpha
+        } else {
+            a = 1.0
+        }
+        return ClipboardParsedColor(rawText: raw, red: r, green: g, blue: b, alpha: a)
+    }
+
+    private static func parseHSL(raw: String, lower: String) -> ClipboardParsedColor? {
+        guard let inner = extractFunctionArguments(lower, prefixes: ["hsla(", "hsl("]) else {
+            return nil
+        }
+        let tokens = tokenizeCSSColorArgs(inner)
+        guard tokens.count == 3 || tokens.count == 4 else { return nil }
+
+        var hueToken = tokens[0]
+        if hueToken.hasSuffix("deg") {
+            hueToken = String(hueToken.dropLast(3))
+        }
+        guard let rawHue = Double(hueToken),
+              let s = parsePercentage(tokens[1]),
+              let l = parsePercentage(tokens[2]) else {
+            return nil
+        }
+        let a: Double
+        if tokens.count == 4 {
+            guard let parsedAlpha = parseAlpha(tokens[3]) else { return nil }
+            a = parsedAlpha
+        } else {
+            a = 1.0
+        }
+
+        var h = rawHue.truncatingRemainder(dividingBy: 360.0)
+        if h < 0 { h += 360.0 }
+
+        let c = (1.0 - abs(2.0 * l - 1.0)) * s
+        let x = c * (1.0 - abs(((h / 60.0).truncatingRemainder(dividingBy: 2.0)) - 1.0))
+        let m = l - c / 2.0
+
+        let (r1, g1, b1): (Double, Double, Double)
+        switch h {
+        case 0..<60: (r1, g1, b1) = (c, x, 0)
+        case 60..<120: (r1, g1, b1) = (x, c, 0)
+        case 120..<180: (r1, g1, b1) = (0, c, x)
+        case 180..<240: (r1, g1, b1) = (0, x, c)
+        case 240..<300: (r1, g1, b1) = (x, 0, c)
+        default: (r1, g1, b1) = (c, 0, x)
+        }
+
+        return ClipboardParsedColor(
+            rawText: raw,
+            red: max(0, min(1, r1 + m)),
+            green: max(0, min(1, g1 + m)),
+            blue: max(0, min(1, b1 + m)),
+            alpha: a
+        )
+    }
+
+    private static func extractFunctionArguments(_ lower: String, prefixes: [String]) -> String? {
+        guard lower.hasSuffix(")") else { return nil }
+        for prefix in prefixes where lower.hasPrefix(prefix) {
+            return String(lower.dropFirst(prefix.count).dropLast())
+        }
+        return nil
+    }
+
+    private static func tokenizeCSSColorArgs(_ inner: String) -> [String] {
+        let normalized = inner
+            .replacingOccurrences(of: "/", with: " ")
+            .replacingOccurrences(of: ",", with: " ")
+        return normalized
+            .split(whereSeparator: \.isWhitespace)
+            .map(String.init)
+    }
+
+    private static func parseChannel255(_ token: String) -> Double? {
+        if token.hasSuffix("%") {
+            return parsePercentage(token)
+        }
+        guard let val = Double(token), val.isFinite, val >= 0, val <= 255 else {
+            return nil
+        }
+        return val / 255.0
+    }
+
+    private static func parsePercentage(_ token: String) -> Double? {
+        guard token.hasSuffix("%"),
+              let val = Double(token.dropLast()),
+              val.isFinite,
+              val >= 0,
+              val <= 100 else {
+            return nil
+        }
+        return val / 100.0
+    }
+
+    private static func parseAlpha(_ token: String) -> Double? {
+        if token.hasSuffix("%") {
+            return parsePercentage(token)
+        }
+        guard let val = Double(token), val.isFinite, val >= 0, val <= 1.0 else {
+            return nil
+        }
+        return val
+    }
+}
