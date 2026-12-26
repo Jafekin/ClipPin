@@ -243,10 +243,9 @@ public final class ClipboardPanelController: NSObject {
         searchBar.textField.delegate = self
         searchBar.onClear = { [weak self] in
             guard let self else { return }
-            self.searchBarView?.textField.stringValue = ""
-            self.searchBarView?.updateClearVisibility()
-            self.reloadRecords(keepingSelectionIndex: 0, adjustWindowHeight: true)
-            self.refocusSearchField()
+            if !self.clearSearchQueryIfNonEmpty() {
+                self.refocusSearchField()
+            }
         }
         leftPane.addSubview(searchBar)
 
@@ -769,7 +768,10 @@ public final class ClipboardPanelController: NSObject {
             lastLoadedPreviewImage = nil
             lastLoadedFilePreviewPath = nil
             lastLoadedFilePreviewImage = nil
-            previewPane.showEmpty(message: activeFilter.emptyStateMessage(hasSearchQuery: hasQuery))
+            previewPane.showEmpty(
+                hasSearchQuery: hasQuery,
+                isFiltered: activeFilter != .all
+            )
             return
         }
 
@@ -809,6 +811,23 @@ public final class ClipboardPanelController: NSObject {
         if (panel.firstResponder as? NSTextView)?.delegate as AnyObject? !== searchField {
             panel.makeFirstResponder(searchField)
         }
+    }
+
+    @discardableResult
+    private func clearSearchQueryIfNonEmpty() -> Bool {
+        let editorString = (searchBarView?.textField.currentEditor() as? NSTextView)?.string ?? ""
+        guard !currentQuery.isEmpty || !editorString.isEmpty else {
+            return false
+        }
+        searchBarView?.textField.stringValue = ""
+        if let editor = searchBarView?.textField.currentEditor() as? NSTextView, !editor.string.isEmpty {
+            editor.string = ""
+        }
+        searchBarView?.updateClearVisibility()
+        reloadRecords(keepingSelectionIndex: 0, adjustWindowHeight: true)
+        refocusSearchField()
+        searchBarView?.updateClearVisibility()
+        return true
     }
 
     // MARK: - User Actions
@@ -1484,7 +1503,10 @@ public final class ClipboardPanelController: NSObject {
         }
 
         switch event.keyCode {
-        case 53: // ESC
+        case 53: // ESC: first press clears active search query; second press dismisses panel
+            if clearSearchQueryIfNonEmpty() {
+                return true
+            }
             closePanel()
             return true
 
@@ -1669,6 +1691,9 @@ extension ClipboardPanelController: NSTextFieldDelegate {
             pasteSelectedRecord(plainTextOnly: false)
             return true
         case #selector(NSResponder.cancelOperation(_:)):
+            if clearSearchQueryIfNonEmpty() {
+                return true
+            }
             closePanel()
             return true
         case #selector(NSResponder.moveUp(_:)):
