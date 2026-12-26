@@ -714,7 +714,8 @@ public final class AnnotationRenderer {
         let sr = max(6.0, CGFloat(sourceRadiusRatio) * minDim)
         let lc = lensCenter.cgPoint(in: targetSize)
         let lr = max(14.0, CGFloat(lensRadiusRatio) * minDim)
-        let strokeW = max(1.8 * unitScale, CGFloat(borderWidth) * unitScale)
+        let strokeW = max(2.0 * unitScale, CGFloat(borderWidth) * unitScale)
+        let isLightBorder = colorLuminance(borderColor) > 0.82
 
         let srcRectTarget = CGRect(x: sc.x - sr, y: sc.y - sr, width: sr * 2, height: sr * 2)
         let lensRectTarget = CGRect(x: lc.x - lr, y: lc.y - lr, width: lr * 2, height: lr * 2)
@@ -723,7 +724,7 @@ public final class AnnotationRenderer {
 
         ctx.saveGState()
 
-        // Connecting leader line between source edge and lens edge with crisp contrast halo
+        // Clean dual-layer connecting leader line between source edge and lens edge (no muddy black halo)
         let dx = lc.x - sc.x
         let dy = lc.y - sc.y
         let dist = hypot(dx, dy)
@@ -732,32 +733,58 @@ public final class AnnotationRenderer {
             let pA = CGPoint(x: sc.x + ux * sr, y: sc.y + uy * sr)
             let pB = CGPoint(x: lc.x - ux * lr, y: lc.y - uy * lr)
 
-            ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.32).cgColor)
-            ctx.setLineWidth(max(2.2, 2.8 * unitScale))
+            ctx.saveGState()
+            ctx.setShadow(
+                offset: CGSize(width: 0, height: 1.0 * unitScale),
+                blur: 2.2 * unitScale,
+                color: NSColor.black.withAlphaComponent(0.20).cgColor
+            )
+            ctx.setStrokeColor(borderColor.withAlpha(0.95).cgColor)
+            ctx.setLineWidth(max(1.5, 1.9 * unitScale))
             ctx.setLineCap(.round)
             ctx.move(to: pA)
             ctx.addLine(to: pB)
             ctx.strokePath()
-
-            ctx.setStrokeColor(borderColor.withAlpha(0.92).cgColor)
-            ctx.setLineWidth(max(1.3, 1.8 * unitScale))
-            ctx.move(to: pA)
-            ctx.addLine(to: pB)
-            ctx.strokePath()
+            ctx.restoreGState()
         }
 
-        // Source indicator dual-ring reticle
+        // Source indicator crisp dual color + white ring (zero muddy dark halo)
         let srcPath: CGPath = (shape == .circle)
             ? CGPath(ellipseIn: srcRectTarget, transform: nil)
             : CGPath(roundedRect: srcRectTarget, cornerWidth: srcCorner, cornerHeight: srcCorner, transform: nil)
+        ctx.saveGState()
+        ctx.setShadow(
+            offset: CGSize(width: 0, height: 1.0 * unitScale),
+            blur: 2.5 * unitScale,
+            color: NSColor.black.withAlphaComponent(0.20).cgColor
+        )
         ctx.addPath(srcPath)
-        ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.45).cgColor)
-        ctx.setLineWidth(max(2.2, 2.8 * unitScale))
+        ctx.setStrokeColor(borderColor.withAlpha(0.96).cgColor)
+        ctx.setLineWidth(max(1.5, 1.75 * unitScale))
         ctx.strokePath()
-        ctx.addPath(srcPath)
-        ctx.setStrokeColor(borderColor.cgColor)
-        ctx.setLineWidth(max(1.3, 1.6 * unitScale))
-        ctx.strokePath()
+        ctx.restoreGState()
+
+        let srcInnerInset = max(1.2, 1.45 * unitScale)
+        let srcInnerRect = srcRectTarget.insetBy(dx: srcInnerInset, dy: srcInnerInset)
+        if srcInnerRect.width > 4 && srcInnerRect.height > 4 {
+            let srcInnerPath: CGPath = (shape == .circle)
+                ? CGPath(ellipseIn: srcInnerRect, transform: nil)
+                : CGPath(
+                    roundedRect: srcInnerRect,
+                    cornerWidth: max(1.5, srcCorner - srcInnerInset),
+                    cornerHeight: max(1.5, srcCorner - srcInnerInset),
+                    transform: nil
+                )
+            ctx.addPath(srcInnerPath)
+            let innerRingColor = isLightBorder
+                ? NSColor.black.withAlphaComponent(0.22)
+                : NSColor.white.withAlphaComponent(0.86)
+            ctx.setStrokeColor(innerRingColor.cgColor)
+            ctx.setLineWidth(max(0.85, 1.0 * unitScale))
+            ctx.setLineDash(phase: 0, lengths: [3.5 * unitScale, 2.5 * unitScale])
+            ctx.strokePath()
+            ctx.setLineDash(phase: 0, lengths: [])
+        }
 
         // Realistic loupe lens with soft elevation drop shadow
         let lensPath: CGPath = (shape == .circle)
@@ -766,9 +793,9 @@ public final class AnnotationRenderer {
 
         ctx.saveGState()
         ctx.setShadow(
-            offset: CGSize(width: 0, height: 4.0 * unitScale),
-            blur: 13.0 * unitScale,
-            color: NSColor.black.withAlphaComponent(0.38).cgColor
+            offset: CGSize(width: 0, height: 4.5 * unitScale),
+            blur: 14.0 * unitScale,
+            color: NSColor.black.withAlphaComponent(0.36).cgColor
         )
         ctx.addPath(lensPath)
         ctx.setFillColor(NSColor.white.cgColor)
@@ -811,55 +838,105 @@ public final class AnnotationRenderer {
                 width: rw * lensRectTarget.width,
                 height: rh * lensRectTarget.height
             )
-            // High clarity zoom: crisp pixel edges at high magnification, smooth vector clarity at 2x
             ctx.interpolationQuality = clampedZoom >= 3.5 ? .none : .high
             drawCGImageUpright(cropped, in: destRect, context: ctx)
         }
 
-        // Subtle inner rim vignette/highlight right along the glass perimeter (never altering center pixels)
-        let innerRimInset = strokeW * 0.6 + 0.7 * unitScale
-        let innerRimRect = lensRectTarget.insetBy(dx: innerRimInset, dy: innerRimInset)
-        if innerRimRect.width > 4 && innerRimRect.height > 4 {
-            let innerRimPath: CGPath = (shape == .circle)
-                ? CGPath(ellipseIn: innerRimRect, transform: nil)
-                : CGPath(
-                    roundedRect: innerRimRect,
-                    cornerWidth: max(2.0, lensCorner - innerRimInset),
-                    cornerHeight: max(2.0, lensCorner - innerRimInset),
-                    transform: nil
-                )
-            ctx.addPath(innerRimPath)
-            ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.22).cgColor)
-            ctx.setLineWidth(max(0.8, 1.1 * unitScale))
+        // Optical top-left glass specular arc highlight along upper-left perimeter (keeps center pixels 100% pure)
+        if shape == .circle && lr > 16.0 * unitScale {
+            let softArcRadius = max(4.0, lr - strokeW * 0.5 - 3.6 * unitScale)
+            let softArc = CGMutablePath()
+            softArc.addArc(
+                center: lc,
+                radius: softArcRadius,
+                startAngle: -CGFloat.pi * 0.87,
+                endAngle: -CGFloat.pi * 0.20,
+                clockwise: false
+            )
+            ctx.addPath(softArc)
+            ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.16).cgColor)
+            ctx.setLineWidth(max(2.2 * unitScale, lr * 0.065))
+            ctx.setLineCap(.round)
+            ctx.strokePath()
+
+            let crispArcRadius = max(4.0, lr - strokeW * 0.5 - 2.2 * unitScale)
+            let crispArc = CGMutablePath()
+            crispArc.addArc(
+                center: lc,
+                radius: crispArcRadius,
+                startAngle: -CGFloat.pi * 0.82,
+                endAngle: -CGFloat.pi * 0.26,
+                clockwise: false
+            )
+            ctx.addPath(crispArc)
+            ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.45).cgColor)
+            ctx.setLineWidth(max(1.0, 1.25 * unitScale))
+            ctx.setLineCap(.round)
+            ctx.strokePath()
+        } else if shape == .rectangle && lr > 16.0 * unitScale {
+            let sheenInset = strokeW * 0.5 + 2.4 * unitScale
+            let sheenRect = lensRectTarget.insetBy(dx: sheenInset, dy: sheenInset)
+            let sheen = CGMutablePath()
+            sheen.move(to: CGPoint(x: sheenRect.minX, y: sheenRect.minY + sheenRect.height * 0.42))
+            sheen.addLine(to: CGPoint(x: sheenRect.minX, y: sheenRect.minY + max(2, lensCorner - sheenInset)))
+            sheen.addQuadCurve(
+                to: CGPoint(x: sheenRect.minX + max(2, lensCorner - sheenInset), y: sheenRect.minY),
+                control: CGPoint(x: sheenRect.minX, y: sheenRect.minY)
+            )
+            sheen.addLine(to: CGPoint(x: sheenRect.minX + sheenRect.width * 0.55, y: sheenRect.minY))
+            ctx.addPath(sheen)
+            ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.40).cgColor)
+            ctx.setLineWidth(max(1.0, 1.25 * unitScale))
+            ctx.setLineCap(.round)
             ctx.strokePath()
         }
         ctx.restoreGState()
 
-        // Dual-ring glass bezel (outer dark contrast hairline + main bezel ring + crisp white specular inner rim)
-        ctx.addPath(lensPath)
-        ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.38).cgColor)
-        ctx.setLineWidth(strokeW + 1.8 * unitScale)
-        ctx.strokePath()
+        // Crisp outer colored bezel + separate inner white glass bezel ring
+        if isLightBorder {
+            let outerHairlineRect = lensRectTarget.insetBy(dx: -strokeW * 0.5 - 0.3 * unitScale, dy: -strokeW * 0.5 - 0.3 * unitScale)
+            let outerHairlinePath: CGPath = (shape == .circle)
+                ? CGPath(ellipseIn: outerHairlineRect, transform: nil)
+                : CGPath(roundedRect: outerHairlineRect, cornerWidth: lensCorner + strokeW * 0.5, cornerHeight: lensCorner + strokeW * 0.5, transform: nil)
+            ctx.addPath(outerHairlinePath)
+            ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.18).cgColor)
+            ctx.setLineWidth(max(0.5, 0.65 * unitScale))
+            ctx.strokePath()
+        }
 
         ctx.addPath(lensPath)
         ctx.setStrokeColor(borderColor.cgColor)
         ctx.setLineWidth(strokeW)
         ctx.strokePath()
 
-        let specularInset = strokeW * 0.35
-        let specRect = lensRectTarget.insetBy(dx: specularInset, dy: specularInset)
-        if specRect.width > 4 && specRect.height > 4 {
-            let specPath: CGPath = (shape == .circle)
-                ? CGPath(ellipseIn: specRect, transform: nil)
+        if isLightBorder {
+            let grooveInset = strokeW * 0.5 + 0.35 * unitScale
+            let grooveRect = lensRectTarget.insetBy(dx: grooveInset, dy: grooveInset)
+            if grooveRect.width > 4 && grooveRect.height > 4 {
+                let groovePath: CGPath = (shape == .circle)
+                    ? CGPath(ellipseIn: grooveRect, transform: nil)
+                    : CGPath(roundedRect: grooveRect, cornerWidth: max(2.0, lensCorner - grooveInset), cornerHeight: max(2.0, lensCorner - grooveInset), transform: nil)
+                ctx.addPath(groovePath)
+                ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.18).cgColor)
+                ctx.setLineWidth(max(0.6, 0.75 * unitScale))
+                ctx.strokePath()
+            }
+        }
+
+        let innerBezelInset = strokeW * 0.5 + (isLightBorder ? 1.15 : 0.85) * unitScale
+        let innerBezelRect = lensRectTarget.insetBy(dx: innerBezelInset, dy: innerBezelInset)
+        if innerBezelRect.width > 4 && innerBezelRect.height > 4 {
+            let innerBezelPath: CGPath = (shape == .circle)
+                ? CGPath(ellipseIn: innerBezelRect, transform: nil)
                 : CGPath(
-                    roundedRect: specRect,
-                    cornerWidth: max(2.0, lensCorner - specularInset),
-                    cornerHeight: max(2.0, lensCorner - specularInset),
+                    roundedRect: innerBezelRect,
+                    cornerWidth: max(2.0, lensCorner - innerBezelInset),
+                    cornerHeight: max(2.0, lensCorner - innerBezelInset),
                     transform: nil
                 )
-            ctx.addPath(specPath)
-            ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.55).cgColor)
-            ctx.setLineWidth(max(0.6, 0.8 * unitScale))
+            ctx.addPath(innerBezelPath)
+            ctx.setStrokeColor(NSColor.white.withAlphaComponent(isLightBorder ? 0.78 : 0.90).cgColor)
+            ctx.setLineWidth(max(1.0, 1.25 * unitScale))
             ctx.strokePath()
         }
 
@@ -887,45 +964,32 @@ public final class AnnotationRenderer {
             color: color.nsColor
         )
         let maxTextWidth = max(targetSize.width - ptOrigin.x - 4.0 * unitScale, scaledFontSize * 4.0)
-        let measured = (text as NSString).boundingRect(
-            with: CGSize(width: maxTextWidth, height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: attrs
+        let layout = AnnotationGeometry.textOpticalPillRect(
+            text: text,
+            originPt: ptOrigin,
+            fontSize: scaledFontSize,
+            isBold: isBold,
+            hasPillBackground: hasPillBackground,
+            maxTextWidth: maxTextWidth
         )
-        let exactBounds = CGRect(
-            x: ptOrigin.x,
-            y: ptOrigin.y,
-            width: ceil(measured.width),
-            height: ceil(measured.height)
-        )
-        let textDrawRect = CGRect(
-            x: ptOrigin.x,
-            y: ptOrigin.y,
-            width: ceil(measured.width) + 4.0,
-            height: ceil(measured.height) + 2.0
-        )
+        let pillRect = layout.pillRect
+        let textDrawRect = layout.textDrawRect
 
         ctx.saveGState()
         if hasPillBackground {
             let baseMetrics = AnnotationGeometry.textPillMetrics(fontSize: CGFloat(fontSize), hasPillBackground: true)
-            let padX = baseMetrics.padX * unitScale
-            let padY = baseMetrics.padY * unitScale
-            let corner = baseMetrics.cornerRadius * unitScale
-            let pillRect = exactBounds.insetBy(dx: -padX, dy: -padY)
+            let corner = min(baseMetrics.cornerRadius * unitScale, pillRect.height * 0.48)
             let luminance = colorLuminance(color)
             let isDarkPill = luminance > 0.6
             let bgColor = isDarkPill
-                ? NSColor(calibratedWhite: 0.09, alpha: 0.80)
-                : NSColor.white.withAlphaComponent(0.92)
-            let borderColor = isDarkPill
-                ? NSColor.white.withAlphaComponent(0.18)
-                : NSColor.black.withAlphaComponent(0.12)
+                ? NSColor(calibratedWhite: 0.08, alpha: 0.84)
+                : NSColor.white.withAlphaComponent(0.93)
             let pillPath = CGPath(roundedRect: pillRect, cornerWidth: corner, cornerHeight: corner, transform: nil)
 
             ctx.saveGState()
             ctx.setShadow(
-                offset: CGSize(width: 0, height: 1.8 * unitScale),
-                blur: 5.0 * unitScale,
+                offset: CGSize(width: 0, height: 1.6 * unitScale),
+                blur: 4.8 * unitScale,
                 color: NSColor.black.withAlphaComponent(0.24).cgColor
             )
             ctx.addPath(pillPath)
@@ -933,10 +997,36 @@ public final class AnnotationRenderer {
             ctx.fillPath()
             ctx.restoreGState()
 
-            ctx.addPath(pillPath)
-            ctx.setStrokeColor(borderColor.cgColor)
-            ctx.setLineWidth(max(0.75, 0.9 * unitScale))
+            // Subtle dual 0.5pt Retina hairlines (outer dark separation + inner glass rim)
+            let outerStroke = 0.5 * unitScale
+            let outerRect = pillRect.insetBy(dx: -outerStroke * 0.5, dy: -outerStroke * 0.5)
+            let outerPath = CGPath(
+                roundedRect: outerRect,
+                cornerWidth: corner + outerStroke * 0.5,
+                cornerHeight: corner + outerStroke * 0.5,
+                transform: nil
+            )
+            ctx.addPath(outerPath)
+            ctx.setStrokeColor(NSColor.black.withAlphaComponent(isDarkPill ? 0.30 : 0.11).cgColor)
+            ctx.setLineWidth(outerStroke)
             ctx.strokePath()
+
+            let innerStroke = 0.5 * unitScale
+            let innerRect = pillRect.insetBy(dx: innerStroke * 0.5, dy: innerStroke * 0.5)
+            if innerRect.width > 2 && innerRect.height > 2 {
+                let innerPath = CGPath(
+                    roundedRect: innerRect,
+                    cornerWidth: max(1.0, corner - innerStroke * 0.5),
+                    cornerHeight: max(1.0, corner - innerStroke * 0.5),
+                    transform: nil
+                )
+                ctx.addPath(innerPath)
+                ctx.setStrokeColor((isDarkPill
+                    ? NSColor.white.withAlphaComponent(0.13)
+                    : NSColor.white.withAlphaComponent(0.65)).cgColor)
+                ctx.setLineWidth(innerStroke)
+                ctx.strokePath()
+            }
         } else {
             applyAdaptiveCalloutShadow(for: color, in: ctx, unitScale: unitScale, elevation: 0.85)
         }

@@ -727,4 +727,48 @@ struct ClipPinAnnotationTests {
         let resolvedNilLevel = AnnotationSessionController.resolvedColorPanelLevel(for: nil)
         #expect(resolvedNilLevel.rawValue >= NSWindow.Level.floating.rawValue)
     }
+
+    @Test("Text pill optical vertical centering aligns mixed CJK/Latin glyph ink symmetrically inside pill")
+    func textPillOpticalVerticalCentering() {
+        let w = 520, h = 160
+        let base = makeTestImage(width: w, height: h, pattern: false) // pure white background
+        let controller = AnnotationSessionController(baseImage: base, dpiScale: 2.0)
+        controller.document = AnnotationDocument(items: [
+            AnnotationItem(payload: .text(
+                origin: NormalizedPoint(x: 0.12, y: 0.35),
+                text: "⌘E 二次编辑",
+                fontSize: 16.0,
+                isBold: true,
+                color: .yellow,
+                hasPillBackground: true
+            ))
+        ])
+
+        let rendered = controller.renderCompositeCGImage()
+        let bytes = pixelBytes(of: rendered)
+
+        var pillMinY = h, pillMaxY = 0
+        var yellowMinY = h, yellowMaxY = 0
+        for y in 0..<h {
+            for x in 0..<w {
+                let idx = (y * w + x) * 4
+                let r = Int(bytes[idx]), g = Int(bytes[idx + 1]), b = Int(bytes[idx + 2])
+                // Dark pill interior pixels (dark gray/black, clearly darker than white background + shadow)
+                if r < 90 && g < 90 && b < 90 {
+                    pillMinY = min(pillMinY, y)
+                    pillMaxY = max(pillMaxY, y)
+                }
+                // Yellow glyph ink pixels (high R & G, low B)
+                if r > 180 && g > 140 && b < 80 {
+                    yellowMinY = min(yellowMinY, y)
+                    yellowMaxY = max(yellowMaxY, y)
+                }
+            }
+        }
+
+        #expect(pillMaxY > pillMinY && yellowMaxY > yellowMinY)
+        let topDarkGap = yellowMinY - pillMinY
+        let bottomDarkGap = pillMaxY - yellowMaxY
+        #expect(abs(topDarkGap - bottomDarkGap) <= 2, "Expected symmetric top (\(topDarkGap)px) and bottom (\(bottomDarkGap)px) pill padding")
+    }
 }

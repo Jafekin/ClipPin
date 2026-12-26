@@ -1233,39 +1233,44 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         let unitScale = currentUnitScale()
         let originPt = origin.cgPoint(in: bounds.size)
         let font = tv.font ?? NSFont.systemFont(ofSize: 18)
-        let padding = editorContainerPadding(style: style, unitScale: unitScale)
         styleTextEditorContainer(container, style: style, unitScale: unitScale)
 
         let maxTextWidth = max(48.0, bounds.width - originPt.x - 4.0 * unitScale)
-        // Include any active marked IME text cleanly since `tv.string` already contains marked characters in NSTextView
         let rawText = tv.string
-        let measureSample = rawText.isEmpty ? "输入文字" : (rawText.hasSuffix("\n") ? rawText + " " : rawText + " ")
-        let attrs = AnnotationGeometry.textAttributes(
+        let measureSample = rawText.isEmpty ? "输入文字" : (rawText.hasSuffix("\n") ? rawText + " " : rawText)
+        let minWidth = max(ceil(font.pointSize * 3.4), 48.0)
+
+        let layout = AnnotationGeometry.textOpticalPillRect(
+            text: measureSample,
+            originPt: originPt,
             fontSize: font.pointSize,
             isBold: style.isBold,
-            color: style.color.nsColor
-        )
-        let measured = (measureSample as NSString).boundingRect(
-            with: CGSize(width: maxTextWidth, height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: attrs
+            hasPillBackground: true,
+            maxTextWidth: maxTextWidth,
+            minimumTextWidth: minWidth
         )
 
-        let textW = min(maxTextWidth, max(ceil(font.pointSize * 3.6), ceil(measured.width) + 6.0))
-        let textH = max(ceil(font.pointSize * 1.32) + 2.0, ceil(measured.height) + 2.0)
+        // When pill background is off, keep compact symmetric focus padding; when pill is on, match optical pillRect 1:1!
+        let containerFrame: CGRect
+        if style.textPillBackground {
+            containerFrame = layout.pillRect
+        } else {
+            let pad = editorContainerPadding(style: style, unitScale: unitScale)
+            containerFrame = CGRect(
+                x: originPt.x - pad.padX,
+                y: layout.pillRect.minY + (AnnotationGeometry.textPillMetrics(fontSize: font.pointSize, hasPillBackground: true).padY - pad.padY),
+                width: layout.textDrawRect.width + pad.padX * 2.0,
+                height: layout.pillRect.height - (AnnotationGeometry.textPillMetrics(fontSize: font.pointSize, hasPillBackground: true).padY - pad.padY) * 2.0
+            )
+        }
 
-        // Place tv's glyph origin at EXACTLY `originPt` so committed CoreGraphics drawText has 0.0pt jump!
-        container.frame = CGRect(
-            x: originPt.x - padding.padX,
-            y: originPt.y - padding.padY,
-            width: textW + padding.padX * 2.0,
-            height: textH + padding.padY * 2.0
-        )
+        // Keep tv's glyph origin at EXACTLY `originPt` in canvas coordinates (`0.0pt` jump on commit!)
+        container.frame = containerFrame
         tv.frame = CGRect(
-            x: padding.padX,
-            y: padding.padY,
-            width: textW,
-            height: textH
+            x: originPt.x - containerFrame.minX,
+            y: originPt.y - containerFrame.minY,
+            width: min(maxTextWidth, max(minWidth, layout.textDrawRect.width + 6.0)),
+            height: layout.textDrawRect.height
         )
     }
 
