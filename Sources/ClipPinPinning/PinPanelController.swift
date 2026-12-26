@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import CoreGraphics
 import UniformTypeIdentifiers
 import ClipPinCore
@@ -9,7 +10,7 @@ enum PinContentPayload {
     case text(String)
 }
 
-final class PinPanelController: NSObject, NSPopoverDelegate {
+final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
     let id = UUID()
     let panel: PinPanel
 
@@ -29,8 +30,12 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
 
     private var expandedFrame: CGRect
     private var preAnnotationDocument: AnnotationDocument?
+    private var pinchNormalizedAnchor: CGPoint?
+    private var isAnimatingCollapse = false
+    private var isRunningOCR = false
 
     private let rootView = PinRootContainerView()
+    private let rimOverlayView = PinRimOverlayView()
     private var imageView: PinImageDisplayView?
     private var textCardView: PinTextCardView?
     private var miniBadgeView: PinMiniBadgeView?
@@ -45,6 +50,7 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
     private var hasActiveOCRResults = false
     private var isPointerInside = false
 
+    private let siblingFramesProvider: (PinPanelController) -> [CGRect]
     private let onClose: (PinPanelController, Bool) -> Void
     private let onStateChanged: () -> Void
     private let onToggleAllVisibility: () -> Void
@@ -54,6 +60,7 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
         initialFrame: CGRect,
         initialZoom: CGFloat,
         initialOpacity: CGFloat,
+        siblingFramesProvider: @escaping (PinPanelController) -> [CGRect] = { _ in [] },
         onClose: @escaping (PinPanelController, Bool) -> Void,
         onStateChanged: @escaping () -> Void,
         onToggleAllVisibility: @escaping () -> Void
@@ -61,6 +68,7 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
         self.expandedFrame = initialFrame
         self.zoomScale = PinUtilities.clamp(initialZoom, min: PinConstants.minZoom, max: PinConstants.maxZoom)
         self.opacity = PinUtilities.clamp(initialOpacity, min: PinConstants.minOpacity, max: PinConstants.maxOpacity)
+        self.siblingFramesProvider = siblingFramesProvider
         self.onClose = onClose
         self.onStateChanged = onStateChanged
         self.onToggleAllVisibility = onToggleAllVisibility
@@ -87,7 +95,7 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
 
         configurePanel()
         configureContent()
-        updateBorderStyle()
+        updateBorderAndStripState()
         panel.alphaValue = opacity
     }
 
@@ -106,15 +114,24 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
         panel.onShortcut = { [weak self] event in
             self?.handleKeyEquivalent(event) ?? false
         }
+        panel.onKeyDownEvent = { [weak self] event in
+            self?.handleKeyDownMicroControl(event) ?? false
+        }
         panel.onScrollEvent = { [weak self] event in
             self?.handleScroll(event) ?? false
+        }
+        panel.onMagnifyEvent = { [weak self] event in
+            self?.handleMagnify(event) ?? false
+        }
+        panel.onSmartMagnifyEvent = { [weak self] event in
+            self?.handleSmartMagnify(event) ?? false
         }
         panel.onDidMoveFrame = { [weak self] in
             guard let self else { return }
             if self.isAnnotating, let toolbarPanel = self.toolbarPanel {
                 toolbarPanel.reposition(relativeTo: self.panel.frame)
             }
-            if !self.isCollapsed {
+            if !self.isCollapsed && !self.isAnimatingCollapse {
                 self.expandedFrame = self.panel.frame
             }
         }
@@ -124,10 +141,16 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
             self.isPointerInside = inside
             self.refreshActionStripVisibility()
         }
+        rootView.onAppearanceChanged = { [weak self] in
+            self?.rimOverlayView.needsLayout = true
+            self?.toolbarPanel?.appearance = self?.panel.effectiveAppearance
+        }
     }
 
     private func configureContent() {
-        rootView.layer?.cornerRadius = isImagePin ? PinConstants.cornerRadius : PinConstants.textCornerRadius
+        let baseRadius = isImagePin ? PinConstants.cornerRadius : PinConstants.textCornerRadius
+        rootView.layer?.cornerRadius = baseRadius
+        rootView.layer?.cornerCurve = .continuous
         rootView.layer?.masksToBounds = false
 
         if isImagePin {
@@ -144,6 +167,14 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
                 self?.showHUD("已复制文字")
             }
             view.onScroll = { [weak self] event in self?.handleScroll(event) ?? false }
+            view.onMagnify = { [weak self] event in self?.handleMagnify(event) ?? false }
+            view.onSmartMagnify = { [weak self] event in self?.handleSmartMagnify(event) ?? false }
+            view.onResolveDragOrigin = { [weak self] raw, mods in
+                self?.resolveDraggedOrigin(raw, modifiers: mods) ?? raw
+            }
+            view.onBeginCommandDragOut = { [weak self] sourceView, downEvent in
+                self?.beginCommandDragOut(from: sourceView, event: downEvent)
+            }
             rootView.addSubview(view)
             NSLayoutConstraint.activate([
                 view.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
@@ -157,7 +188,21 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
             view.translatesAutoresizingMaskIntoConstraints = false
             view.onDoubleClick = { [weak self] in self?.toggleCollapse() }
             view.onRequestContextMenu = { [weak self] event in self?.presentContextMenu(for: event) }
+            view.onCopyRequested = { [weak self] in self?.copyPrimaryContent() }
             view.onScroll = { [weak self] event in self?.handleScroll(event) ?? false }
+            view.onMagnify = { [weak self] event in self?.handleMagnify(event) ?? false }
+            view.onSmartMagnify = { [weak self] event in self?.handleSmartMagnify(event) ?? false }
+            view.onKeyDown = { [weak self] event in
+                if self?.handleKeyEquivalent(event) == true { return true }
+                return self?.handleKeyDownMicroControl(event) ?? false
+            }
+            view.onEscape = { [weak self] in self?.handleEscape() ?? false }
+            view.onResolveDragOrigin = { [weak self] raw, mods in
+                self?.resolveDraggedOrigin(raw, modifiers: mods) ?? raw
+            }
+            view.onBeginCommandDragOut = { [weak self] sourceView, downEvent in
+                self?.beginCommandDragOut(from: sourceView, event: downEvent)
+            }
             rootView.addSubview(view)
             NSLayoutConstraint.activate([
                 view.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
@@ -168,23 +213,42 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
             textCardView = view
         }
 
-        // Hover action strip
+        // Dual-hairline rim + active mode accent border overlay
+        rimOverlayView.cornerRadius = baseRadius
+        rimOverlayView.translatesAutoresizingMaskIntoConstraints = false
+        rootView.addSubview(rimOverlayView)
+        NSLayoutConstraint.activate([
+            rimOverlayView.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
+            rimOverlayView.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
+            rimOverlayView.topAnchor.constraint(equalTo: rootView.topAnchor),
+            rimOverlayView.bottomAnchor.constraint(equalTo: rootView.bottomAnchor)
+        ])
+
+        // Hover action strip: top-right on Image Pins; bottom-right on Text Pins so the top metadata
+        // strip's quick-copy button stays stationary and unoccluded at all times.
         let stripButtons = makeActionStripButtons()
         let strip = PinActionStripView(buttons: stripButtons)
         strip.translatesAutoresizingMaskIntoConstraints = false
         rootView.addSubview(strip)
-        NSLayoutConstraint.activate([
-            strip.topAnchor.constraint(equalTo: rootView.topAnchor, constant: 6),
-            strip.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -6)
-        ])
+        if isImagePin {
+            NSLayoutConstraint.activate([
+                strip.topAnchor.constraint(equalTo: rootView.topAnchor, constant: 7),
+                strip.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -7)
+            ])
+        } else {
+            NSLayoutConstraint.activate([
+                strip.bottomAnchor.constraint(equalTo: rootView.bottomAnchor, constant: -7),
+                strip.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -7)
+            ])
+        }
         actionStripView = strip
 
         // Click-through lock badge
         lockBadgeView.translatesAutoresizingMaskIntoConstraints = false
         rootView.addSubview(lockBadgeView)
         NSLayoutConstraint.activate([
-            lockBadgeView.topAnchor.constraint(equalTo: rootView.topAnchor, constant: 6),
-            lockBadgeView.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 6)
+            lockBadgeView.topAnchor.constraint(equalTo: rootView.topAnchor, constant: 7),
+            lockBadgeView.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 7)
         ])
 
         // HUD toast pill
@@ -192,47 +256,44 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
         rootView.addSubview(hudView)
         NSLayoutConstraint.activate([
             hudView.centerXAnchor.constraint(equalTo: rootView.centerXAnchor),
-            hudView.bottomAnchor.constraint(equalTo: rootView.bottomAnchor, constant: -10)
+            hudView.bottomAnchor.constraint(equalTo: rootView.bottomAnchor, constant: isImagePin ? -10 : -36)
         ])
     }
 
     private func makeActionStripButtons() -> [PinActionButtonSpec] {
         if isImagePin {
             return [
-                PinActionButtonSpec(symbolName: "doc.on.doc", tooltip: "复制图片 (⌘C)", isDestructive: false) { [weak self] in
+                PinActionButtonSpec(id: .copy, symbolName: "doc.on.doc", tooltip: "复制图片 (⌘C)", isDestructive: false) { [weak self] in
                     self?.copyPrimaryContent()
                 },
-                PinActionButtonSpec(symbolName: "pencil.tip.crop.circle", tooltip: "标注/二次编辑 (⌘E)", isDestructive: false) { [weak self] in
+                PinActionButtonSpec(id: .annotate, symbolName: "pencil.tip.crop.circle", tooltip: "二次标注 (⌘E)", isDestructive: false) { [weak self] in
                     self?.toggleAnnotationMode()
                 },
-                PinActionButtonSpec(symbolName: "text.viewfinder", tooltip: "识别文字/二维码 (OCR)", isDestructive: false) { [weak self] in
-                    self?.triggerOCR()
+                PinActionButtonSpec(id: .ocr, symbolName: "text.viewfinder", tooltip: "提取文字/二维码 (OCR)", isDestructive: false) { [weak self] in
+                    self?.toggleOrTriggerOCR()
                 },
-                PinActionButtonSpec(symbolName: "square.and.arrow.down", tooltip: "另存为 PNG (⌘S)", isDestructive: false) { [weak self] in
+                PinActionButtonSpec(id: .save, symbolName: "square.and.arrow.down", tooltip: "另存为 PNG… (⌘S)", isDestructive: false) { [weak self] in
                     self?.saveImageAsPNG()
                 },
-                PinActionButtonSpec(symbolName: "lock", tooltip: "鼠标穿透锁定 (⌘L)", isDestructive: false) { [weak self] in
+                PinActionButtonSpec(id: .lock, symbolName: "lock", tooltip: "鼠标穿透锁定 (⌘L)", isDestructive: false) { [weak self] in
                     self?.setClickThroughLocked(true)
                 },
-                PinActionButtonSpec(symbolName: "arrow.down.right.and.arrow.up.left", tooltip: "折叠 (双击)", isDestructive: false) { [weak self] in
+                PinActionButtonSpec(id: .collapse, symbolName: "arrow.down.right.and.arrow.up.left", tooltip: "折叠为浮标 (Space / 双击)", isDestructive: false) { [weak self] in
                     self?.toggleCollapse()
                 },
-                PinActionButtonSpec(symbolName: "xmark", tooltip: "关闭 (ESC)", isDestructive: true) { [weak self] in
+                PinActionButtonSpec(id: .close, symbolName: "xmark", tooltip: "关闭 (ESC)", isDestructive: true) { [weak self] in
                     self?.close(pushToClosedStack: true)
                 }
             ]
         } else {
             return [
-                PinActionButtonSpec(symbolName: "doc.on.doc", tooltip: "复制文字 (⌘C)", isDestructive: false) { [weak self] in
-                    self?.copyPrimaryContent()
-                },
-                PinActionButtonSpec(symbolName: "lock", tooltip: "鼠标穿透锁定 (⌘L)", isDestructive: false) { [weak self] in
+                PinActionButtonSpec(id: .lock, symbolName: "lock", tooltip: "鼠标穿透锁定 (⌘L)", isDestructive: false) { [weak self] in
                     self?.setClickThroughLocked(true)
                 },
-                PinActionButtonSpec(symbolName: "arrow.down.right.and.arrow.up.left", tooltip: "折叠 (双击)", isDestructive: false) { [weak self] in
+                PinActionButtonSpec(id: .collapse, symbolName: "arrow.down.right.and.arrow.up.left", tooltip: "折叠为浮标 (Space / 双击)", isDestructive: false) { [weak self] in
                     self?.toggleCollapse()
                 },
-                PinActionButtonSpec(symbolName: "xmark", tooltip: "关闭 (ESC)", isDestructive: true) { [weak self] in
+                PinActionButtonSpec(id: .close, symbolName: "xmark", tooltip: "关闭 (ESC)", isDestructive: true) { [weak self] in
                     self?.close(pushToClosedStack: true)
                 }
             ]
@@ -254,6 +315,7 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
 
     func revealFromHidden() {
         panel.orderFrontRegardless()
+        panel.invalidateShadow()
         if isAnnotating {
             toolbarPanel?.attach(to: panel)
         }
@@ -320,22 +382,26 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
 
     // MARK: - Appearance & Overlays
 
-    private func updateBorderStyle() {
-        rootView.layer?.borderWidth = isClickThroughLocked ? 1.5 : 0.75
+    private func updateBorderAndStripState() {
         if isClickThroughLocked {
-            rootView.layer?.borderColor = NSColor.systemOrange.withAlphaComponent(0.65).cgColor
-        } else if isAnnotating {
-            rootView.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.85).cgColor
+            rimOverlayView.rimStyle = .clickThroughLocked
+        } else if isAnnotating || hasActiveOCRResults || isRunningOCR {
+            rimOverlayView.rimStyle = .activeAccent
         } else {
-            rootView.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.45).cgColor
+            rimOverlayView.rimStyle = .standard
         }
+
+        actionStripView?.setActive(isAnnotating, for: .annotate)
+        actionStripView?.setActive(hasActiveOCRResults || isRunningOCR, for: .ocr)
+        actionStripView?.setActive(isClickThroughLocked, for: .lock)
     }
 
     private func refreshActionStripVisibility() {
         guard let strip = actionStripView else { return }
-        let shouldShow = isPointerInside && !isCollapsed && !isClickThroughLocked && !isAnnotating
-        let minWidth: CGFloat = isImagePin ? 168 : 102
-        strip.setVisible(shouldShow && panel.frame.width >= minWidth && panel.frame.height >= 36)
+        let shouldShow = isPointerInside && !isCollapsed && !isAnimatingCollapse && !isClickThroughLocked
+        let minWidth: CGFloat = isImagePin ? 182 : 102
+        let minHeight: CGFloat = isImagePin ? 38 : 72
+        strip.setVisible(shouldShow && panel.frame.width >= minWidth && panel.frame.height >= minHeight)
     }
 
     private func showHUD(_ text: String) {
@@ -343,7 +409,78 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
         hudView.show(message: text)
     }
 
-    // MARK: - Zoom & Opacity
+    // MARK: - Magnetic Snapping & Native Drag-Out
+
+    private func resolveDraggedOrigin(_ proposedOrigin: CGPoint, modifiers: NSEvent.ModifierFlags) -> CGPoint {
+        if modifiers.contains(.option) {
+            return CGPoint(x: proposedOrigin.x.rounded(), y: proposedOrigin.y.rounded())
+        }
+        let proposedRect = CGRect(origin: proposedOrigin, size: panel.frame.size)
+        let screen = PinUtilities.bestScreen(for: proposedRect)
+        let siblings = siblingFramesProvider(self)
+        return PinUtilities.snappedOrigin(
+            proposedOrigin: proposedOrigin,
+            movingSize: panel.frame.size,
+            screenVisibleFrame: screen.visibleFrame,
+            siblingFrames: siblings,
+            threshold: PinConstants.snapThreshold
+        )
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        .copy
+    }
+
+    private func beginCommandDragOut(from sourceView: NSView, event: NSEvent) {
+        if isImagePin {
+            guard let cgImage = currentCompositeImage(),
+                  let exported = PinUtilities.writeDragOutTempPNG(cgImage: cgImage, dpiScale: dpiScale) else {
+                return
+            }
+
+            let pasteboardItem = NSPasteboardItem()
+            if let urlPlist = (exported.fileURL as NSURL).pasteboardPropertyList(forType: .fileURL) {
+                pasteboardItem.setPropertyList(urlPlist, forType: .fileURL)
+            } else {
+                pasteboardItem.setData(exported.fileURL.dataRepresentation, forType: .fileURL)
+            }
+            pasteboardItem.setData(exported.pngData, forType: .png)
+
+            let draggingItem = NSDraggingItem(pasteboardWriter: pasteboardItem)
+            let previewImage = PinUtilities.makeDragPreviewImage(
+                from: cgImage,
+                fitting: CGSize(width: min(240, max(72, sourceView.bounds.width)), height: min(180, max(54, sourceView.bounds.height)))
+            )
+            let localPoint = sourceView.convert(event.locationInWindow, from: nil)
+            let dragFrame = CGRect(
+                x: localPoint.x - previewImage.size.width * 0.5,
+                y: localPoint.y - previewImage.size.height * 0.5,
+                width: previewImage.size.width,
+                height: previewImage.size.height
+            )
+            draggingItem.setDraggingFrame(dragFrame, contents: previewImage)
+            let session = sourceView.beginDraggingSession(with: [draggingItem], event: event, source: self)
+            session.animatesToStartingPositionsOnCancelOrFail = true
+        } else {
+            let payloadText = textCardView?.selectedText ?? textContent
+            guard !payloadText.isEmpty else { return }
+
+            let draggingItem = NSDraggingItem(pasteboardWriter: payloadText as NSString)
+            let previewImage = PinUtilities.makeTextDragPreviewImage(snippet: payloadText)
+            let localPoint = sourceView.convert(event.locationInWindow, from: nil)
+            let dragFrame = CGRect(
+                x: localPoint.x - previewImage.size.width * 0.5,
+                y: localPoint.y - previewImage.size.height * 0.5,
+                width: previewImage.size.width,
+                height: previewImage.size.height
+            )
+            draggingItem.setDraggingFrame(dragFrame, contents: previewImage)
+            let session = sourceView.beginDraggingSession(with: [draggingItem], event: event, source: self)
+            session.animatesToStartingPositionsOnCancelOrFail = true
+        }
+    }
+
+    // MARK: - Trackpad Pinch-to-Zoom, Precise Scroll & Opacity
 
     private var basePointSize: CGSize {
         if isImagePin, let baseImage {
@@ -352,30 +489,109 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
                 height: CGFloat(baseImage.height) / max(dpiScale, 1.0)
             )
         }
-        let screen = PinUtilities.activeScreen(containing: CGPoint(x: panel.frame.midX, y: panel.frame.midY))
+        let screen = PinUtilities.bestScreen(for: panel.frame)
         return PinUtilities.measureTextPinSize(for: textContent, zoomScale: 1.0, maxScreenWidth: screen.visibleFrame.width)
     }
 
-    private func handleScroll(_ event: NSEvent) -> Bool {
-        if isAnnotating { return false }
-        let rawDelta = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 10.0
-        guard abs(rawDelta) > 0.01 else { return false }
+    private func screenLocation(for event: NSEvent) -> CGPoint {
+        if let eventWindow = event.window {
+            return eventWindow.convertPoint(toScreen: event.locationInWindow)
+        }
+        return NSEvent.mouseLocation
+    }
 
-        if event.modifierFlags.contains(.option) {
-            let delta = rawDelta * 0.006
-            setOpacity(opacity + delta, showFeedback: true)
-            return true
+    private func handleMagnify(_ event: NSEvent) -> Bool {
+        guard !isAnnotating, !isCollapsed, !isAnimatingCollapse else { return false }
+
+        let anchorScreen = screenLocation(for: event)
+        if event.phase == .began || pinchNormalizedAnchor == nil {
+            let frame = panel.frame
+            let relX = PinUtilities.clamp((anchorScreen.x - frame.minX) / max(frame.width, 1), min: 0, max: 1)
+            let relY = PinUtilities.clamp((anchorScreen.y - frame.minY) / max(frame.height, 1), min: 0, max: 1)
+            pinchNormalizedAnchor = CGPoint(x: relX, y: relY)
         }
 
-        if isCollapsed { return false }
+        let factor = max(0.25, 1.0 + event.magnification)
+        if abs(factor - 1.0) > 0.0005 {
+            let targetZoom = PinUtilities.clamp(zoomScale * factor, min: PinConstants.minZoom, max: PinConstants.maxZoom)
+            applyZoom(
+                targetZoom,
+                anchorScreenPoint: anchorScreen,
+                fixedNormalizedAnchor: pinchNormalizedAnchor,
+                showFeedback: true
+            )
+        }
 
-        let factor = exp(rawDelta * 0.0045)
-        let targetZoom = PinUtilities.clamp(zoomScale * factor, min: PinConstants.minZoom, max: PinConstants.maxZoom)
-        applyZoom(targetZoom, anchorScreenPoint: NSEvent.mouseLocation, showFeedback: true)
+        if event.phase == .ended || event.phase == .cancelled {
+            pinchNormalizedAnchor = nil
+        }
         return true
     }
 
-    func applyZoom(_ newZoom: CGFloat, anchorScreenPoint: CGPoint?, showFeedback: Bool) {
+    private func handleSmartMagnify(_ event: NSEvent) -> Bool {
+        guard !isAnnotating, !isCollapsed, !isAnimatingCollapse else { return false }
+        let target: CGFloat = abs(zoomScale - 1.0) < 0.04 ? 2.0 : 1.0
+        applyZoom(target, anchorScreenPoint: screenLocation(for: event), showFeedback: true)
+        return true
+    }
+
+    private func handleScroll(_ event: NSEvent) -> Bool {
+        if isAnnotating || isAnimatingCollapse { return false }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+
+        if event.hasPreciseScrollingDeltas {
+            // Magic Trackpad / Magic Mouse continuous scrolling:
+            // Suppress tiny momentum tails so zoom/opacity never drifts after fingers lift.
+            let rawY = event.scrollingDeltaY
+            let effectiveY: CGFloat
+            if !event.momentumPhase.isEmpty {
+                if abs(rawY) < 1.25 { return true }
+                effectiveY = rawY * 0.22
+            } else {
+                effectiveY = rawY
+            }
+            guard abs(effectiveY) >= 0.08 else { return false }
+
+            if flags.contains(.option) {
+                let opacityDelta = effectiveY * 0.0038
+                setOpacity(opacity + opacityDelta, showFeedback: true)
+                return true
+            }
+
+            if isCollapsed { return false }
+
+            let factor = exp(effectiveY * 0.004)
+            let targetZoom = PinUtilities.clamp(zoomScale * factor, min: PinConstants.minZoom, max: PinConstants.maxZoom)
+            applyZoom(targetZoom, anchorScreenPoint: screenLocation(for: event), showFeedback: true)
+            return true
+        } else {
+            // Discrete Mouse Wheel notched stepping:
+            let wheelDelta = abs(event.scrollingDeltaY) > 0.001 ? event.scrollingDeltaY : event.deltaY
+            guard abs(wheelDelta) > 0.001 else { return false }
+            let direction: CGFloat = wheelDelta > 0 ? 1.0 : -1.0
+            let notches = PinUtilities.clamp(abs(wheelDelta), min: 1.0, max: 3.0)
+
+            if flags.contains(.option) {
+                let step = 0.05 * direction * round(notches)
+                setOpacity(opacity + step, showFeedback: true)
+                return true
+            }
+
+            if isCollapsed { return false }
+
+            let stepFactor = pow(1.08, direction * round(notches))
+            let targetZoom = PinUtilities.clamp(zoomScale * stepFactor, min: PinConstants.minZoom, max: PinConstants.maxZoom)
+            applyZoom(targetZoom, anchorScreenPoint: screenLocation(for: event), showFeedback: true)
+            return true
+        }
+    }
+
+    func applyZoom(
+        _ newZoom: CGFloat,
+        anchorScreenPoint: CGPoint?,
+        fixedNormalizedAnchor: CGPoint? = nil,
+        showFeedback: Bool
+    ) {
         guard !isCollapsed, !isAnnotating else { return }
         let clamped = PinUtilities.clamp(newZoom, min: PinConstants.minZoom, max: PinConstants.maxZoom)
         let oldFrame = panel.frame
@@ -388,7 +604,7 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
                 height: max(PinConstants.minPinDimension, (base.height * clamped).rounded())
             )
         } else {
-            let screen = PinUtilities.activeScreen(containing: CGPoint(x: oldFrame.midX, y: oldFrame.midY))
+            let screen = PinUtilities.bestScreen(for: oldFrame)
             newSize = PinUtilities.measureTextPinSize(
                 for: textContent,
                 zoomScale: clamped,
@@ -398,8 +614,8 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
         }
 
         let anchor = anchorScreenPoint ?? CGPoint(x: oldFrame.midX, y: oldFrame.midY)
-        let relX = (anchor.x - oldFrame.minX) / max(oldFrame.width, 1)
-        let relY = (anchor.y - oldFrame.minY) / max(oldFrame.height, 1)
+        let relX = fixedNormalizedAnchor?.x ?? PinUtilities.clamp((anchor.x - oldFrame.minX) / max(oldFrame.width, 1), min: 0, max: 1)
+        let relY = fixedNormalizedAnchor?.y ?? PinUtilities.clamp((anchor.y - oldFrame.minY) / max(oldFrame.height, 1), min: 0, max: 1)
         let newOrigin = CGPoint(
             x: (anchor.x - newSize.width * relX).rounded(),
             y: (anchor.y - newSize.height * relY).rounded()
@@ -411,6 +627,7 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
         panel.setFrame(nextFrame, display: true)
         panel.invalidateShadow()
         imageView?.updateZoomScale(clamped)
+        rimOverlayView.needsDisplay = true
         refreshActionStripVisibility()
 
         if showFeedback {
@@ -418,11 +635,15 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
         }
     }
 
-    func resetZoomToOneToOne() {
+    func applyZoomPreset(_ preset: CGFloat) {
         if isCollapsed {
-            toggleCollapse()
+            toggleCollapse(animated: false)
         }
-        applyZoom(1.0, anchorScreenPoint: CGPoint(x: panel.frame.midX, y: panel.frame.midY), showFeedback: true)
+        applyZoom(preset, anchorScreenPoint: CGPoint(x: panel.frame.midX, y: panel.frame.midY), showFeedback: true)
+    }
+
+    func resetZoomToOneToOne() {
+        applyZoomPreset(1.0)
     }
 
     func setOpacity(_ value: CGFloat, showFeedback: Bool) {
@@ -433,12 +654,12 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
         }
     }
 
-    // MARK: - Collapse / Expand
+    // MARK: - Animated Collapse / Expand
 
-    func toggleCollapse() {
-        if isClickThroughLocked { return }
+    func toggleCollapse(animated: Bool = true) {
+        if isClickThroughLocked || isAnimatingCollapse { return }
         if isAnnotating {
-            commitAnnotationAndExit()
+            commitAnnotationAndExit(copyResult: false, showFeedback: false)
         }
         tearDownOCR()
 
@@ -446,27 +667,31 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
             expandedFrame = panel.frame
             isCollapsed = true
 
-            imageView?.isHidden = true
-            textCardView?.isHidden = true
-            actionStripView?.isHidden = true
+            actionStripView?.setVisible(false)
             hudView.isHidden = true
 
-            let badgeSize: CGSize
             let badge: PinMiniBadgeView
             if isImagePin {
-                let thumb = renderedImage.map { PinUtilities.makeThumbnail(from: $0, maxPixelSize: 44) }
-                let label = baseImage.map { "\($0.width)×\($0.height)" } ?? "贴图"
+                let thumb = renderedImage.map { PinUtilities.makeThumbnail(from: $0, maxPixelSize: 48) }
+                let label = baseImage.map { "\($0.width) × \($0.height)" } ?? "图片贴图"
                 badge = PinMiniBadgeView(thumbnail: thumb, title: label)
-                badgeSize = CGSize(width: PinConstants.imageMiniBadgeWidth, height: PinConstants.miniBadgeHeight)
             } else {
-                let snippet = PinUtilities.singleLineSnippet(from: textContent, maxLength: 12)
-                badge = PinMiniBadgeView(thumbnail: nil, title: snippet)
-                badgeSize = CGSize(width: PinConstants.textMiniBadgeWidth, height: PinConstants.miniBadgeHeight)
+                let snippet = PinUtilities.singleLineSnippet(from: textContent, maxLength: 14)
+                let isCode = PinUtilities.looksLikeCodeSnippet(textContent)
+                badge = PinMiniBadgeView(thumbnail: nil, title: snippet, isCodeText: isCode)
             }
+            let badgeSize = CGSize(width: badge.preferredCapsuleWidth, height: PinConstants.miniBadgeHeight)
             badge.translatesAutoresizingMaskIntoConstraints = false
             badge.onDoubleClick = { [weak self] in self?.toggleCollapse() }
+            badge.onExpandRequested = { [weak self] in self?.toggleCollapse() }
             badge.onRequestContextMenu = { [weak self] event in self?.presentContextMenu(for: event) }
-            rootView.addSubview(badge)
+            badge.onResolveDragOrigin = { [weak self] raw, mods in
+                self?.resolveDraggedOrigin(raw, modifiers: mods) ?? raw
+            }
+            badge.onBeginCommandDragOut = { [weak self] sourceView, downEvent in
+                self?.beginCommandDragOut(from: sourceView, event: downEvent)
+            }
+            rootView.addSubview(badge, positioned: .below, relativeTo: rimOverlayView)
             NSLayoutConstraint.activate([
                 badge.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
                 badge.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
@@ -474,26 +699,103 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
                 badge.bottomAnchor.constraint(equalTo: rootView.bottomAnchor)
             ])
             miniBadgeView = badge
-            rootView.layer?.cornerRadius = PinConstants.miniBadgeHeight / 2
 
-            let topLeftOrigin = CGPoint(
+            let pillRadius = PinConstants.miniBadgeHeight / 2
+            rootView.layer?.cornerCurve = .circular
+            rootView.layer?.cornerRadius = pillRadius
+            rimOverlayView.isCapsule = true
+            rimOverlayView.cornerRadius = pillRadius
+
+            let screen = PinUtilities.bestScreen(for: expandedFrame)
+            let rawTopLeft = CGPoint(
                 x: expandedFrame.minX,
                 y: expandedFrame.maxY - badgeSize.height
             )
-            panel.setFrame(CGRect(origin: topLeftOrigin, size: badgeSize), display: true)
-            panel.invalidateShadow()
+            let clampedOrigin = PinUtilities.clampedOrigin(
+                rawTopLeft,
+                size: badgeSize,
+                within: screen.visibleFrame,
+                margin: 4
+            )
+            let targetFrame = CGRect(origin: clampedOrigin, size: badgeSize)
+
+            if animated && panel.isVisible {
+                isAnimatingCollapse = true
+                badge.alphaValue = 0.0
+                NSAnimationContext.runAnimationGroup({ ctx in
+                    ctx.duration = 0.16
+                    ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    panel.animator().setFrame(targetFrame, display: true)
+                    badge.animator().alphaValue = 1.0
+                    imageView?.animator().alphaValue = 0.0
+                    textCardView?.animator().alphaValue = 0.0
+                }, completionHandler: { [weak self] in
+                    guard let self else { return }
+                    self.imageView?.isHidden = true
+                    self.imageView?.alphaValue = 1.0
+                    self.textCardView?.isHidden = true
+                    self.textCardView?.alphaValue = 1.0
+                    self.isAnimatingCollapse = false
+                    self.panel.invalidateShadow()
+                })
+            } else {
+                imageView?.isHidden = true
+                textCardView?.isHidden = true
+                panel.setFrame(targetFrame, display: true)
+                panel.invalidateShadow()
+            }
         } else {
             isCollapsed = false
-            miniBadgeView?.removeFromSuperview()
-            miniBadgeView = nil
+            let currentBadgeFrame = panel.frame
+            let screen = PinUtilities.bestScreen(for: currentBadgeFrame)
+            let rawExpandedOrigin = CGPoint(
+                x: currentBadgeFrame.minX,
+                y: currentBadgeFrame.maxY - expandedFrame.height
+            )
+            let clampedOrigin = PinUtilities.clampedOrigin(
+                rawExpandedOrigin,
+                size: expandedFrame.size,
+                within: screen.visibleFrame,
+                margin: 4
+            )
+            let targetFrame = CGRect(origin: clampedOrigin, size: expandedFrame.size)
+            expandedFrame = targetFrame
 
-            rootView.layer?.cornerRadius = isImagePin ? PinConstants.cornerRadius : PinConstants.textCornerRadius
+            let restoredRadius = isImagePin ? PinConstants.cornerRadius : PinConstants.textCornerRadius
+            rootView.layer?.cornerCurve = .continuous
+            rootView.layer?.cornerRadius = restoredRadius
+            rimOverlayView.isCapsule = false
+            rimOverlayView.cornerRadius = restoredRadius
+
             imageView?.isHidden = false
             textCardView?.isHidden = false
 
-            panel.setFrame(expandedFrame, display: true)
-            panel.invalidateShadow()
-            refreshActionStripVisibility()
+            if animated && panel.isVisible, let badge = miniBadgeView {
+                isAnimatingCollapse = true
+                imageView?.alphaValue = 0.0
+                textCardView?.alphaValue = 0.0
+                NSAnimationContext.runAnimationGroup({ ctx in
+                    ctx.duration = 0.16
+                    ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    panel.animator().setFrame(targetFrame, display: true)
+                    badge.animator().alphaValue = 0.0
+                    imageView?.animator().alphaValue = 1.0
+                    textCardView?.animator().alphaValue = 1.0
+                }, completionHandler: { [weak self] in
+                    guard let self else { return }
+                    self.miniBadgeView?.removeFromSuperview()
+                    self.miniBadgeView = nil
+                    self.isAnimatingCollapse = false
+                    self.panel.invalidateShadow()
+                    self.refreshActionStripVisibility()
+                })
+            } else {
+                miniBadgeView?.removeFromSuperview()
+                miniBadgeView = nil
+                panel.setFrame(targetFrame, display: true)
+                panel.invalidateShadow()
+                refreshActionStripVisibility()
+            }
         }
     }
 
@@ -502,7 +804,7 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
     func setClickThroughLocked(_ locked: Bool) {
         guard isClickThroughLocked != locked else { return }
         if locked && isAnnotating {
-            commitAnnotationAndExit()
+            commitAnnotationAndExit(copyResult: false, showFeedback: false)
         }
         if locked {
             tearDownOCR()
@@ -510,13 +812,21 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
         isClickThroughLocked = locked
         panel.ignoresMouseEvents = locked
         lockBadgeView.isHidden = !locked
-        updateBorderStyle()
+        updateBorderAndStripState()
         refreshActionStripVisibility()
         showHUD(locked ? "已锁定鼠标穿透" : "已解除穿透锁定")
         onStateChanged()
     }
 
-    // MARK: - Keyboard Handling
+    // MARK: - Keyboard Handling & Micro-Controls
+
+    private var isEditingAnnotationText: Bool {
+        guard isAnnotating else { return false }
+        if let tv = panel.firstResponder as? NSTextView, tv.isEditable {
+            return true
+        }
+        return false
+    }
 
     private func handleEscape() -> Bool {
         if isAnnotating {
@@ -535,36 +845,102 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
     }
 
     private func handleKeyEquivalent(_ event: NSEvent) -> Bool {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if isEditingAnnotationText { return false }
+
+        let flags = event.modifierFlags.intersection([.command, .option, .shift, .control])
         guard flags.contains(.command) else { return false }
         let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        let code = Int(event.keyCode)
+
+        // ⌥⌘0 -> Reset Opacity to 100%
+        if flags == [.command, .option] && (code == kVK_ANSI_0 || key == "0") {
+            setOpacity(1.0, showFeedback: true)
+            return true
+        }
 
         if flags == .command {
-            switch key {
-            case "c":
+            if code == kVK_ANSI_C || key == "c" {
                 if isAnnotating { return false }
                 copyPrimaryContent()
                 return true
-            case "e":
+            }
+            if code == kVK_ANSI_E || key == "e" {
                 if isImagePin && !isClickThroughLocked {
                     toggleAnnotationMode()
                     return true
                 }
-            case "s":
+            }
+            if code == kVK_ANSI_S || key == "s" {
                 if isImagePin {
                     saveImageAsPNG()
                     return true
                 }
-            case "l":
+            }
+            if code == kVK_ANSI_L || key == "l" {
                 setClickThroughLocked(!isClickThroughLocked)
                 return true
-            case "0":
-                resetZoomToOneToOne()
+            }
+            if code == kVK_ANSI_0 || key == "0" {
+                if !isAnnotating {
+                    resetZoomToOneToOne()
+                    return true
+                }
+            }
+            if (code == kVK_ANSI_Equal || key == "=" || key == "+") && !isAnnotating && !isCollapsed {
+                applyZoom(zoomScale * 1.15, anchorScreenPoint: CGPoint(x: panel.frame.midX, y: panel.frame.midY), showFeedback: true)
                 return true
-            default:
-                break
+            }
+            if (code == kVK_ANSI_Minus || key == "-") && !isAnnotating && !isCollapsed {
+                applyZoom(zoomScale / 1.15, anchorScreenPoint: CGPoint(x: panel.frame.midX, y: panel.frame.midY), showFeedback: true)
+                return true
+            }
+            if isAnnotating, code == kVK_ANSI_Z || key == "z" {
+                annotationSession?.undo()
+                return true
             }
         }
+
+        if flags == [.command, .shift], isAnnotating, (code == kVK_ANSI_Z || key == "z") {
+            annotationSession?.redo()
+            return true
+        }
+
+        return false
+    }
+
+    private func handleKeyDownMicroControl(_ event: NSEvent) -> Bool {
+        if isAnnotating || isClickThroughLocked { return false }
+
+        let flags = event.modifierFlags.intersection([.command, .option, .shift, .control])
+        let code = Int(event.keyCode)
+
+        // Space toggles collapse
+        if code == kVK_Space && flags.isEmpty {
+            toggleCollapse(animated: true)
+            return true
+        }
+
+        // Arrow keys nudge by 1pt (Shift + Arrow by 10pt)
+        if flags.isEmpty || flags == .shift {
+            let step: CGFloat = flags.contains(.shift) ? 10.0 : 1.0
+            var dx: CGFloat = 0
+            var dy: CGFloat = 0
+            switch code {
+            case kVK_LeftArrow:  dx = -step
+            case kVK_RightArrow: dx = step
+            case kVK_UpArrow:    dy = step
+            case kVK_DownArrow:  dy = -step
+            default:
+                return false
+            }
+            let nextOrigin = CGPoint(
+                x: (panel.frame.origin.x + dx).rounded(),
+                y: (panel.frame.origin.y + dy).rounded()
+            )
+            panel.setFrameOrigin(nextOrigin)
+            return true
+        }
+
         return false
     }
 
@@ -582,6 +958,7 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
         } else {
             let textToCopy = textCardView?.selectedText ?? textContent
             PasteboardService.shared.copyTextToClipboard(textToCopy, recordInHistory: false)
+            textCardView?.flashCopiedConfirmation()
             showHUD(textCardView?.selectedText != nil ? "已复制选中文字" : "已复制文字")
         }
     }
@@ -647,7 +1024,7 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
     private func enterAnnotationMode() {
         guard isImagePin, let baseImage, !isAnnotating else { return }
         if isCollapsed {
-            toggleCollapse()
+            toggleCollapse(animated: false)
         }
         tearDownOCR()
 
@@ -664,7 +1041,7 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
             },
             onTriggerOCR: { [weak self] in
                 guard let self else { return }
-                self.commitAnnotationAndExit()
+                self.commitAnnotationAndExit(copyResult: false, showFeedback: false)
                 self.triggerOCR()
             },
             onTriggerLongShot: nil,
@@ -687,8 +1064,9 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
         canvas.translatesAutoresizingMaskIntoConstraints = false
         canvas.wantsLayer = true
         canvas.layer?.cornerRadius = PinConstants.cornerRadius
+        canvas.layer?.cornerCurve = .continuous
         canvas.layer?.masksToBounds = true
-        rootView.addSubview(canvas, positioned: .below, relativeTo: lockBadgeView)
+        rootView.addSubview(canvas, positioned: .below, relativeTo: rimOverlayView)
         NSLayoutConstraint.activate([
             canvas.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
             canvas.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
@@ -700,11 +1078,14 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
         companion.onEscape = { [weak self] in
             self?.handleEscape() ?? false
         }
+        companion.onShortcut = { [weak self] event in
+            self?.handleKeyEquivalent(event) ?? false
+        }
         toolbarPanel = companion
         panel.makeKeyAndOrderFront(nil)
         companion.attach(to: panel)
 
-        updateBorderStyle()
+        updateBorderAndStripState()
         refreshActionStripVisibility()
     }
 
@@ -722,7 +1103,8 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
             imageView?.updateImage(renderedImage, zoomScale: zoomScale)
         }
         imageView?.isHidden = false
-        updateBorderStyle()
+        panel.invalidateShadow()
+        updateBorderAndStripState()
         refreshActionStripVisibility()
 
         if copyResult, let renderedImage {
@@ -750,7 +1132,8 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
             imageView?.updateImage(renderedImage, zoomScale: zoomScale)
         }
         imageView?.isHidden = false
-        updateBorderStyle()
+        panel.invalidateShadow()
+        updateBorderAndStripState()
         refreshActionStripVisibility()
     }
 
@@ -768,23 +1151,34 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
 
     // MARK: - Live OCR & QR
 
+    private func toggleOrTriggerOCR() {
+        if hasActiveOCRResults || ocrPopover?.isShown == true {
+            tearDownOCR()
+            return
+        }
+        triggerOCR()
+    }
+
     func triggerOCR() {
         guard isImagePin, !isClickThroughLocked, let cgImage = currentCompositeImage() else { return }
         if isCollapsed {
-            toggleCollapse()
+            toggleCollapse(animated: false)
         }
         if isAnnotating {
-            commitAnnotationAndExit()
+            commitAnnotationAndExit(copyResult: false, showFeedback: false)
         }
         tearDownOCR()
 
         let token = UUID()
         ocrRequestToken = token
+        isRunningOCR = true
+        updateBorderAndStripState()
         showHUD("正在识别文字与二维码…")
 
         VisionService.analyzeImageAsync(cgImage) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self, self.ocrRequestToken == token, self.panel.isVisible else { return }
+                self.isRunningOCR = false
                 self.presentOCRResult(result)
             }
         }
@@ -793,6 +1187,7 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
     private func presentOCRResult(_ result: OCRAnalysisResult) {
         hasActiveOCRResults = !result.blocks.isEmpty || !result.qrPayloads.isEmpty
         imageView?.setOCRBlocks(result.blocks)
+        updateBorderAndStripState()
 
         let vc = PinOCRPopoverViewController(
             result: result,
@@ -824,15 +1219,16 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
     func popoverDidClose(_ notification: Notification) {
         if let closed = notification.object as? NSPopover, closed === ocrPopover {
             ocrPopover = nil
-            // Keep highlights visible until user clicks "清除高亮", presses ESC, or starts annotation?
-            // Spec says "zero ML objects linger after closing the popover", so clear lightweight result overlay too.
             imageView?.clearOCRBlocks()
             hasActiveOCRResults = false
+            isRunningOCR = false
+            updateBorderAndStripState()
         }
     }
 
     private func tearDownOCR() {
         ocrRequestToken = UUID()
+        isRunningOCR = false
         if let popover = ocrPopover {
             popover.delegate = nil
             popover.close()
@@ -840,50 +1236,115 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
         }
         imageView?.clearOCRBlocks()
         hasActiveOCRResults = false
+        updateBorderAndStripState()
     }
 
-    // MARK: - Context Menu
+    // MARK: - Rich Context Menu
 
     private func presentContextMenu(for event: NSEvent) {
         let menu = NSMenu(title: "贴图操作")
         menu.autoenablesItems = false
+        let symbolConfig = NSImage.SymbolConfiguration(pointSize: 13.0, weight: .regular)
 
-        if isImagePin {
-            addMenuItem(to: menu, title: "复制图片", key: "c", symbol: "doc.on.doc") { [weak self] in
-                self?.copyPrimaryContent()
-            }
-            addMenuItem(to: menu, title: "标注 / 二次编辑", key: "e", symbol: "pencil.tip.crop.circle") { [weak self] in
-                self?.toggleAnnotationMode()
-            }
-            addMenuItem(to: menu, title: "识别文字 / 二维码", key: "", symbol: "text.viewfinder") { [weak self] in
-                self?.triggerOCR()
-            }
-            addMenuItem(to: menu, title: "另存为 PNG…", key: "s", symbol: "square.and.arrow.down") { [weak self] in
-                self?.saveImageAsPNG()
-            }
-            menu.addItem(.separator())
-        } else {
-            addMenuItem(to: menu, title: "复制文字", key: "c", symbol: "doc.on.doc") { [weak self] in
-                self?.copyPrimaryContent()
-            }
-            menu.addItem(.separator())
+        addMenuItem(
+            to: menu,
+            title: "复制",
+            key: "c",
+            modifiers: [.command],
+            symbol: "doc.on.doc",
+            symbolConfig: symbolConfig
+        ) { [weak self] in
+            self?.copyPrimaryContent()
         }
 
-        // Opacity submenu with presets + slider
-        let opacityParent = NSMenuItem(title: "透明度 (\(PinUtilities.formatPercentage(opacity)))", action: nil, keyEquivalent: "")
-        opacityParent.image = NSImage(systemSymbolName: "circle.lefthalf.filled", accessibilityDescription: nil)
-        let opacitySubmenu = NSMenu(title: "透明度")
-        for preset in [1.0, 0.75, 0.50, 0.25] as [CGFloat] {
+        if isImagePin {
+            addMenuItem(
+                to: menu,
+                title: "二次标注",
+                key: "e",
+                modifiers: [.command],
+                symbol: "pencil.tip.crop.circle",
+                symbolConfig: symbolConfig,
+                state: isAnnotating ? .on : .off
+            ) { [weak self] in
+                self?.toggleAnnotationMode()
+            }
+            addMenuItem(
+                to: menu,
+                title: "提取文字/二维码 (OCR)",
+                key: "",
+                modifiers: [],
+                symbol: "text.viewfinder",
+                symbolConfig: symbolConfig,
+                state: hasActiveOCRResults ? .on : .off
+            ) { [weak self] in
+                self?.toggleOrTriggerOCR()
+            }
+            addMenuItem(
+                to: menu,
+                title: "另存为 PNG…",
+                key: "s",
+                modifiers: [.command],
+                symbol: "square.and.arrow.down",
+                symbolConfig: symbolConfig
+            ) { [weak self] in
+                self?.saveImageAsPNG()
+            }
+        }
+
+        menu.addItem(.separator())
+
+        // Zoom submenu with presets: 50%, 100%, 150%, 200%
+        let zoomParent = NSMenuItem(
+            title: "缩放 (\(PinUtilities.formatPercentage(zoomScale)))",
+            action: nil,
+            keyEquivalent: ""
+        )
+        zoomParent.image = NSImage(systemSymbolName: "plus.magnifyingglass", accessibilityDescription: "缩放")?
+            .withSymbolConfiguration(symbolConfig)
+        let zoomSubmenu = NSMenu(title: "缩放")
+        zoomSubmenu.autoenablesItems = false
+        for preset in [0.50, 1.00, 1.50, 2.00] as [CGFloat] {
+            let isDefault = abs(preset - 1.0) < 0.001
             let item = NSMenuItem(
-                title: "\(Int(preset * 100))%",
+                title: "\(Int((preset * 100).rounded()))%",
                 action: #selector(handleMenuAction(_:)),
-                keyEquivalent: ""
+                keyEquivalent: isDefault ? "0" : ""
             )
+            item.keyEquivalentModifierMask = isDefault ? [.command] : []
             item.target = self
+            item.state = abs(zoomScale - preset) < 0.025 ? .on : .off
+            item.representedObject = MenuClosureBox { [weak self] in
+                self?.applyZoomPreset(preset)
+            }
+            zoomSubmenu.addItem(item)
+        }
+        zoomParent.submenu = zoomSubmenu
+        menu.addItem(zoomParent)
+
+        // Opacity submenu with presets: 100%, 75%, 50%, 30% + continuous slider
+        let opacityParent = NSMenuItem(
+            title: "透明度 (\(PinUtilities.formatPercentage(opacity)))",
+            action: nil,
+            keyEquivalent: ""
+        )
+        opacityParent.image = NSImage(systemSymbolName: "circle.lefthalf.filled", accessibilityDescription: "透明度")?
+            .withSymbolConfiguration(symbolConfig)
+        let opacitySubmenu = NSMenu(title: "透明度")
+        opacitySubmenu.autoenablesItems = false
+        for preset in [1.00, 0.75, 0.50, 0.30] as [CGFloat] {
+            let isFull = abs(preset - 1.0) < 0.001
+            let item = NSMenuItem(
+                title: "\(Int((preset * 100).rounded()))%",
+                action: #selector(handleMenuAction(_:)),
+                keyEquivalent: isFull ? "0" : ""
+            )
+            item.keyEquivalentModifierMask = isFull ? [.command, .option] : []
+            item.target = self
+            item.state = abs(opacity - preset) < 0.025 ? .on : .off
             item.representedObject = MenuClosureBox { [weak self] in
                 self?.setOpacity(preset, showFeedback: true)
             }
-            item.state = abs(opacity - preset) < 0.03 ? .on : .off
             opacitySubmenu.addItem(item)
         }
         opacitySubmenu.addItem(.separator())
@@ -891,31 +1352,53 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
         opacityParent.submenu = opacitySubmenu
         menu.addItem(opacityParent)
 
-        addMenuItem(to: menu, title: "恢复 1:1 (100%)", key: "0", symbol: "arrow.up.left.and.arrow.down.right") { [weak self] in
-            self?.resetZoomToOneToOne()
-        }
+        menu.addItem(.separator())
+
         addMenuItem(
             to: menu,
             title: isClickThroughLocked ? "解除鼠标穿透锁定" : "鼠标穿透锁定",
             key: "l",
-            symbol: isClickThroughLocked ? "lock.open" : "lock"
+            modifiers: [.command],
+            symbol: isClickThroughLocked ? "lock.open" : "lock",
+            symbolConfig: symbolConfig,
+            state: isClickThroughLocked ? .on : .off
         ) { [weak self] in
             guard let self else { return }
             self.setClickThroughLocked(!self.isClickThroughLocked)
         }
+
         addMenuItem(
             to: menu,
-            title: isCollapsed ? "展开贴图" : "折叠贴图",
-            key: "",
-            symbol: isCollapsed ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left"
+            title: isCollapsed ? "展开浮标" : "折叠为浮标",
+            key: " ",
+            modifiers: [],
+            symbol: isCollapsed ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left",
+            symbolConfig: symbolConfig
         ) { [weak self] in
-            self?.toggleCollapse()
+            self?.toggleCollapse(animated: true)
         }
-        addMenuItem(to: menu, title: "隐藏全部贴图", key: "", symbol: "eye.slash") { [weak self] in
+
+        addMenuItem(
+            to: menu,
+            title: "隐藏全部贴图",
+            key: "",
+            modifiers: [],
+            symbol: "eye.slash",
+            symbolConfig: symbolConfig
+        ) { [weak self] in
             self?.onToggleAllVisibility()
         }
+
         menu.addItem(.separator())
-        addMenuItem(to: menu, title: "关闭贴图 (ESC)", key: "", symbol: "xmark") { [weak self] in
+
+        addMenuItem(
+            to: menu,
+            title: "关闭 (ESC)",
+            key: "",
+            modifiers: [],
+            symbol: "xmark.circle",
+            symbolConfig: symbolConfig
+        ) { [weak self] in
             self?.close(pushToClosedStack: true)
         }
 
@@ -924,7 +1407,7 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
 
     private func makeOpacitySliderMenuItem() -> NSMenuItem {
         let item = NSMenuItem()
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 164, height: 28))
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 172, height: 28))
         let slider = NSSlider(
             value: Double(opacity),
             minValue: Double(PinConstants.minOpacity),
@@ -932,8 +1415,9 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
             target: self,
             action: #selector(handleOpacitySliderChanged(_:))
         )
+        slider.controlSize = .small
         slider.isContinuous = true
-        slider.frame = NSRect(x: 12, y: 4, width: 140, height: 20)
+        slider.frame = NSRect(x: 14, y: 4, width: 144, height: 20)
         container.addSubview(slider)
         item.view = container
         return item
@@ -947,13 +1431,18 @@ final class PinPanelController: NSObject, NSPopoverDelegate {
         to menu: NSMenu,
         title: String,
         key: String,
+        modifiers: NSEvent.ModifierFlags,
         symbol: String,
+        symbolConfig: NSImage.SymbolConfiguration,
+        state: NSControl.StateValue = .off,
         action: @escaping () -> Void
     ) {
         let item = NSMenuItem(title: title, action: #selector(handleMenuAction(_:)), keyEquivalent: key)
         item.target = self
-        item.keyEquivalentModifierMask = key.isEmpty ? [] : [.command]
-        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
+        item.keyEquivalentModifierMask = key.isEmpty ? [] : modifiers
+        item.state = state
+        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)?
+            .withSymbolConfiguration(symbolConfig)
         item.representedObject = MenuClosureBox(action)
         menu.addItem(item)
     }
