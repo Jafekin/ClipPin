@@ -236,16 +236,29 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
             lockBadgeView.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 7)
         ])
 
-        // HUD toast pill (use non-required vertical priority so collapsed 34pt pills never inherit minimum height)
+        // HUD toast pill (use non-required priorities so collapsed 34pt pills never inherit minimum height,
+        // while narrow pins clamp & truncate HUD text cleanly inside 8pt horizontal margins)
         hudView.translatesAutoresizingMaskIntoConstraints = false
         rootView.addSubview(hudView)
         let hudBottom = hudView.bottomAnchor.constraint(
             equalTo: rootView.bottomAnchor,
             constant: isImagePin ? -10 : -36
         )
+        let hudLeading = hudView.leadingAnchor.constraint(
+            greaterThanOrEqualTo: rootView.leadingAnchor,
+            constant: 8
+        )
+        let hudTrailing = hudView.trailingAnchor.constraint(
+            lessThanOrEqualTo: rootView.trailingAnchor,
+            constant: -8
+        )
         hudBottom.priority = .defaultHigh
+        hudLeading.priority = .defaultHigh
+        hudTrailing.priority = .defaultHigh
         NSLayoutConstraint.activate([
             hudView.centerXAnchor.constraint(equalTo: rootView.centerXAnchor),
+            hudLeading,
+            hudTrailing,
             hudBottom
         ])
     }
@@ -445,6 +458,20 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
         updateBorderAndStripState()
         refreshActionStripVisibility(animated: false)
         hudView.isHidden = true
+    }
+
+    func setShowcaseOCRHighlights(
+        blocks: [RecognizedTextBlock],
+        hoveredBlockIndex: Int?,
+        hudMessage: String
+    ) {
+        hasActiveOCRResults = !blocks.isEmpty
+        isPointerInside = true
+        imageView?.setOCRBlocks(blocks, hoveredIndex: hoveredBlockIndex)
+        updateBorderAndStripState()
+        refreshActionStripVisibility(animated: false)
+        hudView.showImmediate(message: hudMessage)
+        rootView.layoutSubtreeIfNeeded()
     }
 
     private func showHUD(_ text: String) {

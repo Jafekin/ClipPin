@@ -420,6 +420,25 @@ final class PinImageDisplayView: NSView {
         "桌面悬浮图片贴图"
     }
 
+    private func fittedImageRect(in containerBounds: CGRect) -> CGRect {
+        guard let cgImage = currentImage,
+              containerBounds.width > 1,
+              containerBounds.height > 1 else {
+            return containerBounds
+        }
+        let imgW = CGFloat(max(1, cgImage.width))
+        let imgH = CGFloat(max(1, cgImage.height))
+        let scale = min(containerBounds.width / imgW, containerBounds.height / imgH)
+        let drawW = imgW * scale
+        let drawH = imgH * scale
+        return CGRect(
+            x: containerBounds.midX - drawW * 0.5,
+            y: containerBounds.midY - drawH * 0.5,
+            width: drawW,
+            height: drawH
+        )
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         guard let cgImage = currentImage,
               let ctx = NSGraphicsContext.current?.cgContext,
@@ -432,19 +451,7 @@ final class PinImageDisplayView: NSView {
         ctx.addPath(clipPath)
         ctx.clip()
 
-        // Fit proportionally inside bounds (bounds matches aspect ratio at 1:1 and scaled sizes).
-        let imgW = CGFloat(max(1, cgImage.width))
-        let imgH = CGFloat(max(1, cgImage.height))
-        let scale = min(bounds.width / imgW, bounds.height / imgH)
-        let drawW = imgW * scale
-        let drawH = imgH * scale
-        let drawRect = CGRect(
-            x: bounds.midX - drawW * 0.5,
-            y: bounds.midY - drawH * 0.5,
-            width: drawW,
-            height: drawH
-        )
-
+        let drawRect = fittedImageRect(in: bounds)
         ctx.interpolationQuality = currentZoomScale >= 2.25 ? .none : .high
         ctx.draw(cgImage, in: drawRect)
         ctx.restoreGState()
@@ -463,14 +470,21 @@ final class PinImageDisplayView: NSView {
         layoutOCRBoxes()
     }
 
-    func setOCRBlocks(_ blocks: [RecognizedTextBlock]) {
+    var ocrHighlightButtonsForTesting: [OCRHighlightButton] {
+        ocrOverlayViews
+    }
+
+    func setOCRBlocks(_ blocks: [RecognizedTextBlock], hoveredIndex: Int? = nil) {
         ocrBlocks = blocks
         ocrOverlayViews.forEach { $0.removeFromSuperview() }
         ocrOverlayViews.removeAll()
 
-        for block in blocks {
+        for (index, block) in blocks.enumerated() {
             let button = OCRHighlightButton(block: block) { [weak self] clickedBlock in
                 self?.onClickOCRBlock?(clickedBlock)
+            }
+            if hoveredIndex == index {
+                button.setShowcaseHovered(true)
             }
             addSubview(button)
             ocrOverlayViews.append(button)
@@ -486,9 +500,21 @@ final class PinImageDisplayView: NSView {
 
     private func layoutOCRBoxes() {
         guard !ocrOverlayViews.isEmpty else { return }
+        let imageRect = fittedImageRect(in: bounds)
+        let safeBounds = bounds.insetBy(dx: 2.5, dy: 2.5)
+        guard safeBounds.width > 4, safeBounds.height > 4 else { return }
+
         for button in ocrOverlayViews {
-            let rect = PinUtilities.viewRect(fromVisionNormalized: button.block.normalizedRect, in: bounds)
-            button.frame = rect.insetBy(dx: -2.0, dy: -1.5)
+            let rawRect = PinUtilities.viewRect(fromVisionNormalized: button.block.normalizedRect, in: imageRect)
+            let padded = rawRect.insetBy(dx: -4.5, dy: -2.5)
+            let clamped = padded.intersection(safeBounds)
+            if clamped.isNull || clamped.width < 3.0 || clamped.height < 3.0 {
+                button.frame = .zero
+                button.isHidden = true
+            } else {
+                button.frame = clamped
+                button.isHidden = false
+            }
         }
     }
 
@@ -530,27 +556,33 @@ final class PinImageDisplayView: NSView {
     }
 }
 
-private final class OCRHighlightButton: NSView {
+final class OCRHighlightButton: NSView {
     let block: RecognizedTextBlock
     private let onClick: (RecognizedTextBlock) -> Void
     private var trackingAreaRef: NSTrackingArea?
-    private var isHovered = false
-    private var isFlashingCopied = false
+    private(set) var isHovered = false
+    private(set) var isFlashingCopied = false
 
     init(block: RecognizedTextBlock, onClick: @escaping (RecognizedTextBlock) -> Void) {
         self.block = block
         self.onClick = onClick
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 4
-        layer?.cornerCurve = .continuous
-        layer?.borderWidth = 1.0
         toolTip = "点击复制：\(block.text)"
-        updateAppearance()
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    func setShowcaseHovered(_ hovered: Bool) {
+        isHovered = hovered
+        needsDisplay = true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
     }
 
     override func updateTrackingAreas() {
@@ -570,21 +602,21 @@ private final class OCRHighlightButton: NSView {
 
     override func mouseEntered(with event: NSEvent) {
         isHovered = true
-        updateAppearance()
+        needsDisplay = true
     }
 
     override func mouseExited(with event: NSEvent) {
         isHovered = false
-        updateAppearance()
+        needsDisplay = true
     }
 
     override func mouseDown(with event: NSEvent) {
         onClick(block)
         isFlashingCopied = true
-        updateAppearance()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
+        needsDisplay = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             self?.isFlashingCopied = false
-            self?.updateAppearance()
+            self?.needsDisplay = true
         }
     }
 
@@ -609,16 +641,90 @@ private final class OCRHighlightButton: NSView {
         return true
     }
 
-    private func updateAppearance() {
-        if isFlashingCopied {
-            layer?.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.34).cgColor
-            layer?.borderColor = NSColor.systemGreen.withAlphaComponent(0.92).cgColor
-        } else if isHovered {
-            layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.28).cgColor
-            layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.92).cgColor
-        } else {
-            layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.14).cgColor
-            layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.62).cgColor
+    override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 3, bounds.height > 3,
+              let ctx = NSGraphicsContext.current?.cgContext else {
+            return
+        }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let radius: CGFloat = min(4.5, min(bounds.width, bounds.height) * 0.36)
+
+            let fillColor: NSColor
+            let outerShadowColor: NSColor
+            let primaryStrokeColor: NSColor
+            let primaryStrokeWidth: CGFloat
+            let innerHighlightColor: NSColor
+
+            if isFlashingCopied {
+                fillColor = NSColor.systemGreen.withAlphaComponent(isDark ? 0.30 : 0.24)
+                outerShadowColor = NSColor.black.withAlphaComponent(0.34)
+                primaryStrokeColor = NSColor(srgbRed: 0.16, green: 0.80, blue: 0.40, alpha: 0.96)
+                primaryStrokeWidth = 1.4
+                innerHighlightColor = NSColor.white.withAlphaComponent(0.56)
+            } else if isHovered {
+                fillColor = NSColor(srgbRed: 0.10, green: 0.58, blue: 1.00, alpha: isDark ? 0.26 : 0.20)
+                outerShadowColor = NSColor.black.withAlphaComponent(0.40)
+                primaryStrokeColor = isDark
+                    ? NSColor(srgbRed: 0.38, green: 0.78, blue: 1.00, alpha: 1.00)
+                    : NSColor(srgbRed: 0.02, green: 0.48, blue: 1.00, alpha: 0.98)
+                primaryStrokeWidth = 1.5
+                innerHighlightColor = NSColor.white.withAlphaComponent(0.66)
+            } else {
+                fillColor = NSColor(srgbRed: 0.10, green: 0.56, blue: 1.00, alpha: isDark ? 0.15 : 0.11)
+                outerShadowColor = NSColor.black.withAlphaComponent(0.28)
+                primaryStrokeColor = isDark
+                    ? NSColor(srgbRed: 0.30, green: 0.72, blue: 1.00, alpha: 0.90)
+                    : NSColor(srgbRed: 0.04, green: 0.50, blue: 0.98, alpha: 0.86)
+                primaryStrokeWidth = 1.1
+                innerHighlightColor = NSColor.white.withAlphaComponent(0.44)
+            }
+
+            ctx.saveGState()
+
+            // 1. Interior translucent tint wash
+            let fillPath = PinUtilities.continuousRoundedPath(in: bounds.insetBy(dx: 0.5, dy: 0.5), radius: max(1.5, radius - 0.5))
+            ctx.addPath(fillPath)
+            ctx.setFillColor(fillColor.cgColor)
+            ctx.fillPath()
+
+            // 2. Outer subtle dark halo so box separates cleanly over pure-white & blue regions
+            let outerRect = bounds.insetBy(dx: 0.25, dy: 0.25)
+            let outerPath = PinUtilities.continuousRoundedPath(in: outerRect, radius: max(1.0, radius - 0.25))
+            ctx.addPath(outerPath)
+            ctx.setLineWidth(0.5)
+            ctx.setStrokeColor(outerShadowColor.cgColor)
+            ctx.strokePath()
+
+            // 3. Primary luminous accent border
+            let mainInset: CGFloat = 0.85
+            if bounds.width > mainInset * 2 + 1, bounds.height > mainInset * 2 + 1 {
+                let mainRect = bounds.insetBy(dx: mainInset, dy: mainInset)
+                let mainPath = PinUtilities.continuousRoundedPath(
+                    in: mainRect,
+                    radius: max(1.0, radius - mainInset)
+                )
+                ctx.addPath(mainPath)
+                ctx.setLineWidth(primaryStrokeWidth)
+                ctx.setStrokeColor(primaryStrokeColor.cgColor)
+                ctx.strokePath()
+            }
+
+            // 4. Inner white highlight rim so box pops crisply over dark/navy/black image regions
+            let innerInset: CGFloat = 0.85 + primaryStrokeWidth * 0.5 + 0.25
+            if bounds.width > innerInset * 2 + 2, bounds.height > innerInset * 2 + 2 {
+                let innerRect = bounds.insetBy(dx: innerInset, dy: innerInset)
+                let innerPath = PinUtilities.continuousRoundedPath(
+                    in: innerRect,
+                    radius: max(1.0, radius - innerInset)
+                )
+                ctx.addPath(innerPath)
+                ctx.setLineWidth(0.5)
+                ctx.setStrokeColor(innerHighlightColor.cgColor)
+                ctx.strokePath()
+            }
+
+            ctx.restoreGState()
         }
     }
 }
@@ -2240,42 +2346,62 @@ final class PinLockBadgeView: NSView {
 // MARK: - PinHUDToastView
 
 final class PinHUDToastView: NSView {
-    private let label = NSTextField(labelWithString: "")
+    private let font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+    private let horizontalPad: CGFloat = 11.5
+    private let pillHeight: CGFloat = 24.0
+    private var messageText: String = ""
     private var dismissWorkItem: DispatchWorkItem?
+
+    var currentMessageForTesting: String {
+        messageText
+    }
 
     init() {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 11.5
-        layer?.cornerCurve = .continuous
-        layer?.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 0.80).cgColor
-        layer?.borderWidth = 0.5
-        layer?.borderColor = NSColor.white.withAlphaComponent(0.20).cgColor
         alphaValue = 0.0
         isHidden = true
-
-        label.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
-        label.textColor = .white
-        label.alignment = .center
-        label.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(label)
-
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            label.topAnchor.constraint(equalTo: topAnchor, constant: 4),
-            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4)
-        ])
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentHuggingPriority(.required, for: .vertical)
+        setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .vertical)
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override var intrinsicContentSize: NSSize {
+        guard !messageText.isEmpty else {
+            return NSSize(width: 44.0, height: pillHeight)
+        }
+        let attr = NSAttributedString(string: messageText, attributes: [.font: font])
+        let line = CTLineCreateWithAttributedString(attr)
+        let typoW = ceil(CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)))
+        return NSSize(width: max(44.0, typoW + horizontalPad * 2.0), height: pillHeight)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    func showImmediate(message: String) {
+        dismissWorkItem?.cancel()
+        dismissWorkItem = nil
+        messageText = message
+        invalidateIntrinsicContentSize()
+        isHidden = false
+        alphaValue = 1.0
+        needsDisplay = true
+    }
+
     func show(message: String, duration: TimeInterval = 0.90) {
         dismissWorkItem?.cancel()
-        label.stringValue = message
-        layoutSubtreeIfNeeded()
+        messageText = message
+        invalidateIntrinsicContentSize()
+        superview?.layoutSubtreeIfNeeded()
+        needsDisplay = true
         isHidden = false
         if PinUtilities.shouldReduceMotion {
             alphaValue = 1.0
@@ -2303,6 +2429,81 @@ final class PinHUDToastView: NSView {
         }
         dismissWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 6, bounds.height > 6,
+              !messageText.isEmpty,
+              let ctx = NSGraphicsContext.current?.cgContext else {
+            return
+        }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let radius = bounds.height * 0.5
+            let fill = isDark
+                ? NSColor(srgbRed: 0.08, green: 0.09, blue: 0.12, alpha: 0.90)
+                : NSColor(srgbRed: 0.10, green: 0.12, blue: 0.16, alpha: 0.88)
+
+            ctx.saveGState()
+            let capsulePath = PinUtilities.roundedPath(in: bounds, radius: radius, isCapsule: true)
+            ctx.addPath(capsulePath)
+            ctx.clip()
+            ctx.setFillColor(fill.cgColor)
+            ctx.fill(bounds)
+
+            // Dual-contrast capsule rim: outer dark shadow hairline (for bright white images)
+            // + inner subtle white highlight (for dark/black images)
+            let outerRect = bounds.insetBy(dx: 0.25, dy: 0.25)
+            let outerPath = PinUtilities.roundedPath(in: outerRect, radius: outerRect.height * 0.5, isCapsule: true)
+            ctx.addPath(outerPath)
+            ctx.setLineWidth(0.5)
+            ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.42).cgColor)
+            ctx.strokePath()
+
+            let innerRect = bounds.insetBy(dx: 0.75, dy: 0.75)
+            if innerRect.width > 2, innerRect.height > 2 {
+                let innerPath = PinUtilities.roundedPath(in: innerRect, radius: innerRect.height * 0.5, isCapsule: true)
+                ctx.addPath(innerPath)
+                ctx.setLineWidth(0.5)
+                ctx.setStrokeColor(NSColor.white.withAlphaComponent(isDark ? 0.26 : 0.24).cgColor)
+                ctx.strokePath()
+            }
+
+            let fg = NSColor.white.withAlphaComponent(0.97)
+            let availTextW = max(8.0, bounds.width - horizontalPad * 2.0)
+            let textClipRect = CGRect(
+                x: horizontalPad,
+                y: 0,
+                width: availTextW,
+                height: bounds.height
+            )
+            ctx.clip(to: textClipRect)
+
+            let fullAttr = NSAttributedString(
+                string: messageText,
+                attributes: [.font: font, .foregroundColor: fg]
+            )
+            let fullLine = CTLineCreateWithAttributedString(fullAttr)
+            let fullW = CGFloat(CTLineGetTypographicBounds(fullLine, nil, nil, nil))
+            let lineToDraw: CTLine
+            if fullW > availTextW + 0.5 {
+                let tokenLine = CTLineCreateWithAttributedString(
+                    NSAttributedString(string: "…", attributes: [.font: font, .foregroundColor: fg])
+                )
+                lineToDraw = CTLineCreateTruncatedLine(fullLine, Double(availTextW), .end, tokenLine) ?? fullLine
+            } else {
+                lineToDraw = fullLine
+            }
+            let drawnW = CGFloat(CTLineGetTypographicBounds(lineToDraw, nil, nil, nil))
+            let inkBounds = CTLineGetBoundsWithOptions(lineToDraw, [.useGlyphPathBounds])
+            let drawX = max(horizontalPad, (bounds.width - drawnW) * 0.5)
+            let baselineY = bounds.midY - inkBounds.midY
+
+            ctx.textMatrix = .identity
+            ctx.textPosition = CGPoint(x: drawX, y: baselineY)
+            CTLineDraw(lineToDraw, ctx)
+            ctx.restoreGState()
+        }
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
