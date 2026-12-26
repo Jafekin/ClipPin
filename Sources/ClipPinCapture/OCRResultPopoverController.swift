@@ -21,7 +21,7 @@ final class OCRResultPopoverController: NSObject {
         let trimmedText = result.fullText.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasText = !trimmedText.isEmpty
 
-        let width: CGFloat = 468
+        let width: CGFloat = 484
         let height = Self.computeDynamicHeight(
             result: result,
             width: width,
@@ -125,6 +125,29 @@ final class OCRResultPopoverController: NSObject {
                 field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
                 field.translatesAutoresizingMaskIntoConstraints = false
 
+                let actionRow = NSStackView()
+                actionRow.orientation = .horizontal
+                actionRow.alignment = .centerY
+                actionRow.spacing = 5
+                actionRow.setContentHuggingPriority(.required, for: .horizontal)
+                actionRow.setContentCompressionResistancePriority(.required, for: .horizontal)
+                actionRow.translatesAutoresizingMaskIntoConstraints = false
+
+                if let webURL = Self.parseOpenableWebURL(payload) {
+                    let openQRBtn = OCRCapsuleButton(
+                        title: "打开",
+                        symbolName: "arrow.up.right.square",
+                        isPrimaryAccent: false,
+                        compact: true
+                    ) { [weak self] in
+                        NSWorkspace.shared.open(webURL)
+                        self?.close()
+                    }
+                    openQRBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
+                    openQRBtn.widthAnchor.constraint(equalToConstant: 56).isActive = true
+                    actionRow.addArrangedSubview(openQRBtn)
+                }
+
                 let copyQRBtn = OCRCapsuleButton(
                     title: "复制",
                     symbolName: "doc.on.doc",
@@ -134,10 +157,13 @@ final class OCRResultPopoverController: NSObject {
                     PasteboardService.shared.copyTextToClipboard(payload, recordInHistory: false)
                     ToastHUD.show(message: "已复制二维码内容")
                 }
+                copyQRBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
+                copyQRBtn.widthAnchor.constraint(equalToConstant: 56).isActive = true
+                actionRow.addArrangedSubview(copyQRBtn)
 
                 qrCard.addSubview(qrIcon)
                 qrCard.addSubview(field)
-                qrCard.addSubview(copyQRBtn)
+                qrCard.addSubview(actionRow)
 
                 NSLayoutConstraint.activate([
                     qrCard.heightAnchor.constraint(equalToConstant: 34),
@@ -148,12 +174,10 @@ final class OCRResultPopoverController: NSObject {
 
                     field.leadingAnchor.constraint(equalTo: qrIcon.trailingAnchor, constant: 7),
                     field.centerYAnchor.constraint(equalTo: qrCard.centerYAnchor),
-                    field.trailingAnchor.constraint(equalTo: copyQRBtn.leadingAnchor, constant: -8),
+                    field.trailingAnchor.constraint(equalTo: actionRow.leadingAnchor, constant: -8),
 
-                    copyQRBtn.trailingAnchor.constraint(equalTo: qrCard.trailingAnchor, constant: -5),
-                    copyQRBtn.centerYAnchor.constraint(equalTo: qrCard.centerYAnchor),
-                    copyQRBtn.heightAnchor.constraint(equalToConstant: 24),
-                    copyQRBtn.widthAnchor.constraint(equalToConstant: 56)
+                    actionRow.trailingAnchor.constraint(equalTo: qrCard.trailingAnchor, constant: -5),
+                    actionRow.centerYAnchor.constraint(equalTo: qrCard.centerYAnchor)
                 ])
 
                 stack.addArrangedSubview(qrCard)
@@ -356,6 +380,18 @@ final class OCRResultPopoverController: NSObject {
         if wasOpen {
             onClose?()
         }
+    }
+
+    private static func parseOpenableWebURL(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              let host = url.host,
+              !host.isEmpty else {
+            return nil
+        }
+        return url
     }
 
     private static func computeDynamicHeight(
@@ -590,12 +626,26 @@ private final class OCRCapsuleButton: NSControl {
             let fg = NSColor(white: 0.92, alpha: 1.0)
             titleField.textColor = fg
             iconView.contentTintColor = fg
-        } else {
-            let alpha: CGFloat = isPressed ? 0.13 : (isHovered ? 0.09 : 0.055)
-            layer?.backgroundColor = NSColor.black.withAlphaComponent(alpha).cgColor
+        } else if compact {
+            // Compact inline pill button inside bright white QR card
+            let fill: NSColor = isPressed
+                ? NSColor(srgbRed: 0.86, green: 0.88, blue: 0.92, alpha: 1.0)
+                : (isHovered
+                    ? NSColor(srgbRed: 0.90, green: 0.92, blue: 0.95, alpha: 1.0)
+                    : NSColor(srgbRed: 0.94, green: 0.95, blue: 0.97, alpha: 1.0))
+            layer?.backgroundColor = fill.cgColor
             layer?.borderWidth = 0.5
             layer?.borderColor = NSColor.black.withAlphaComponent(0.12).cgColor
-            let fg = NSColor(white: 0.18, alpha: 1.0)
+            let fg = NSColor(white: 0.16, alpha: 1.0)
+            titleField.textColor = fg
+            iconView.contentTintColor = fg
+        } else {
+            // Footer secondary pill button over `.popover` vibrancy glass: crisp elevated white surface
+            let alpha: CGFloat = isPressed ? 0.64 : (isHovered ? 0.96 : 0.88)
+            layer?.backgroundColor = NSColor.white.withAlphaComponent(alpha).cgColor
+            layer?.borderWidth = 0.5
+            layer?.borderColor = NSColor.black.withAlphaComponent(0.14).cgColor
+            let fg = NSColor(white: 0.14, alpha: 1.0)
             titleField.textColor = fg
             iconView.contentTintColor = fg
         }

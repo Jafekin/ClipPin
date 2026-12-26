@@ -2,8 +2,8 @@ import AppKit
 import CoreGraphics
 
 final class MagnifierHUDView: NSView {
-    /// Exact 11 × 14pt = 154×154 square pixel grid + 8pt side margins + 76pt info footer -> zero Moiré & zero truncation.
-    static let hudSize = NSSize(width: 170, height: 238)
+    /// Exact 11 × 16pt = 176×176 square pixel grid + 8pt side margins + 76pt info footer -> zero Moiré & generous hint margins.
+    static let hudSize = NSSize(width: 192, height: 260)
     static let gridSize = 11
 
     private var patchImage: CGImage?
@@ -119,9 +119,9 @@ final class MagnifierHUDView: NSView {
         ctx.fillPath()
         ctx.restoreGState()
 
-        // Exact 11 × 14.0pt = 154×154 square grid
+        // Exact 11 × 16.0pt = 176×176 square grid
         let pad: CGFloat = 8
-        let gridDim: CGFloat = 154
+        let gridDim: CGFloat = 176
         let gridRect = CGRect(x: pad, y: bounds.height - pad - gridDim, width: gridDim, height: gridDim)
         let gridPath = CaptureGeometry.continuousRoundedPath(in: gridRect, radius: 7)
 
@@ -272,14 +272,24 @@ final class MagnifierHUDView: NSView {
         ctx.strokePath()
         ctx.restoreGState()
 
-        // 6. Row 3 Footer: Clean hotkey hint with zero truncation
-        let hintText = "Shift 切换 · C 复制色值"
+        // 6. Row 3 Footer: Clean hotkey & 1px arrow-nudge hint with >=10pt horizontal margins and zero clipping
+        let fullHint = "Shift 切换 · C 复制 · 方向键微调"
+        let fallbackHint = "Shift 切换 · C 复制色值"
         let hintAttrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 10.0, weight: .medium),
-            .foregroundColor: NSColor(white: 0.64, alpha: 1.0)
+            .foregroundColor: NSColor(white: 0.66, alpha: 1.0)
         ]
-        let hintSize = (hintText as NSString).size(withAttributes: hintAttrs)
-        (hintText as NSString).draw(
+        let fullSize = (fullHint as NSString).size(withAttributes: hintAttrs)
+        let chosenHint: String
+        let hintSize: NSSize
+        if ceil(fullSize.width) <= bounds.width - 20.0 {
+            chosenHint = fullHint
+            hintSize = fullSize
+        } else {
+            chosenHint = fallbackHint
+            hintSize = (fallbackHint as NSString).size(withAttributes: hintAttrs)
+        }
+        (chosenHint as NSString).draw(
             at: NSPoint(x: round((bounds.width - hintSize.width) * 0.5), y: 6.5),
             withAttributes: hintAttrs
         )
