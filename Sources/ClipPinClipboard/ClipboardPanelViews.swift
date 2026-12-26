@@ -243,6 +243,33 @@ final class ClipboardIconButton: NSView {
         updateAppearance()
     }
 
+    // MARK: - VoiceOver Accessibility
+
+    override func isAccessibilityElement() -> Bool {
+        true
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? {
+        .button
+    }
+
+    override func accessibilityLabel() -> String? {
+        toolTip
+    }
+
+    override func accessibilityValue() -> Any? {
+        isActiveAccent ? "已开启" : nil
+    }
+
+    override func isAccessibilityEnabled() -> Bool {
+        isEnabled
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard isEnabled, let action else { return false }
+        return NSApp.sendAction(action, to: target, from: self)
+    }
+
     private func updateAppearance() {
         performWithEffectiveAppearance { isDark in
             if !isEnabled {
@@ -394,6 +421,28 @@ final class ClipboardActionPillButton: NSView {
         updateColors()
     }
 
+    // MARK: - VoiceOver Accessibility
+
+    override func isAccessibilityElement() -> Bool {
+        true
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? {
+        .button
+    }
+
+    override func accessibilityLabel() -> String? {
+        if let tip = toolTip, !tip.isEmpty {
+            return tip
+        }
+        return titleLabel.stringValue
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        onClick?()
+        return true
+    }
+
     private func updateColors() {
         performWithEffectiveAppearance { isDark in
             let fg: NSColor = isDark ? .white : .controlAccentColor
@@ -456,6 +505,7 @@ final class ClipboardSearchBarView: NSView {
         textField.textColor = .labelColor
         textField.usesSingleLineMode = true
         textField.cell?.isScrollable = true
+        textField.setAccessibilityLabel("搜索剪贴板历史")
         textField.translatesAutoresizingMaskIntoConstraints = false
         addSubview(textField)
 
@@ -703,6 +753,33 @@ private final class ClipboardFilterPillView: NSView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         updateAppearance()
+    }
+
+    // MARK: - VoiceOver Accessibility
+
+    override func isAccessibilityElement() -> Bool {
+        true
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? {
+        .button
+    }
+
+    override func accessibilityLabel() -> String? {
+        "筛选：\(category.title)"
+    }
+
+    override func accessibilityValue() -> Any? {
+        isSelected ? "已选中" : "未选中"
+    }
+
+    override func isAccessibilitySelected() -> Bool {
+        isSelected
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        onTap?()
+        return true
     }
 
     private func updateAppearance() {

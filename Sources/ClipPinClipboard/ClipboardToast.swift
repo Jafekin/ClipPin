@@ -67,18 +67,28 @@ final class ClipboardInlineToastView: NSView {
             .withSymbolConfiguration(cfg)
         label.stringValue = message
         isHidden = false
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.13
-            animator().alphaValue = 1
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if reduceMotion {
+            alphaValue = 1
+        } else {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.13
+                animator().alphaValue = 1
+            }
         }
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = 0.18
-                self.animator().alphaValue = 0
-            }, completionHandler: {
+            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                self.alphaValue = 0
                 self.isHidden = true
-            })
+            } else {
+                NSAnimationContext.runAnimationGroup({ ctx in
+                    ctx.duration = 0.18
+                    self.animator().alphaValue = 0
+                }, completionHandler: {
+                    self.isHidden = true
+                })
+            }
         }
         dismissWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
@@ -182,23 +192,36 @@ final class ClipboardFloatingToastHUD {
             panel = hud
         }
 
-        hud.alphaValue = 0
-        hud.orderFrontRegardless()
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.14
-            hud.animator().alphaValue = 1
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if reduceMotion {
+            hud.alphaValue = 1
+            hud.orderFrontRegardless()
+        } else {
+            hud.alphaValue = 0
+            hud.orderFrontRegardless()
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.14
+                hud.animator().alphaValue = 1
+            }
         }
 
         let work = DispatchWorkItem { [weak self] in
             guard let self, let hud = self.panel else { return }
-            NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = 0.25
-                hud.animator().alphaValue = 0
-            }, completionHandler: {
+            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                hud.alphaValue = 0
                 hud.orderOut(nil)
                 hud.contentView = nil
                 self.panel = nil
-            })
+            } else {
+                NSAnimationContext.runAnimationGroup({ ctx in
+                    ctx.duration = 0.25
+                    hud.animator().alphaValue = 0
+                }, completionHandler: {
+                    hud.orderOut(nil)
+                    hud.contentView = nil
+                    self.panel = nil
+                })
+            }
         }
         dismissWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)

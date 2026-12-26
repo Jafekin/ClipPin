@@ -1496,6 +1496,24 @@ private final class ClipboardColorSpecRowView: NSView {
         updateAppearance()
     }
 
+    override func isAccessibilityElement() -> Bool {
+        true
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? {
+        .button
+    }
+
+    override func accessibilityLabel() -> String? {
+        "复制 \(keyLabel.stringValue)：\(valueString)"
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard !valueString.isEmpty else { return false }
+        onCopy?(valueString)
+        return true
+    }
+
     private func updateAppearance() {
         performWithEffectiveAppearance { isDark in
             if isDark {
@@ -1623,6 +1641,18 @@ private final class ClipboardFileItemCardView: NSView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         updateAppearance()
+    }
+
+    override func isAccessibilityElement() -> Bool {
+        true
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? {
+        .group
+    }
+
+    override func accessibilityLabel() -> String? {
+        "\(entry.fileName)，\(statusLabel.stringValue)，路径 \(entry.directoryDisplayPath)"
     }
 
     private func updateAppearance() {
