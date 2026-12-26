@@ -22,6 +22,7 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
     private var localKeyMonitor: Any?
     private var localMouseMonitor: Any?
     private var colorPanelObserver: NSObjectProtocol?
+    private var screenParamsObserver: NSObjectProtocol?
     private var isShiftHeld = false
     private var otherKeyDuringShift = false
     private var didDragDuringShift = false
@@ -110,6 +111,20 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
             }
             if event.type == .leftMouseUp {
                 self.elevateColorPanelIfVisible()
+                // Keep canvasView first responder after toolbar button clicks unless a text field is being edited.
+                if let annot = self.annotationController,
+                   let panel = self.activePanel,
+                   !self.isSavePanelOpen,
+                   !self.ocrPopover.isVisible {
+                    DispatchQueue.main.async { [weak self, weak annot, weak panel] in
+                        guard let self, let annot, let panel, self.isCapturing else { return }
+                        if self.activeEditableTextView(in: panel) == nil,
+                           panel.isKeyWindow,
+                           panel.firstResponder !== annot.canvasView {
+                            panel.makeFirstResponder(annot.canvasView)
+                        }
+                    }
+                }
             }
             guard event.type == .leftMouseDown,
                   !self.isSavePanelOpen,
@@ -146,6 +161,43 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
                 }
             }
         }
+
+        // Safely cancel `.screenSaver` overlays if displays are plugged/unplugged or resized mid-capture
+        // (while smoothly re-clamping toolbars if only Dock/MenuBar visibleFrame changed!).
+        screenParamsObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handleScreenParametersChanged()
+        }
+    }
+
+    private func handleScreenParametersChanged() {
+        guard isCapturing, !panels.isEmpty else { return }
+        let currentScreens = NSScreen.screens
+        guard currentScreens.count == panels.count else {
+            cancelCapture()
+            ToastHUD.show(message: "显示器已变更，已退出截图")
+            return
+        }
+        for panel in panels {
+            let pid = panel.snapshot.displayID
+            guard let match = currentScreens.first(where: { CaptureGeometry.screenDisplayID(for: $0) == pid }),
+                  abs(match.frame.origin.x - panel.snapshot.frame.origin.x) < 1.0,
+                  abs(match.frame.origin.y - panel.snapshot.frame.origin.y) < 1.0,
+                  abs(match.frame.width - panel.snapshot.frame.width) < 1.0,
+                  abs(match.frame.height - panel.snapshot.frame.height) < 1.0 else {
+                cancelCapture()
+                ToastHUD.show(message: "显示器分辨率已变更，已退出截图")
+                return
+            }
+        }
+        // Display topology & resolution unchanged (e.g. Dock auto-hide toggled): re-clamp safe layout!
+        for panel in panels {
+            panel.overlayView.positionToolbarSmartly()
+            panel.overlayView.needsDisplay = true
+        }
     }
 
     private func elevateColorPanelIfVisible() {
@@ -169,6 +221,10 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
         if let obs = colorPanelObserver {
             NotificationCenter.default.removeObserver(obs)
             colorPanelObserver = nil
+        }
+        if let obs = screenParamsObserver {
+            NotificationCenter.default.removeObserver(obs)
+            screenParamsObserver = nil
         }
     }
 
@@ -321,20 +377,109 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
             return nil
         }
 
-        // Arrow keys: nudge selection rect by 1px (Shift for 10px) when no annotation item is selected,
-        // or nudge hovered cursor during hover mode.
-        if let annot = annotationController, !annot.hasSelectedItem {
-            let step: CGFloat = flags.contains(.shift) ? 10 : 1
-            switch keyCode {
-            case 123: activePanel?.overlayView.nudgeSelection(dxPixels: -step, dyPixels: 0); return nil // Left
-            case 124: activePanel?.overlayView.nudgeSelection(dxPixels: step, dyPixels: 0); return nil  // Right
-            case 125: activePanel?.overlayView.nudgeSelection(dxPixels: 0, dyPixels: -step); return nil // Down
-            case 126: activePanel?.overlayView.nudgeSelection(dxPixels: 0, dyPixels: step); return nil  // Up
-            default: break
+        // Arrow keys:
+        // 1) In hover / color-picker mode (annotationController == nil, not actively dragging):
+        //    warp cursor by 1px (Shift for 10px) and immediately update window snap + MagnifierHUDView!
+        // 2) In editing mode when NO annotation item is selected:
+        //    nudge selection rect by 1px (Shift for 10px).
+        // 3) In editing mode when an annotation item IS selected (`annot.hasSelectedItem == true`):
+        //    pass Arrow keys and Z-order shortcuts (`⌘[`/`⌘]`/`⌥⌘[`/`⌥⌘]`) straight through to `annot.canvasView`!
+        if annotationController == nil {
+            if !(activePanel?.overlayView.isActivelyDraggingSelection ?? false),
+               !flags.contains(.command),
+               !flags.contains(.control),
+               !flags.contains(.option) {
+                let stepPx = flags.contains(.shift) ? 10 : 1
+                switch keyCode {
+                case 123: nudgeHoverCursor(dPxX: -stepPx, dPxYTopDown: 0); return nil // Left
+                case 124: nudgeHoverCursor(dPxX: stepPx, dPxYTopDown: 0); return nil  // Right
+                case 125: nudgeHoverCursor(dPxX: 0, dPxYTopDown: stepPx); return nil  // Down
+                case 126: nudgeHoverCursor(dPxX: 0, dPxYTopDown: -stepPx); return nil // Up
+                default: break
+                }
+            }
+        } else if let annot = annotationController {
+            if !annot.hasSelectedItem && !flags.contains(.command) && !flags.contains(.option) && !flags.contains(.control) {
+                let step: CGFloat = flags.contains(.shift) ? 10 : 1
+                switch keyCode {
+                case 123: activePanel?.overlayView.nudgeSelection(dxPixels: -step, dyPixels: 0); return nil // Left
+                case 124: activePanel?.overlayView.nudgeSelection(dxPixels: step, dyPixels: 0); return nil  // Right
+                case 125: activePanel?.overlayView.nudgeSelection(dxPixels: 0, dyPixels: -step); return nil // Down
+                case 126: activePanel?.overlayView.nudgeSelection(dxPixels: 0, dyPixels: step); return nil  // Up
+                default: break
+                }
+            }
+
+            // Ensure `annot.canvasView` holds firstResponder whenever no editable text view is active so
+            // single-key tools, `↑/↓/←/→` item nudging, and `⌘[`/`⌘]`/`⌥⌘[`/`⌥⌘]` z-order shortcuts fire reliably!
+            if let panel = activePanel,
+               panel.isKeyWindow,
+               panel.firstResponder !== annot.canvasView {
+                panel.makeFirstResponder(annot.canvasView)
             }
         }
 
         return event
+    }
+
+    private func nudgeHoverCursor(dPxX: Int, dPxYTopDown: Int) {
+        guard let panel = activePanel else { return }
+        let scale = max(1.0, panel.snapshot.scaleFactor)
+        let curLocal = panel.overlayView.currentCursorLocalPoint
+        let imgW = max(1, panel.snapshot.image.width)
+        let imgH = max(1, panel.snapshot.image.height)
+        let screenH = panel.snapshot.frame.height
+
+        let curPxX = min(max(Int(floor(curLocal.x * scale)), 0), imgW - 1)
+        let curPxY = min(max(Int(floor((screenH - curLocal.y) * scale)), 0), imgH - 1)
+
+        let rawNextPxX = curPxX + dPxX
+        let rawNextPxY = curPxY + dPxYTopDown
+
+        let candidateLocalX = (CGFloat(rawNextPxX) + 0.5) / scale
+        let candidateLocalY = screenH - (CGFloat(rawNextPxY) + 0.5) / scale
+        let candidateGlobal = CGPoint(
+            x: panel.snapshot.frame.origin.x + candidateLocalX,
+            y: panel.snapshot.frame.origin.y + candidateLocalY
+        )
+
+        let targetPanel: CaptureOverlayPanel
+        let finalLocal: CGPoint
+        if !panel.snapshot.frame.contains(candidateGlobal),
+           let other = panels.first(where: { $0 !== panel && $0.snapshot.frame.contains(candidateGlobal) }) {
+            switchActivePanel(to: other)
+            targetPanel = other
+            let otherScale = max(1.0, other.snapshot.scaleFactor)
+            let oLocalX = candidateGlobal.x - other.snapshot.frame.origin.x
+            let oLocalY = candidateGlobal.y - other.snapshot.frame.origin.y
+            let oImgW = max(1, other.snapshot.image.width)
+            let oImgH = max(1, other.snapshot.image.height)
+            let oPxX = min(max(Int(floor(oLocalX * otherScale)), 0), oImgW - 1)
+            let oPxY = min(max(Int(floor((other.snapshot.frame.height - oLocalY) * otherScale)), 0), oImgH - 1)
+            finalLocal = CGPoint(
+                x: (CGFloat(oPxX) + 0.5) / otherScale,
+                y: other.snapshot.frame.height - (CGFloat(oPxY) + 0.5) / otherScale
+            )
+        } else {
+            targetPanel = panel
+            let clampedPxX = min(max(rawNextPxX, 0), imgW - 1)
+            let clampedPxY = min(max(rawNextPxY, 0), imgH - 1)
+            finalLocal = CGPoint(
+                x: (CGFloat(clampedPxX) + 0.5) / scale,
+                y: screenH - (CGFloat(clampedPxY) + 0.5) / scale
+            )
+        }
+
+        let finalGlobalAppKit = CGPoint(
+            x: targetPanel.snapshot.frame.origin.x + finalLocal.x,
+            y: targetPanel.snapshot.frame.origin.y + finalLocal.y
+        )
+        let primaryH = CaptureGeometry.primaryDisplayHeight()
+        let quartzPoint = CGPoint(x: finalGlobalAppKit.x, y: primaryH - finalGlobalAppKit.y)
+
+        CGWarpMouseCursorPosition(quartzPoint)
+        CGAssociateMouseAndMouseCursorPosition(1)
+        targetPanel.overlayView.seedHover(atLocalPoint: finalLocal)
     }
 
     private func toggleColorFormatLive() {

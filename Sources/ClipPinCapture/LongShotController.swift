@@ -523,6 +523,8 @@ final class VerticalStripStitcher {
 final class LongShotController: NSObject {
     private var targetRect: CGRect = .zero
     private var targetScreen: NSScreen?
+    private var targetDisplayID: CGDirectDisplayID = 0
+    private var targetScreenFrame: CGRect = .zero
     private var dpiScale: CGFloat = 2.0
 
     private var borderPanel: NSPanel?
@@ -536,6 +538,7 @@ final class LongShotController: NSObject {
     private var captureTimer: Timer?
     private var localKeyMonitor: Any?
     private var globalKeyMonitor: Any?
+    private var screenParamsObserver: NSObjectProtocol?
     private var cachedFilter: SCContentFilter?
     private var isCaptureInFlight = false
     private var isStitching = false
@@ -557,6 +560,8 @@ final class LongShotController: NSObject {
 
         self.targetRect = screenRect.integral
         self.targetScreen = screen
+        self.targetDisplayID = CaptureGeometry.screenDisplayID(for: screen)
+        self.targetScreenFrame = screen.frame
         self.dpiScale = max(1.0, dpiScale)
         self.stitcher.reset()
         _ = self.stitcher.ingest(frame: initialImage)
@@ -602,6 +607,24 @@ final class LongShotController: NSObject {
                 }
             }
         }
+        screenParamsObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, self.isActive else { return }
+            let stillValid = NSScreen.screens.contains { screen in
+                CaptureGeometry.screenDisplayID(for: screen) == self.targetDisplayID &&
+                    abs(screen.frame.origin.x - self.targetScreenFrame.origin.x) < 1.0 &&
+                    abs(screen.frame.origin.y - self.targetScreenFrame.origin.y) < 1.0 &&
+                    abs(screen.frame.width - self.targetScreenFrame.width) < 1.0 &&
+                    abs(screen.frame.height - self.targetScreenFrame.height) < 1.0
+            }
+            if !stillValid {
+                self.stopAndCleanup()
+                ToastHUD.show(message: "显示器配置已变更，已退出长截图")
+            }
+        }
     }
 
     private func removeKeyMonitors() {
@@ -612,6 +635,10 @@ final class LongShotController: NSObject {
         if let global = globalKeyMonitor {
             NSEvent.removeMonitor(global)
             globalKeyMonitor = nil
+        }
+        if let obs = screenParamsObserver {
+            NotificationCenter.default.removeObserver(obs)
+            screenParamsObserver = nil
         }
     }
 
@@ -1169,6 +1196,23 @@ private final class LongShotCapsuleButton: NSControl {
         if inside, let action = self.action {
             NSApp.sendAction(action, to: self.target, from: self)
         }
+    }
+
+    override func isAccessibilityElement() -> Bool {
+        true
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? {
+        .button
+    }
+
+    override func accessibilityLabel() -> String? {
+        titleField.stringValue
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard isEnabled, let action = self.action else { return false }
+        return NSApp.sendAction(action, to: self.target, from: self)
     }
 
     private func updateAppearance() {
