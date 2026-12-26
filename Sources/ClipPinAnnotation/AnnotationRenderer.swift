@@ -338,6 +338,63 @@ public final class AnnotationRenderer {
         ctx.restoreGState()
     }
 
+    /// Renders crisp ephemeral `1pt` dashed cyan/accent magnetic alignment guide lines wrapped in a
+    /// `0.5pt` dark contrast halo (`2pt` outer stroke) across the aligned axis (on-screen only, never baked into exports).
+    func drawAlignmentGuides(
+        _ guides: [MagneticAlignmentGuide],
+        in ctx: CGContext,
+        targetSize: CGSize
+    ) {
+        guard !guides.isEmpty, targetSize.width > 1, targetSize.height > 1 else { return }
+
+        let accent = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? NSColor.systemBlue
+        let cyanR = 0.06 * 0.75 + Double(accent.redComponent) * 0.25
+        let cyanG = 0.84 * 0.75 + Double(accent.greenComponent) * 0.25
+        let cyanB = 1.00 * 0.75 + Double(accent.blueComponent) * 0.25
+        let guideColor = NSColor(srgbRed: cyanR, green: cyanG, blue: cyanB, alpha: 0.97)
+        let haloColor = NSColor.black.withAlphaComponent(0.52)
+        let dashLengths: [CGFloat] = [4.5, 3.0]
+
+        ctx.saveGState()
+        ctx.setLineCap(.butt)
+
+        for guide in guides {
+            let startPt: CGPoint
+            let endPt: CGPoint
+            switch guide.axis {
+            case .vertical:
+                let rawX = CGFloat(guide.normalizedPosition) * targetSize.width
+                let x = min(max((rawX * 2.0).rounded() * 0.5, 0.5), targetSize.width - 0.5)
+                startPt = CGPoint(x: x, y: 0)
+                endPt = CGPoint(x: x, y: targetSize.height)
+            case .horizontal:
+                let rawY = CGFloat(guide.normalizedPosition) * targetSize.height
+                let y = min(max((rawY * 2.0).rounded() * 0.5, 0.5), targetSize.height - 0.5)
+                startPt = CGPoint(x: 0, y: y)
+                endPt = CGPoint(x: targetSize.width, y: y)
+            }
+
+            // 0.5pt outer dark contrast halo around 1.0pt core -> 2.0pt dashed under-stroke
+            ctx.setStrokeColor(haloColor.cgColor)
+            ctx.setLineWidth(2.0)
+            ctx.setLineDash(phase: 0, lengths: dashLengths)
+            ctx.move(to: startPt)
+            ctx.addLine(to: endPt)
+            ctx.strokePath()
+
+            // Crisp 1.0pt dashed cyan/accent guide core
+            ctx.setStrokeColor(guideColor.cgColor)
+            ctx.setLineWidth(1.0)
+            ctx.setLineDash(phase: 0, lengths: dashLengths)
+            ctx.move(to: startPt)
+            ctx.addLine(to: endPt)
+            ctx.strokePath()
+        }
+
+        ctx.setLineDash(phase: 0, lengths: [])
+        ctx.restoreGState()
+    }
+
     /// Renders detected OCR text boxes when `autoMosaic` tool is active (on-screen only).
     func drawAutoMosaicOverlay(
         boxes: [AutoMosaicTextBox],

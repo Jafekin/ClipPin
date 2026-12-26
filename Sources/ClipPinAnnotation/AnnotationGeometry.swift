@@ -26,6 +26,60 @@ public enum AnnotationZOrderMove: Equatable, Sendable {
     case toFront
 }
 
+public enum AlignmentGuideAxis: Equatable, Sendable {
+    /// Vertical guide line at normalized `x` (`0...1`), aligning `minX`, `midX`, or `maxX`.
+    case vertical
+    /// Horizontal guide line at normalized `y` (`0...1`), aligning `minY`, `midY`, or `maxY`.
+    case horizontal
+}
+
+public enum AlignmentGuideAnchorKind: Equatable, Sendable {
+    case itemEdge
+    case itemCenter
+    case canvasCenter
+}
+
+public struct MagneticAlignmentGuide: Equatable, Sendable {
+    public var axis: AlignmentGuideAxis
+    /// Normalized coordinate (`x` for `.vertical`, `y` for `.horizontal`, in `0...1`).
+    public var normalizedPosition: Double
+    /// Span start along the aligned axis in normalized coordinates (`0...1`).
+    public var normalizedSpanStart: Double
+    /// Span end along the aligned axis in normalized coordinates (`0...1`).
+    public var normalizedSpanEnd: Double
+    public var kind: AlignmentGuideAnchorKind
+
+    public init(
+        axis: AlignmentGuideAxis,
+        normalizedPosition: Double,
+        normalizedSpanStart: Double = 0.0,
+        normalizedSpanEnd: Double = 1.0,
+        kind: AlignmentGuideAnchorKind
+    ) {
+        self.axis = axis
+        self.normalizedPosition = normalizedPosition
+        self.normalizedSpanStart = normalizedSpanStart
+        self.normalizedSpanEnd = normalizedSpanEnd
+        self.kind = kind
+    }
+}
+
+public struct MagneticSnapResult: Equatable, Sendable {
+    public var snappedItem: AnnotationItem
+    public var appliedDeltaNormalized: NormalizedPoint
+    public var guides: [MagneticAlignmentGuide]
+
+    public init(
+        snappedItem: AnnotationItem,
+        appliedDeltaNormalized: NormalizedPoint,
+        guides: [MagneticAlignmentGuide]
+    ) {
+        self.snappedItem = snappedItem
+        self.appliedDeltaNormalized = appliedDeltaNormalized
+        self.guides = guides
+    }
+}
+
 public enum AnnotationGeometry {
     // MARK: - Text Layout & Pill Geometry
 
@@ -350,6 +404,179 @@ public enum AnnotationGeometry {
     }
 
     // MARK: - Bounding Box & Handles
+
+    /// Tight geometric/visual bounding box in `imagePointSize` points used for Keynote / CleanShot X
+    /// smart magnetic alignment guides (`minX/midX/maxX` and `minY/midY/maxY`), passing directly
+    /// through shape/spotlight/mosaic corner handles, arrow/polyline endpoints, badge circles, and text pills.
+    public static func alignmentBoundsPoints(_ item: AnnotationItem, imagePointSize: CGSize) -> CGRect {
+        switch item.payload {
+        case let .shape(_, rect, _, _, _, _),
+             let .spotlight(_, rect, _, _, _),
+             let .mosaicRect(rect, _, _, _):
+            return rect.cgRect(in: imagePointSize)
+        case let .arrow(start, end, _, _, _):
+            return NormalizedRect(from: start, to: end).cgRect(in: imagePointSize)
+        case let .polyline(points, _, _, _):
+            return boundingRect(of: points, imagePointSize: imagePointSize, padding: 0)
+        case let .stroke(points, _, _, lineWidth):
+            return boundingRect(of: points, imagePointSize: imagePointSize, padding: CGFloat(lineWidth) * 0.5)
+        case let .mosaicBrush(points, _, _, brushWidth):
+            return boundingRect(of: points, imagePointSize: imagePointSize, padding: CGFloat(brushWidth) * 0.5)
+        case .magnifier, .text, .serial:
+            return itemBoundsPoints(item, imagePointSize: imagePointSize)
+        }
+    }
+
+    /// Snaps `originalItem` translated by `proposedDelta` within `thresholdPoints` (default `4pt` in `imagePointSize`)
+    /// against `otherItems`' `minX/midX/maxX` & `minY/midY/maxY` and the canvas center `(0.5, 0.5)`.
+    public static func magneticSnap(
+        moving originalItem: AnnotationItem,
+        proposedDelta: NormalizedPoint,
+        against otherItems: [AnnotationItem],
+        imagePointSize: CGSize,
+        thresholdPoints: CGFloat = 4.0,
+        includeCanvasCenter: Bool = true,
+        snapX: Bool = true,
+        snapY: Bool = true
+    ) -> MagneticSnapResult {
+        let w = max(imagePointSize.width, 1.0)
+        let h = max(imagePointSize.height, 1.0)
+        let size = CGSize(width: w, height: h)
+        let candidateItem = moving(originalItem, by: proposedDelta)
+        guard thresholdPoints > 0, (snapX || snapY) else {
+            return MagneticSnapResult(snappedItem: candidateItem, appliedDeltaNormalized: proposedDelta, guides: [])
+        }
+
+        let candBox = alignmentBoundsPoints(candidateItem, imagePointSize: size)
+        guard !candBox.isNull else {
+            return MagneticSnapResult(snappedItem: candidateItem, appliedDeltaNormalized: proposedDelta, guides: [])
+        }
+
+        struct AxisTarget {
+            let pos: CGFloat
+            let kind: AlignmentGuideAnchorKind
+            let spanMin: CGFloat
+            let spanMax: CGFloat
+        }
+
+        var xTargets: [AxisTarget] = []
+        var yTargets: [AxisTarget] = []
+
+        if includeCanvasCenter {
+            xTargets.append(AxisTarget(pos: w * 0.5, kind: .canvasCenter, spanMin: 0, spanMax: h))
+            yTargets.append(AxisTarget(pos: h * 0.5, kind: .canvasCenter, spanMin: 0, spanMax: w))
+        }
+
+        for other in otherItems where other.id != originalItem.id {
+            let ob = alignmentBoundsPoints(other, imagePointSize: size)
+            guard !ob.isNull else { continue }
+            xTargets.append(AxisTarget(pos: ob.minX, kind: .itemEdge, spanMin: ob.minY, spanMax: ob.maxY))
+            xTargets.append(AxisTarget(pos: ob.midX, kind: .itemCenter, spanMin: ob.minY, spanMax: ob.maxY))
+            xTargets.append(AxisTarget(pos: ob.maxX, kind: .itemEdge, spanMin: ob.minY, spanMax: ob.maxY))
+
+            yTargets.append(AxisTarget(pos: ob.minY, kind: .itemEdge, spanMin: ob.minX, spanMax: ob.maxX))
+            yTargets.append(AxisTarget(pos: ob.midY, kind: .itemCenter, spanMin: ob.minX, spanMax: ob.maxX))
+            yTargets.append(AxisTarget(pos: ob.maxY, kind: .itemEdge, spanMin: ob.minX, spanMax: ob.maxX))
+        }
+
+        struct BestMatch {
+            let adjust: CGFloat
+            let absDist: CGFloat
+            let target: AxisTarget
+            let anchorIndex: Int // 0 = min, 1 = mid, 2 = max
+            let priority: Int    // higher wins on exact (< 0.001pt) tie
+        }
+
+        func findBestMatch(anchors: [CGFloat], targets: [AxisTarget]) -> BestMatch? {
+            var best: BestMatch?
+            for (anchorIdx, anchorVal) in anchors.enumerated() {
+                let isCenterAnchor = (anchorIdx == 1)
+                for target in targets {
+                    // Canvas center (0.5, 0.5) aligns item centers cleanly without triple-snapping outer edges across screen middle
+                    if target.kind == .canvasCenter && !isCenterAnchor {
+                        continue
+                    }
+                    let adjust = target.pos - anchorVal
+                    let dist = abs(adjust)
+                    guard dist <= thresholdPoints + 1e-6 else { continue }
+                    let prio: Int
+                    if isCenterAnchor && target.kind == .canvasCenter {
+                        prio = 4
+                    } else if isCenterAnchor && target.kind == .itemCenter {
+                        prio = 3
+                    } else if target.kind == .canvasCenter || target.kind == .itemCenter {
+                        prio = 2
+                    } else {
+                        prio = 1
+                    }
+
+                    if let cur = best {
+                        if dist < cur.absDist - 0.001 || (abs(dist - cur.absDist) <= 0.001 && prio > cur.priority) {
+                            best = BestMatch(adjust: adjust, absDist: dist, target: target, anchorIndex: anchorIdx, priority: prio)
+                        }
+                    } else {
+                        best = BestMatch(adjust: adjust, absDist: dist, target: target, anchorIndex: anchorIdx, priority: prio)
+                    }
+                }
+            }
+            return best
+        }
+
+        let matchX = snapX ? findBestMatch(anchors: [candBox.minX, candBox.midX, candBox.maxX], targets: xTargets) : nil
+        let matchY = snapY ? findBestMatch(anchors: [candBox.minY, candBox.midY, candBox.maxY], targets: yTargets) : nil
+
+        let finalDX = proposedDelta.x + Double((matchX?.adjust ?? 0) / w)
+        let finalDY = proposedDelta.y + Double((matchY?.adjust ?? 0) / h)
+        let finalDelta = NormalizedPoint(x: finalDX, y: finalDY)
+        let snappedItem = moving(originalItem, by: finalDelta)
+        let finalBox = alignmentBoundsPoints(snappedItem, imagePointSize: size)
+
+        var guides: [MagneticAlignmentGuide] = []
+
+        if let mx = matchX {
+            let finalAnchorsX = [finalBox.minX, finalBox.midX, finalBox.maxX]
+            if abs(finalAnchorsX[mx.anchorIndex] - mx.target.pos) <= 0.5 {
+                let spanStart = mx.target.kind == .canvasCenter
+                    ? 0.0
+                    : max(0.0, Double(min(finalBox.minY, mx.target.spanMin) / h))
+                let spanEnd = mx.target.kind == .canvasCenter
+                    ? 1.0
+                    : min(1.0, Double(max(finalBox.maxY, mx.target.spanMax) / h))
+                guides.append(MagneticAlignmentGuide(
+                    axis: .vertical,
+                    normalizedPosition: min(max(Double(mx.target.pos / w), 0.0), 1.0),
+                    normalizedSpanStart: spanStart,
+                    normalizedSpanEnd: spanEnd,
+                    kind: mx.target.kind
+                ))
+            }
+        }
+
+        if let my = matchY {
+            let finalAnchorsY = [finalBox.minY, finalBox.midY, finalBox.maxY]
+            if abs(finalAnchorsY[my.anchorIndex] - my.target.pos) <= 0.5 {
+                let spanStart = my.target.kind == .canvasCenter
+                    ? 0.0
+                    : max(0.0, Double(min(finalBox.minX, my.target.spanMin) / w))
+                let spanEnd = my.target.kind == .canvasCenter
+                    ? 1.0
+                    : min(1.0, Double(max(finalBox.maxX, my.target.spanMax) / w))
+                guides.append(MagneticAlignmentGuide(
+                    axis: .horizontal,
+                    normalizedPosition: min(max(Double(my.target.pos / h), 0.0), 1.0),
+                    normalizedSpanStart: spanStart,
+                    normalizedSpanEnd: spanEnd,
+                    kind: my.target.kind
+                ))
+            }
+        }
+
+        return MagneticSnapResult(
+            snappedItem: snappedItem,
+            appliedDeltaNormalized: finalDelta,
+            guides: guides
+        )
+    }
 
     public static func itemBoundsPoints(_ item: AnnotationItem, imagePointSize: CGSize) -> CGRect {
         let minDim = min(imagePointSize.width, imagePointSize.height)
