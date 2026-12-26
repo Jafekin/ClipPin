@@ -1,6 +1,53 @@
 import AppKit
 import CoreGraphics
+import CoreText
 import ClipPinCore
+
+private func drawTintedSymbol(
+    _ image: NSImage,
+    in targetRect: CGRect,
+    tint: NSColor,
+    in ctx: CGContext
+) {
+    ctx.saveGState()
+    ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+    image.draw(in: targetRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+    NSGraphicsContext.restoreGraphicsState()
+    ctx.setBlendMode(.sourceIn)
+    ctx.setFillColor(tint.cgColor)
+    ctx.fill(targetRect.insetBy(dx: -2, dy: -2))
+    ctx.endTransparencyLayer()
+    ctx.restoreGState()
+}
+
+private func drawOpticallyCenteredText(
+    _ text: String,
+    font: NSFont,
+    color: NSColor,
+    atX x: CGFloat,
+    centerY: CGFloat,
+    in ctx: CGContext
+) -> CGFloat {
+    let attr = NSAttributedString(
+        string: text,
+        attributes: [
+            .font: font,
+            .foregroundColor: color
+        ]
+    )
+    let ctLine = CTLineCreateWithAttributedString(attr)
+    let inkBounds = CTLineGetBoundsWithOptions(ctLine, [.useGlyphPathBounds])
+    let typoWidth = CGFloat(CTLineGetTypographicBounds(ctLine, nil, nil, nil))
+    let baselineY = centerY - inkBounds.midY
+    ctx.saveGState()
+    ctx.textMatrix = .identity
+    ctx.textPosition = CGPoint(x: x, y: baselineY)
+    CTLineDraw(ctLine, ctx)
+    ctx.restoreGState()
+    return ceil(max(typoWidth, inkBounds.width))
+}
 
 // MARK: - PinPanel
 
@@ -28,6 +75,7 @@ final class PinPanel: NSPanel {
         isOpaque = false
         backgroundColor = .clear
         hasShadow = true
+        sharingType = .readOnly
         level = .floating
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         hidesOnDeactivate = false
@@ -175,14 +223,13 @@ enum PinRimStyle: Equatable {
 }
 
 /// Non-interactive dual-hairline border & mode-accent halo rendered above pin content.
-/// Ensures dark screenshots never disappear into dark wallpapers (via subtle inner white rim)
-/// and white screenshots never disappear into white documents (via subtle outer dark hairline),
-/// while highlighting Secondary Annotation (`⌘E`), OCR, and Click-Through Lock states.
+/// Uses the exact shared `PinUtilities.roundedPath` geometry as all content views so corners
+/// match to 0.00px in both WindowServer and `cacheDisplay(in:to:)` with zero outer bleed.
 final class PinRimOverlayView: NSView {
     var cornerRadius: CGFloat = PinConstants.cornerRadius {
         didSet {
             if abs(cornerRadius - oldValue) > 0.01 {
-                syncRimLayers()
+                needsDisplay = true
             }
         }
     }
@@ -190,7 +237,7 @@ final class PinRimOverlayView: NSView {
     var isCapsule: Bool = false {
         didSet {
             if isCapsule != oldValue {
-                syncRimLayers()
+                needsDisplay = true
             }
         }
     }
@@ -198,26 +245,16 @@ final class PinRimOverlayView: NSView {
     var rimStyle: PinRimStyle = .standard {
         didSet {
             if rimStyle != oldValue {
-                syncRimLayers()
+                needsDisplay = true
             }
         }
     }
 
-    private let glowView = NSView()
-    private let outerRimView = NSView()
-    private let innerRimView = NSView()
-
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
         layer?.masksToBounds = false
-
-        for sub in [glowView, outerRimView, innerRimView] {
-            sub.wantsLayer = true
-            sub.layer?.backgroundColor = NSColor.clear.cgColor
-            addSubview(sub)
-        }
-        syncRimLayers()
     }
 
     required init?(coder: NSCoder) {
@@ -230,94 +267,103 @@ final class PinRimOverlayView: NSView {
 
     override func layout() {
         super.layout()
-        syncRimLayers()
+        needsDisplay = true
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        syncRimLayers()
+        needsDisplay = true
     }
 
-    private func syncRimLayers() {
-        guard bounds.width > 4, bounds.height > 4 else { return }
-        let curve: CALayerCornerCurve = isCapsule ? .circular : .continuous
-
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
+    override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 4, bounds.height > 4,
+              let ctx = NSGraphicsContext.current?.cgContext else {
+            return
+        }
 
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
 
+            ctx.saveGState()
+            let outerClip = PinUtilities.roundedPath(in: bounds, radius: cornerRadius, isCapsule: isCapsule)
+            ctx.addPath(outerClip)
+            ctx.clip()
+
             switch rimStyle {
             case .standard:
-                glowView.isHidden = true
+                // 1. Outer crisp dark definition hairline (spans 0.0 ... 0.75pt inside boundary)
+                let outerInset: CGFloat = 0.375
+                let outerPath = PinUtilities.roundedPath(
+                    in: bounds.insetBy(dx: outerInset, dy: outerInset),
+                    radius: max(0.5, cornerRadius - outerInset),
+                    isCapsule: isCapsule
+                )
+                ctx.addPath(outerPath)
+                ctx.setLineWidth(0.75)
+                ctx.setStrokeColor(NSColor.black.withAlphaComponent(isDark ? 0.56 : 0.18).cgColor)
+                ctx.strokePath()
 
-                outerRimView.isHidden = false
-                outerRimView.frame = bounds
-                outerRimView.layer?.cornerCurve = curve
-                outerRimView.layer?.cornerRadius = cornerRadius
-                outerRimView.layer?.borderWidth = 0.75
-                outerRimView.layer?.borderColor = NSColor.black
-                    .withAlphaComponent(isDark ? 0.54 : 0.17)
-                    .cgColor
-
-                let innerFrame = bounds.insetBy(dx: 0.75, dy: 0.75)
-                innerRimView.isHidden = false
-                innerRimView.frame = innerFrame
-                innerRimView.layer?.cornerCurve = curve
-                innerRimView.layer?.cornerRadius = max(1, cornerRadius - 0.75)
-                innerRimView.layer?.borderWidth = 0.75
-                innerRimView.layer?.borderColor = NSColor.white
-                    .withAlphaComponent(isDark ? 0.22 : 0.62)
-                    .cgColor
+                // 2. Inner specular white hairline (spans 0.75 ... 1.50pt inside boundary)
+                let innerInset: CGFloat = 1.125
+                let innerPath = PinUtilities.roundedPath(
+                    in: bounds.insetBy(dx: innerInset, dy: innerInset),
+                    radius: max(0.5, cornerRadius - innerInset),
+                    isCapsule: isCapsule
+                )
+                ctx.addPath(innerPath)
+                ctx.setLineWidth(0.75)
+                ctx.setStrokeColor(NSColor.white.withAlphaComponent(isDark ? 0.23 : 0.62).cgColor)
+                ctx.strokePath()
 
             case .activeAccent:
-                let glowFrame = bounds.insetBy(dx: 0.5, dy: 0.5)
-                glowView.isHidden = false
-                glowView.frame = glowFrame
-                glowView.layer?.cornerCurve = curve
-                glowView.layer?.cornerRadius = max(1, cornerRadius - 0.5)
-                glowView.layer?.borderWidth = 3.2
-                glowView.layer?.borderColor = NSColor.controlAccentColor
-                    .withAlphaComponent(isDark ? 0.30 : 0.22)
-                    .cgColor
+                let glowInset: CGFloat = 1.8
+                let glowPath = PinUtilities.roundedPath(
+                    in: bounds.insetBy(dx: glowInset, dy: glowInset),
+                    radius: max(0.5, cornerRadius - glowInset),
+                    isCapsule: isCapsule
+                )
+                ctx.addPath(glowPath)
+                ctx.setLineWidth(3.2)
+                ctx.setStrokeColor(NSColor.controlAccentColor.withAlphaComponent(isDark ? 0.32 : 0.24).cgColor)
+                ctx.strokePath()
 
-                outerRimView.isHidden = false
-                outerRimView.frame = bounds
-                outerRimView.layer?.cornerCurve = curve
-                outerRimView.layer?.cornerRadius = cornerRadius
-                outerRimView.layer?.borderWidth = 1.6
-                outerRimView.layer?.borderColor = NSColor.controlAccentColor
-                    .withAlphaComponent(0.94)
-                    .cgColor
-
-                innerRimView.isHidden = true
+                let ringInset: CGFloat = 0.8
+                let ringPath = PinUtilities.roundedPath(
+                    in: bounds.insetBy(dx: ringInset, dy: ringInset),
+                    radius: max(0.5, cornerRadius - ringInset),
+                    isCapsule: isCapsule
+                )
+                ctx.addPath(ringPath)
+                ctx.setLineWidth(1.6)
+                ctx.setStrokeColor(NSColor.controlAccentColor.withAlphaComponent(0.95).cgColor)
+                ctx.strokePath()
 
             case .clickThroughLocked:
-                let glowFrame = bounds.insetBy(dx: 0.5, dy: 0.5)
-                glowView.isHidden = false
-                glowView.frame = glowFrame
-                glowView.layer?.cornerCurve = curve
-                glowView.layer?.cornerRadius = max(1, cornerRadius - 0.5)
-                glowView.layer?.borderWidth = 2.8
-                glowView.layer?.borderColor = NSColor.systemOrange
-                    .withAlphaComponent(0.24)
-                    .cgColor
+                let glowInset: CGFloat = 1.7
+                let glowPath = PinUtilities.roundedPath(
+                    in: bounds.insetBy(dx: glowInset, dy: glowInset),
+                    radius: max(0.5, cornerRadius - glowInset),
+                    isCapsule: isCapsule
+                )
+                ctx.addPath(glowPath)
+                ctx.setLineWidth(2.8)
+                ctx.setStrokeColor(NSColor.systemOrange.withAlphaComponent(0.25).cgColor)
+                ctx.strokePath()
 
-                outerRimView.isHidden = false
-                outerRimView.frame = bounds
-                outerRimView.layer?.cornerCurve = curve
-                outerRimView.layer?.cornerRadius = cornerRadius
-                outerRimView.layer?.borderWidth = 1.5
-                outerRimView.layer?.borderColor = NSColor.systemOrange
-                    .withAlphaComponent(0.88)
-                    .cgColor
-
-                innerRimView.isHidden = true
+                let ringInset: CGFloat = 0.75
+                let ringPath = PinUtilities.roundedPath(
+                    in: bounds.insetBy(dx: ringInset, dy: ringInset),
+                    radius: max(0.5, cornerRadius - ringInset),
+                    isCapsule: isCapsule
+                )
+                ctx.addPath(ringPath)
+                ctx.setLineWidth(1.5)
+                ctx.setStrokeColor(NSColor.systemOrange.withAlphaComponent(0.90).cgColor)
+                ctx.strokePath()
             }
-        }
 
-        CATransaction.commit()
+            ctx.restoreGState()
+        }
     }
 }
 
@@ -365,12 +411,9 @@ final class PinImageDisplayView: NSView {
         }
 
         ctx.saveGState()
-        let clipPath = NSBezierPath(
-            roundedRect: bounds,
-            xRadius: PinConstants.cornerRadius,
-            yRadius: PinConstants.cornerRadius
-        )
-        clipPath.addClip()
+        let clipPath = PinUtilities.continuousRoundedPath(in: bounds, radius: PinConstants.cornerRadius)
+        ctx.addPath(clipPath)
+        ctx.clip()
 
         // Fit proportionally inside bounds (bounds matches aspect ratio at 1:1 and scaled sizes).
         let imgW = CGFloat(max(1, cgImage.width))
@@ -562,15 +605,14 @@ final class PinTextCardView: NSVisualEffectView {
 
     private let backdropTintView = PinTextCardBackdropView()
     private let headerBar = NSView()
-    private let headerIconView = NSImageView()
-    private let metadataLabel = NSTextField(labelWithString: "")
+    private let headerTitleView: PinTextHeaderTitleView
     private let quickCopyButton = PinQuickCopyPillButton()
-    private let headerDivider = NSView()
     private let scrollView = NSScrollView()
     private let textView = PinSelectableTextView()
     private let dragTracker = PinSurfaceDragTracker()
     private let rawText: String
     private let isCodeSnippet: Bool
+    private var lastMaskSize: NSSize = .zero
 
     var selectedText: String? {
         let range = textView.selectedRange()
@@ -585,7 +627,12 @@ final class PinTextCardView: NSVisualEffectView {
 
     init(text: String, zoomScale: CGFloat) {
         self.rawText = text
-        self.isCodeSnippet = PinUtilities.looksLikeCodeSnippet(text)
+        let isCode = PinUtilities.looksLikeCodeSnippet(text)
+        self.isCodeSnippet = isCode
+        self.headerTitleView = PinTextHeaderTitleView(
+            title: PinUtilities.textMetadataTitle(for: text),
+            isCodeSnippet: isCode
+        )
         super.init(frame: .zero)
         material = .popover
         blendingMode = .behindWindow
@@ -601,31 +648,14 @@ final class PinTextCardView: NSVisualEffectView {
         headerBar.translatesAutoresizingMaskIntoConstraints = false
         addSubview(headerBar)
 
-        let iconSymbol = isCodeSnippet ? "chevron.left.forwardslash.chevron.right" : "note.text"
-        let iconConfig = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)
-        headerIconView.image = NSImage(systemSymbolName: iconSymbol, accessibilityDescription: "文本贴图")?
-            .withSymbolConfiguration(iconConfig)
-        headerIconView.contentTintColor = .secondaryLabelColor
-        headerIconView.translatesAutoresizingMaskIntoConstraints = false
-        headerBar.addSubview(headerIconView)
-
-        metadataLabel.stringValue = PinUtilities.textMetadataTitle(for: text)
-        metadataLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.0, weight: .medium)
-        metadataLabel.textColor = .secondaryLabelColor
-        metadataLabel.lineBreakMode = .byTruncatingTail
-        metadataLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        metadataLabel.translatesAutoresizingMaskIntoConstraints = false
-        headerBar.addSubview(metadataLabel)
+        headerTitleView.translatesAutoresizingMaskIntoConstraints = false
+        headerBar.addSubview(headerTitleView)
 
         quickCopyButton.translatesAutoresizingMaskIntoConstraints = false
         quickCopyButton.onTrigger = { [weak self] in
             self?.onCopyRequested?()
         }
         headerBar.addSubview(quickCopyButton)
-
-        headerDivider.wantsLayer = true
-        headerDivider.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(headerDivider)
 
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
@@ -684,27 +714,18 @@ final class PinTextCardView: NSVisualEffectView {
             headerBar.topAnchor.constraint(equalTo: topAnchor),
             headerBar.heightAnchor.constraint(equalToConstant: PinConstants.textHeaderHeight),
 
-            headerIconView.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 12),
-            headerIconView.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            headerIconView.widthAnchor.constraint(equalToConstant: 14),
-            headerIconView.heightAnchor.constraint(equalToConstant: 14),
-
-            metadataLabel.leadingAnchor.constraint(equalTo: headerIconView.trailingAnchor, constant: 5),
-            metadataLabel.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            metadataLabel.trailingAnchor.constraint(lessThanOrEqualTo: quickCopyButton.leadingAnchor, constant: -8),
+            headerTitleView.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 12),
+            headerTitleView.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
+            headerTitleView.heightAnchor.constraint(equalToConstant: 20),
+            headerTitleView.trailingAnchor.constraint(lessThanOrEqualTo: quickCopyButton.leadingAnchor, constant: -8),
 
             quickCopyButton.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor, constant: -8),
             quickCopyButton.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
             quickCopyButton.heightAnchor.constraint(equalToConstant: 20),
 
-            headerDivider.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            headerDivider.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            headerDivider.topAnchor.constraint(equalTo: headerBar.bottomAnchor),
-            headerDivider.heightAnchor.constraint(equalToConstant: 1),
-
             scrollView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
             scrollView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            scrollView.topAnchor.constraint(equalTo: headerDivider.bottomAnchor, constant: 6),
+            scrollView.topAnchor.constraint(equalTo: headerBar.bottomAnchor, constant: 6.5),
             scrollView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10)
         ])
 
@@ -715,22 +736,27 @@ final class PinTextCardView: NSVisualEffectView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func layout() {
+        super.layout()
+        if bounds.size != lastMaskSize && bounds.width >= 2 && bounds.height >= 2 {
+            lastMaskSize = bounds.size
+            maskImage = PinUtilities.makeRoundedMaskImage(
+                size: bounds.size,
+                radius: PinConstants.textCornerRadius,
+                isCapsule: false,
+                scale: window?.backingScaleFactor ?? 2.0
+            )
+        }
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         updateGlassAppearance()
     }
 
     private func updateGlassAppearance() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            headerDivider.layer?.backgroundColor = (isDark
-                ? NSColor.white.withAlphaComponent(0.09)
-                : NSColor.black.withAlphaComponent(0.07)).cgColor
-            headerIconView.contentTintColor = isCodeSnippet
-                ? NSColor.controlAccentColor.withAlphaComponent(0.88)
-                : NSColor.secondaryLabelColor
-        }
         backdropTintView.needsDisplay = true
+        headerTitleView.needsDisplay = true
         quickCopyButton.refreshAppearance()
     }
 
@@ -808,34 +834,124 @@ private final class PinTextCardBackdropView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 2, bounds.height > 2,
+              let ctx = NSGraphicsContext.current?.cgContext else {
+            return
+        }
+
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            let bgColor = isDark
-                ? NSColor(srgbRed: 0.13, green: 0.14, blue: 0.16, alpha: 0.88)
-                : NSColor(srgbRed: 0.99, green: 0.99, blue: 1.00, alpha: 0.93)
-            bgColor.setFill()
-            bounds.fill()
 
-            // Subtle header tint band for refined visual hierarchy
+            ctx.saveGState()
+            let clipPath = PinUtilities.continuousRoundedPath(in: bounds, radius: PinConstants.textCornerRadius)
+            ctx.addPath(clipPath)
+            ctx.clip()
+
+            let bgColor = isDark
+                ? NSColor(srgbRed: 0.13, green: 0.14, blue: 0.16, alpha: 0.90)
+                : NSColor(srgbRed: 0.99, green: 0.99, blue: 1.00, alpha: 0.94)
+            ctx.setFillColor(bgColor.cgColor)
+            ctx.fill(bounds)
+
+            // Subtle top metadata header tint band
+            let headerBottomY = bounds.maxY - PinConstants.textHeaderHeight
             let headerRect = CGRect(
                 x: bounds.minX,
-                y: bounds.maxY - PinConstants.textHeaderHeight,
+                y: headerBottomY,
                 width: bounds.width,
                 height: PinConstants.textHeaderHeight
             )
             let headerTint = isDark
-                ? NSColor.white.withAlphaComponent(0.035)
-                : NSColor.black.withAlphaComponent(0.024)
-            headerTint.setFill()
-            headerRect.fill()
+                ? NSColor.white.withAlphaComponent(0.036)
+                : NSColor.black.withAlphaComponent(0.022)
+            ctx.setFillColor(headerTint.cgColor)
+            ctx.fill(headerRect)
+
+            // True 0.5pt (1 physical Retina pixel @2x) header separator hairline
+            let dividerColor = isDark
+                ? NSColor.white.withAlphaComponent(0.095)
+                : NSColor.black.withAlphaComponent(0.075)
+            ctx.setFillColor(dividerColor.cgColor)
+            ctx.fill(CGRect(
+                x: bounds.minX + 10.0,
+                y: headerBottomY - 0.5,
+                width: max(0, bounds.width - 20.0),
+                height: 0.5
+            ))
+
+            ctx.restoreGState()
+        }
+    }
+}
+
+private final class PinTextHeaderTitleView: NSView {
+    private let title: String
+    private let isCodeSnippet: Bool
+    private let font = NSFont.monospacedDigitSystemFont(ofSize: 11.0, weight: .medium)
+
+    init(title: String, isCodeSnippet: Bool) {
+        self.title = title
+        self.isCodeSnippet = isCodeSnippet
+        super.init(frame: .zero)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let attr = NSAttributedString(string: title, attributes: [.font: font])
+        let w = ceil(attr.size().width) + 19.0
+        return NSSize(width: w, height: 20.0)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let midY = bounds.midY
+            let symbolName = isCodeSnippet ? "chevron.left.forwardslash.chevron.right" : "note.text"
+            let iconConfig = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)
+            let iconTint = isCodeSnippet
+                ? NSColor.controlAccentColor.withAlphaComponent(0.90)
+                : NSColor.secondaryLabelColor
+
+            if let sym = NSImage(systemSymbolName: symbolName, accessibilityDescription: "文本贴图")?
+                .withSymbolConfiguration(iconConfig) {
+                let symSize = sym.size
+                let symRect = CGRect(
+                    x: 0,
+                    y: midY - symSize.height * 0.5,
+                    width: symSize.width,
+                    height: symSize.height
+                )
+                drawTintedSymbol(sym, in: symRect, tint: iconTint, in: ctx)
+            }
+
+            _ = drawOpticallyCenteredText(
+                title,
+                font: font,
+                color: .secondaryLabelColor,
+                atX: 18.0,
+                centerY: midY,
+                in: ctx
+            )
         }
     }
 }
 
 private final class PinQuickCopyPillButton: NSView {
     var onTrigger: (() -> Void)?
-    private let iconView = NSImageView()
-    private let titleField = NSTextField(labelWithString: "复制")
+    private let font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
     private var trackingAreaRef: NSTrackingArea?
     private var isHovered = false
     private var isPressed = false
@@ -845,34 +961,20 @@ private final class PinQuickCopyPillButton: NSView {
     init() {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 6
-        layer?.cornerCurve = .continuous
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
         toolTip = "复制文本 (⌘C)"
-
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-        titleField.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
-        titleField.translatesAutoresizingMaskIntoConstraints = false
-
-        addSubview(iconView)
-        addSubview(titleField)
-
-        NSLayoutConstraint.activate([
-            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 7),
-            iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
-            iconView.widthAnchor.constraint(equalToConstant: 11),
-            iconView.heightAnchor.constraint(equalToConstant: 11),
-
-            titleField.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 3.5),
-            titleField.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7.5),
-            titleField.centerYAnchor.constraint(equalTo: centerYAnchor)
-        ])
-
-        applyContent(copied: false)
-        refreshAppearance()
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let titleText = isShowingCopied ? "已复制" : "复制"
+        let attr = NSAttributedString(string: titleText, attributes: [.font: font])
+        let textW = ceil(attr.size().width)
+        // 7pt left + 11pt symbol + 3.5pt gap + textW + 7.5pt right
+        return NSSize(width: 29.0 + textW, height: 20.0)
     }
 
     override func updateTrackingAreas() {
@@ -924,50 +1026,101 @@ private final class PinQuickCopyPillButton: NSView {
     func flashCopied() {
         resetWorkItem?.cancel()
         isShowingCopied = true
-        applyContent(copied: true)
+        invalidateIntrinsicContentSize()
         refreshAppearance()
 
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.isShowingCopied = false
-            self.applyContent(copied: false)
+            self.invalidateIntrinsicContentSize()
             self.refreshAppearance()
         }
         resetWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.1, execute: work)
     }
 
-    private func applyContent(copied: Bool) {
-        let symbolName = copied ? "checkmark" : "doc.on.doc"
-        let titleText = copied ? "已复制" : "复制"
-        let config = NSImage.SymbolConfiguration(pointSize: 9.5, weight: .semibold)
-        iconView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: titleText)?
-            .withSymbolConfiguration(config)
-        titleField.stringValue = titleText
-        invalidateIntrinsicContentSize()
+    func refreshAppearance() {
+        needsDisplay = true
     }
 
-    func refreshAppearance() {
+    override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 2, bounds.height > 2,
+              let ctx = NSGraphicsContext.current?.cgContext else {
+            return
+        }
+
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            let fg: NSColor
+            let bgColor: NSColor
+            let borderColor: NSColor
+            let fgColor: NSColor
+
             if isShowingCopied {
-                layer?.backgroundColor = NSColor.systemGreen.withAlphaComponent(isDark ? 0.24 : 0.16).cgColor
-                fg = isDark ? .systemGreen : NSColor(srgbRed: 0.08, green: 0.54, blue: 0.24, alpha: 1.0)
+                bgColor = NSColor.systemGreen.withAlphaComponent(isDark ? 0.24 : 0.15)
+                borderColor = NSColor.systemGreen.withAlphaComponent(isDark ? 0.46 : 0.30)
+                fgColor = isDark ? .systemGreen : NSColor(srgbRed: 0.08, green: 0.54, blue: 0.24, alpha: 1.0)
             } else if isPressed {
-                layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(isDark ? 0.36 : 0.22).cgColor
-                fg = .controlAccentColor
+                bgColor = NSColor.controlAccentColor.withAlphaComponent(isDark ? 0.36 : 0.22)
+                borderColor = NSColor.controlAccentColor.withAlphaComponent(isDark ? 0.52 : 0.34)
+                fgColor = .controlAccentColor
             } else if isHovered {
-                layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(isDark ? 0.26 : 0.14).cgColor
-                fg = .controlAccentColor
+                bgColor = NSColor.controlAccentColor.withAlphaComponent(isDark ? 0.26 : 0.13)
+                borderColor = NSColor.controlAccentColor.withAlphaComponent(isDark ? 0.44 : 0.28)
+                fgColor = .controlAccentColor
             } else {
-                layer?.backgroundColor = (isDark
-                    ? NSColor.white.withAlphaComponent(0.09)
-                    : NSColor.black.withAlphaComponent(0.055)).cgColor
-                fg = .secondaryLabelColor
+                bgColor = isDark
+                    ? NSColor.white.withAlphaComponent(0.085)
+                    : NSColor.black.withAlphaComponent(0.048)
+                borderColor = isDark
+                    ? NSColor.white.withAlphaComponent(0.14)
+                    : NSColor.black.withAlphaComponent(0.08)
+                fgColor = .secondaryLabelColor
             }
-            iconView.contentTintColor = fg
-            titleField.textColor = fg
+
+            ctx.saveGState()
+            let outerPath = PinUtilities.continuousRoundedPath(in: bounds, radius: 6.0)
+            ctx.addPath(outerPath)
+            ctx.clip()
+
+            ctx.setFillColor(bgColor.cgColor)
+            ctx.fill(bounds)
+
+            // Crisp 0.5pt border (`white 0.14` dark / `black 0.08` light)
+            let strokePath = PinUtilities.continuousRoundedPath(
+                in: bounds.insetBy(dx: 0.25, dy: 0.25),
+                radius: 5.75
+            )
+            ctx.addPath(strokePath)
+            ctx.setLineWidth(0.5)
+            ctx.setStrokeColor(borderColor.cgColor)
+            ctx.strokePath()
+
+            let midY = bounds.midY
+            let symbolName = isShowingCopied ? "checkmark" : "doc.on.doc"
+            let titleText = isShowingCopied ? "已复制" : "复制"
+            let symConfig = NSImage.SymbolConfiguration(pointSize: 9.5, weight: .semibold)
+            if let sym = NSImage(systemSymbolName: symbolName, accessibilityDescription: titleText)?
+                .withSymbolConfiguration(symConfig) {
+                let symSize = sym.size
+                let symRect = CGRect(
+                    x: 7.0 + (11.0 - symSize.width) * 0.5,
+                    y: midY - symSize.height * 0.5,
+                    width: symSize.width,
+                    height: symSize.height
+                )
+                drawTintedSymbol(sym, in: symRect, tint: fgColor, in: ctx)
+            }
+
+            _ = drawOpticallyCenteredText(
+                titleText,
+                font: font,
+                color: fgColor,
+                atX: 21.5,
+                centerY: midY,
+                in: ctx
+            )
+
+            ctx.restoreGState()
         }
     }
 }
@@ -1088,18 +1241,20 @@ final class PinMiniBadgeView: NSVisualEffectView {
     var onBeginCommandDragOut: ((NSView, NSEvent) -> Void)?
 
     private let backdropView = PinMiniBadgeBackdropView()
-    private let label = NSTextField(labelWithString: "")
+    private let labelView: PinMiniLabelView
     private let expandButton = PinMiniExpandButton()
     private let dragTracker = PinSurfaceDragTracker()
     private var trackingAreaRef: NSTrackingArea?
+    private var lastMaskSize: NSSize = .zero
 
     var preferredCapsuleWidth: CGFloat {
-        let textWidth = ceil(label.intrinsicContentSize.width)
+        let textWidth = ceil(labelView.intrinsicContentSize.width)
         // 6pt left + 22pt badge + 8pt gap + textWidth + 8pt gap + 22pt expand circle + 6pt right
         return PinUtilities.clamp(72.0 + textWidth, min: 126.0, max: 198.0)
     }
 
     init(thumbnail: NSImage?, title: String, isCodeText: Bool = false) {
+        self.labelView = PinMiniLabelView(title: title)
         super.init(frame: .zero)
         material = .hudWindow
         blendingMode = .behindWindow
@@ -1114,29 +1269,13 @@ final class PinMiniBadgeView: NSVisualEffectView {
 
         let leadingBadge: NSView
         if let thumbnail {
-            let thumbContainer = NSView()
-            thumbContainer.wantsLayer = true
-            thumbContainer.layer?.cornerRadius = 11
-            thumbContainer.layer?.cornerCurve = .circular
-            thumbContainer.layer?.masksToBounds = true
-            thumbContainer.layer?.borderWidth = 0.5
-            thumbContainer.layer?.borderColor = NSColor.white.withAlphaComponent(0.28).cgColor
-            thumbContainer.translatesAutoresizingMaskIntoConstraints = false
-
-            let iconView = NSImageView()
-            iconView.translatesAutoresizingMaskIntoConstraints = false
-            iconView.imageScaling = .scaleProportionallyUpOrDown
-            iconView.image = thumbnail
-            thumbContainer.addSubview(iconView)
+            let thumbView = PinMiniThumbView(thumbnail: thumbnail)
+            thumbView.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([
-                thumbContainer.widthAnchor.constraint(equalToConstant: 22),
-                thumbContainer.heightAnchor.constraint(equalToConstant: 22),
-                iconView.leadingAnchor.constraint(equalTo: thumbContainer.leadingAnchor),
-                iconView.trailingAnchor.constraint(equalTo: thumbContainer.trailingAnchor),
-                iconView.topAnchor.constraint(equalTo: thumbContainer.topAnchor),
-                iconView.bottomAnchor.constraint(equalTo: thumbContainer.bottomAnchor)
+                thumbView.widthAnchor.constraint(equalToConstant: 22),
+                thumbView.heightAnchor.constraint(equalToConstant: 22)
             ])
-            leadingBadge = thumbContainer
+            leadingBadge = thumbView
         } else {
             let symbolHost = PinMiniSymbolBadgeView(
                 symbolName: isCodeText ? "chevron.left.forwardslash.chevron.right" : "note.text"
@@ -1149,12 +1288,8 @@ final class PinMiniBadgeView: NSVisualEffectView {
             leadingBadge = symbolHost
         }
 
-        label.stringValue = title
-        label.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
-        label.textColor = .labelColor
-        label.lineBreakMode = .byTruncatingTail
-        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        label.translatesAutoresizingMaskIntoConstraints = false
+        labelView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        labelView.translatesAutoresizingMaskIntoConstraints = false
 
         expandButton.translatesAutoresizingMaskIntoConstraints = false
         expandButton.toolTip = "展开贴图 (双击 / Space)"
@@ -1167,7 +1302,7 @@ final class PinMiniBadgeView: NSVisualEffectView {
         }
 
         addSubview(leadingBadge)
-        addSubview(label)
+        addSubview(labelView)
         addSubview(expandButton)
 
         NSLayoutConstraint.activate([
@@ -1184,14 +1319,28 @@ final class PinMiniBadgeView: NSVisualEffectView {
             expandButton.widthAnchor.constraint(equalToConstant: 22),
             expandButton.heightAnchor.constraint(equalToConstant: 22),
 
-            label.leadingAnchor.constraint(equalTo: leadingBadge.trailingAnchor, constant: 8),
-            label.trailingAnchor.constraint(lessThanOrEqualTo: expandButton.leadingAnchor, constant: -8),
-            label.centerYAnchor.constraint(equalTo: centerYAnchor)
+            labelView.leadingAnchor.constraint(equalTo: leadingBadge.trailingAnchor, constant: 8),
+            labelView.trailingAnchor.constraint(equalTo: expandButton.leadingAnchor, constant: -8),
+            labelView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            labelView.heightAnchor.constraint(equalToConstant: 22)
         ])
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layout() {
+        super.layout()
+        if bounds.size != lastMaskSize && bounds.width >= 2 && bounds.height >= 2 {
+            lastMaskSize = bounds.size
+            maskImage = PinUtilities.makeRoundedMaskImage(
+                size: bounds.size,
+                radius: bounds.height * 0.5,
+                isCapsule: true,
+                scale: window?.backingScaleFactor ?? 2.0
+            )
+        }
     }
 
     override func updateTrackingAreas() {
@@ -1259,62 +1408,192 @@ private final class PinMiniBadgeBackdropView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 2, bounds.height > 2,
+              let ctx = NSGraphicsContext.current?.cgContext else {
+            return
+        }
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             let fill: NSColor
             if isDark {
-                fill = NSColor(srgbRed: 0.14, green: 0.15, blue: 0.18, alpha: isHovered ? 0.92 : 0.84)
+                fill = NSColor(srgbRed: 0.14, green: 0.15, blue: 0.18, alpha: isHovered ? 0.94 : 0.88)
             } else {
-                fill = NSColor(srgbRed: 0.98, green: 0.99, blue: 1.00, alpha: isHovered ? 0.96 : 0.90)
+                fill = NSColor(srgbRed: 0.98, green: 0.99, blue: 1.00, alpha: isHovered ? 0.97 : 0.93)
             }
-            fill.setFill()
-            bounds.fill()
+            ctx.saveGState()
+            let capsulePath = PinUtilities.roundedPath(in: bounds, radius: bounds.height * 0.5, isCapsule: true)
+            ctx.addPath(capsulePath)
+            ctx.clip()
+            ctx.setFillColor(fill.cgColor)
+            ctx.fill(bounds)
+            ctx.restoreGState()
         }
     }
 }
 
-private final class PinMiniSymbolBadgeView: NSView {
-    private let iconView = NSImageView()
+private final class PinMiniThumbView: NSView {
+    private let thumbnail: NSImage
 
-    init(symbolName: String) {
+    init(thumbnail: NSImage) {
+        self.thumbnail = thumbnail
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 11
-        layer?.cornerCurve = .circular
-
-        let config = NSImage.SymbolConfiguration(pointSize: 11.0, weight: .semibold)
-        iconView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "文本贴图")?
-            .withSymbolConfiguration(config)
-        iconView.contentTintColor = .controlAccentColor
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(iconView)
-        NSLayoutConstraint.activate([
-            iconView.centerXAnchor.constraint(equalTo: centerXAnchor),
-            iconView.centerYAnchor.constraint(equalTo: centerYAnchor)
-        ])
-        refreshColors()
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        refreshColors()
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
     }
 
-    private func refreshColors() {
+    override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 2, bounds.height > 2,
+              let ctx = NSGraphicsContext.current?.cgContext else {
+            return
+        }
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(isDark ? 0.24 : 0.13).cgColor
+            ctx.saveGState()
+            let circle = CGPath(ellipseIn: bounds, transform: nil)
+            ctx.addPath(circle)
+            ctx.clip()
+
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+            thumbnail.draw(in: bounds)
+            NSGraphicsContext.restoreGraphicsState()
+
+            let rimCircle = CGPath(ellipseIn: bounds.insetBy(dx: 0.25, dy: 0.25), transform: nil)
+            ctx.addPath(rimCircle)
+            ctx.setLineWidth(0.5)
+            ctx.setStrokeColor((isDark
+                ? NSColor.white.withAlphaComponent(0.26)
+                : NSColor.black.withAlphaComponent(0.14)).cgColor)
+            ctx.strokePath()
+            ctx.restoreGState()
+        }
+    }
+}
+
+private final class PinMiniLabelView: NSView {
+    private let title: String
+    private let font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+
+    init(title: String) {
+        self.title = title
+        super.init(frame: .zero)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let attr = NSAttributedString(string: title, attributes: [.font: font])
+        return NSSize(width: ceil(attr.size().width), height: 22.0)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext, bounds.width > 2 else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            ctx.saveGState()
+            ctx.clip(to: bounds)
+            let attr = NSAttributedString(
+                string: title,
+                attributes: [
+                    .font: font,
+                    .foregroundColor: NSColor.labelColor
+                ]
+            )
+            let fullLine = CTLineCreateWithAttributedString(attr)
+            let fullWidth = CGFloat(CTLineGetTypographicBounds(fullLine, nil, nil, nil))
+            let lineToDraw: CTLine
+            if fullWidth > bounds.width {
+                let tokenAttr = NSAttributedString(
+                    string: "…",
+                    attributes: [.font: font, .foregroundColor: NSColor.labelColor]
+                )
+                let tokenLine = CTLineCreateWithAttributedString(tokenAttr)
+                lineToDraw = CTLineCreateTruncatedLine(fullLine, Double(bounds.width), .end, tokenLine) ?? fullLine
+            } else {
+                lineToDraw = fullLine
+            }
+            let inkBounds = CTLineGetBoundsWithOptions(lineToDraw, [.useGlyphPathBounds])
+            let baselineY = bounds.midY - inkBounds.midY
+            ctx.textMatrix = .identity
+            ctx.textPosition = CGPoint(x: 0, y: baselineY)
+            CTLineDraw(lineToDraw, ctx)
+            ctx.restoreGState()
+        }
+    }
+}
+
+private final class PinMiniSymbolBadgeView: NSView {
+    private let symbolName: String
+
+    init(symbolName: String) {
+        self.symbolName = symbolName
+        super.init(frame: .zero)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 2, bounds.height > 2,
+              let ctx = NSGraphicsContext.current?.cgContext else {
+            return
+        }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ctx.saveGState()
+            let circle = CGPath(ellipseIn: bounds, transform: nil)
+            ctx.addPath(circle)
+            ctx.setFillColor(NSColor.controlAccentColor.withAlphaComponent(isDark ? 0.24 : 0.13).cgColor)
+            ctx.fillPath()
+
+            let config = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)
+            if let sym = NSImage(systemSymbolName: symbolName, accessibilityDescription: "文本贴图")?
+                .withSymbolConfiguration(config) {
+                let sz = sym.size
+                let rect = CGRect(
+                    x: bounds.midX - sz.width * 0.5,
+                    y: bounds.midY - sz.height * 0.5,
+                    width: sz.width,
+                    height: sz.height
+                )
+                drawTintedSymbol(sym, in: rect, tint: .controlAccentColor, in: ctx)
+            }
+            ctx.restoreGState()
         }
     }
 }
 
 private final class PinMiniExpandButton: NSView {
     var onClick: (() -> Void)?
-    private let iconView = NSImageView()
     private var trackingAreaRef: NSTrackingArea?
     private var isHovered = false
     private var isPressed = false
@@ -1322,21 +1601,6 @@ private final class PinMiniExpandButton: NSView {
     init() {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 11
-        layer?.cornerCurve = .circular
-
-        let config = NSImage.SymbolConfiguration(pointSize: 10.0, weight: .semibold)
-        iconView.image = NSImage(
-            systemSymbolName: "arrow.up.left.and.arrow.down.right",
-            accessibilityDescription: "展开贴图"
-        )?.withSymbolConfiguration(config)
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(iconView)
-        NSLayoutConstraint.activate([
-            iconView.centerXAnchor.constraint(equalTo: centerXAnchor),
-            iconView.centerYAnchor.constraint(equalTo: centerYAnchor)
-        ])
-        refreshAppearance()
     }
 
     required init?(coder: NSCoder) {
@@ -1360,24 +1624,24 @@ private final class PinMiniExpandButton: NSView {
 
     override func mouseEntered(with event: NSEvent) {
         isHovered = true
-        refreshAppearance()
+        needsDisplay = true
     }
 
     override func mouseExited(with event: NSEvent) {
         isHovered = false
         isPressed = false
-        refreshAppearance()
+        needsDisplay = true
     }
 
     override func mouseDown(with event: NSEvent) {
         isPressed = true
-        refreshAppearance()
+        needsDisplay = true
     }
 
     override func mouseUp(with event: NSEvent) {
         let wasPressed = isPressed
         isPressed = false
-        refreshAppearance()
+        needsDisplay = true
         let loc = convert(event.locationInWindow, from: nil)
         if wasPressed && bounds.contains(loc) {
             onClick?()
@@ -1386,24 +1650,52 @@ private final class PinMiniExpandButton: NSView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        refreshAppearance()
+        needsDisplay = true
     }
 
-    private func refreshAppearance() {
+    override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 2, bounds.height > 2,
+              let ctx = NSGraphicsContext.current?.cgContext else {
+            return
+        }
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let bg: NSColor
+            let fg: NSColor
             if isPressed {
-                layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(isDark ? 0.40 : 0.24).cgColor
-                iconView.contentTintColor = .controlAccentColor
+                bg = NSColor.controlAccentColor.withAlphaComponent(isDark ? 0.40 : 0.24)
+                fg = .controlAccentColor
             } else if isHovered {
-                layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(isDark ? 0.30 : 0.16).cgColor
-                iconView.contentTintColor = .controlAccentColor
+                bg = NSColor.controlAccentColor.withAlphaComponent(isDark ? 0.30 : 0.16)
+                fg = .controlAccentColor
             } else {
-                layer?.backgroundColor = (isDark
+                bg = isDark
                     ? NSColor.white.withAlphaComponent(0.09)
-                    : NSColor.black.withAlphaComponent(0.055)).cgColor
-                iconView.contentTintColor = .secondaryLabelColor
+                    : NSColor.black.withAlphaComponent(0.055)
+                fg = .secondaryLabelColor
             }
+
+            ctx.saveGState()
+            let circle = CGPath(ellipseIn: bounds, transform: nil)
+            ctx.addPath(circle)
+            ctx.setFillColor(bg.cgColor)
+            ctx.fillPath()
+
+            let config = NSImage.SymbolConfiguration(pointSize: 9.5, weight: .semibold)
+            if let sym = NSImage(
+                systemSymbolName: "arrow.up.left.and.arrow.down.right",
+                accessibilityDescription: "展开贴图"
+            )?.withSymbolConfiguration(config) {
+                let sz = sym.size
+                let rect = CGRect(
+                    x: bounds.midX - sz.width * 0.5,
+                    y: bounds.midY - sz.height * 0.5,
+                    width: sz.width,
+                    height: sz.height
+                )
+                drawTintedSymbol(sym, in: rect, tint: fg, in: ctx)
+            }
+            ctx.restoreGState()
         }
     }
 }
@@ -1430,37 +1722,25 @@ struct PinActionButtonSpec {
 
 private final class PinStripHoverButton: NSView {
     var onTrigger: (() -> Void)?
-    private let iconView = NSImageView()
+    private let symbolName: String
     private var trackingAreaRef: NSTrackingArea?
     private var isHovered = false
     private var isPressed = false
     var isActiveState = false {
         didSet {
             if isActiveState != oldValue {
-                updateAppearance()
+                needsDisplay = true
             }
         }
     }
     let isDestructiveAction: Bool
 
     init(symbolName: String, tooltip: String, isDestructive: Bool) {
+        self.symbolName = symbolName
         self.isDestructiveAction = isDestructive
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 6.5
-        layer?.cornerCurve = .continuous
         self.toolTip = tooltip
-
-        let config = NSImage.SymbolConfiguration(pointSize: 11.5, weight: .medium)
-        iconView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: tooltip)?
-            .withSymbolConfiguration(config)
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(iconView)
-        NSLayoutConstraint.activate([
-            iconView.centerXAnchor.constraint(equalTo: centerXAnchor),
-            iconView.centerYAnchor.constraint(equalTo: centerYAnchor)
-        ])
-        updateAppearance()
     }
 
     required init?(coder: NSCoder) {
@@ -1484,57 +1764,111 @@ private final class PinStripHoverButton: NSView {
 
     override func mouseEntered(with event: NSEvent) {
         isHovered = true
-        updateAppearance()
+        needsDisplay = true
     }
 
     override func mouseExited(with event: NSEvent) {
         isHovered = false
         isPressed = false
-        updateAppearance()
+        needsDisplay = true
     }
 
     override func mouseDown(with event: NSEvent) {
         isPressed = true
-        updateAppearance()
+        needsDisplay = true
     }
 
     override func mouseUp(with event: NSEvent) {
         let wasPressed = isPressed
         isPressed = false
-        updateAppearance()
+        needsDisplay = true
         let loc = convert(event.locationInWindow, from: nil)
         if wasPressed && bounds.contains(loc) {
             onTrigger?()
         }
     }
 
-    func updateAppearance() {
-        if isActiveState {
-            let alpha: CGFloat = isPressed ? 0.78 : (isHovered ? 1.0 : 0.90)
-            layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(alpha).cgColor
-            iconView.contentTintColor = .white
+    override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 2, bounds.height > 2,
+              let ctx = NSGraphicsContext.current?.cgContext else {
             return
         }
-        if isPressed || isHovered {
+        let bgColor: NSColor?
+        let fgColor: NSColor
+        if isActiveState {
+            let alpha: CGFloat = isPressed ? 0.80 : (isHovered ? 1.0 : 0.92)
+            bgColor = NSColor.controlAccentColor.withAlphaComponent(alpha)
+            fgColor = .white
+        } else if isPressed || isHovered {
             if isDestructiveAction {
-                layer?.backgroundColor = NSColor.systemRed.withAlphaComponent(isPressed ? 0.42 : 0.30).cgColor
-                iconView.contentTintColor = NSColor(srgbRed: 1.0, green: 0.42, blue: 0.40, alpha: 1.0)
+                bgColor = NSColor.systemRed.withAlphaComponent(isPressed ? 0.42 : 0.30)
+                fgColor = NSColor(srgbRed: 1.0, green: 0.42, blue: 0.40, alpha: 1.0)
             } else {
-                layer?.backgroundColor = NSColor.white.withAlphaComponent(isPressed ? 0.28 : 0.18).cgColor
-                iconView.contentTintColor = .white
+                bgColor = NSColor.white.withAlphaComponent(isPressed ? 0.28 : 0.18)
+                fgColor = .white
             }
         } else {
-            layer?.backgroundColor = NSColor.clear.cgColor
-            iconView.contentTintColor = isDestructiveAction
+            bgColor = nil
+            fgColor = isDestructiveAction
                 ? NSColor(srgbRed: 1.0, green: 0.45, blue: 0.42, alpha: 0.95)
                 : NSColor.white.withAlphaComponent(0.92)
         }
+
+        ctx.saveGState()
+        if let bgColor {
+            let pillPath = PinUtilities.continuousRoundedPath(in: bounds, radius: 6.5)
+            ctx.addPath(pillPath)
+            ctx.setFillColor(bgColor.cgColor)
+            ctx.fillPath()
+        }
+
+        let config = NSImage.SymbolConfiguration(pointSize: 11.5, weight: .medium)
+        if let sym = NSImage(systemSymbolName: symbolName, accessibilityDescription: toolTip)?
+            .withSymbolConfiguration(config) {
+            let sz = sym.size
+            let rect = CGRect(
+                x: bounds.midX - sz.width * 0.5,
+                y: bounds.midY - sz.height * 0.5,
+                width: sz.width,
+                height: sz.height
+            )
+            drawTintedSymbol(sym, in: rect, tint: fgColor, in: ctx)
+        }
+        ctx.restoreGState()
+    }
+}
+
+private final class PinActionStripBackdropView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 2, bounds.height > 2,
+              let ctx = NSGraphicsContext.current?.cgContext else {
+            return
+        }
+        ctx.saveGState()
+        let path = PinUtilities.continuousRoundedPath(in: bounds, radius: 9.5)
+        ctx.addPath(path)
+        ctx.clip()
+        ctx.setFillColor(NSColor(calibratedWhite: 0.08, alpha: 0.82).cgColor)
+        ctx.fill(bounds)
+
+        let rimPath = PinUtilities.continuousRoundedPath(in: bounds.insetBy(dx: 0.25, dy: 0.25), radius: 9.25)
+        ctx.addPath(rimPath)
+        ctx.setLineWidth(0.5)
+        ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.22).cgColor)
+        ctx.strokePath()
+        ctx.restoreGState()
     }
 }
 
 final class PinActionStripView: NSVisualEffectView {
+    private let backdropView = PinActionStripBackdropView()
     private var buttonsByID: [PinActionButtonID: PinStripHoverButton] = [:]
     private var targetVisibility = false
+    private var lastMaskSize: NSSize = .zero
 
     init(buttons: [PinActionButtonSpec]) {
         super.init(frame: .zero)
@@ -1546,11 +1880,11 @@ final class PinActionStripView: NSVisualEffectView {
         layer?.cornerRadius = 9.5
         layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
-        layer?.backgroundColor = NSColor(calibratedWhite: 0.09, alpha: 0.78).cgColor
-        layer?.borderWidth = 0.5
-        layer?.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
         alphaValue = 0.0
         isHidden = true
+
+        backdropView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(backdropView)
 
         let stack = NSStackView()
         stack.orientation = .horizontal
@@ -1577,6 +1911,11 @@ final class PinActionStripView: NSVisualEffectView {
 
         addSubview(stack)
         NSLayoutConstraint.activate([
+            backdropView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            backdropView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            backdropView.topAnchor.constraint(equalTo: topAnchor),
+            backdropView.bottomAnchor.constraint(equalTo: bottomAnchor),
+
             stack.leadingAnchor.constraint(equalTo: leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor),
             stack.topAnchor.constraint(equalTo: topAnchor),
@@ -1588,11 +1927,30 @@ final class PinActionStripView: NSVisualEffectView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func layout() {
+        super.layout()
+        if bounds.size != lastMaskSize && bounds.width >= 2 && bounds.height >= 2 {
+            lastMaskSize = bounds.size
+            maskImage = PinUtilities.makeRoundedMaskImage(
+                size: bounds.size,
+                radius: 9.5,
+                isCapsule: false,
+                scale: window?.backingScaleFactor ?? 2.0
+            )
+        }
+    }
+
     func setActive(_ active: Bool, for id: PinActionButtonID) {
         buttonsByID[id]?.isActiveState = active
     }
 
-    func setVisible(_ visible: Bool) {
+    func setVisible(_ visible: Bool, animated: Bool = true) {
+        if !animated {
+            targetVisibility = visible
+            alphaValue = visible ? 1.0 : 0.0
+            isHidden = !visible
+            return
+        }
         guard visible != targetVisibility || (visible && isHidden) else { return }
         targetVisibility = visible
 
@@ -1619,50 +1977,73 @@ final class PinActionStripView: NSVisualEffectView {
 // MARK: - PinLockBadgeView
 
 final class PinLockBadgeView: NSView {
+    private let font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+    private let titleText = "穿透锁定"
+
     init() {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 9.5
-        layer?.cornerCurve = .continuous
-        layer?.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 0.76).cgColor
-        layer?.borderWidth = 0.75
-        layer?.borderColor = NSColor.systemOrange.withAlphaComponent(0.82).cgColor
         isHidden = true
-
-        let stack = NSStackView()
-        stack.orientation = .horizontal
-        stack.spacing = 4
-        stack.alignment = .centerY
-        stack.edgeInsets = NSEdgeInsets(top: 2.5, left: 6.5, bottom: 2.5, right: 7.5)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-
-        let icon = NSImageView()
-        let config = NSImage.SymbolConfiguration(pointSize: 9.5, weight: .semibold)
-        icon.image = NSImage(systemSymbolName: "lock.fill", accessibilityDescription: "穿透锁定")?
-            .withSymbolConfiguration(config)
-        icon.contentTintColor = .systemOrange
-
-        let label = NSTextField(labelWithString: "穿透锁定")
-        label.font = NSFont.systemFont(ofSize: 10, weight: .semibold)
-        label.textColor = .white
-
-        stack.addArrangedSubview(icon)
-        stack.addArrangedSubview(label)
-        addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor)
-        ])
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override var intrinsicContentSize: NSSize {
+        let attr = NSAttributedString(string: titleText, attributes: [.font: font])
+        return NSSize(width: ceil(attr.size().width) + 27.0, height: 22.0)
+    }
+
     override func hitTest(_ point: NSPoint) -> NSView? {
         nil
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 2, bounds.height > 2,
+              let ctx = NSGraphicsContext.current?.cgContext else {
+            return
+        }
+        ctx.saveGState()
+        let path = PinUtilities.continuousRoundedPath(in: bounds, radius: 7.5)
+        ctx.addPath(path)
+        ctx.clip()
+
+        ctx.setFillColor(NSColor(calibratedWhite: 0.08, alpha: 0.84).cgColor)
+        ctx.fill(bounds)
+
+        let borderPath = PinUtilities.continuousRoundedPath(
+            in: bounds.insetBy(dx: 0.38, dy: 0.38),
+            radius: 7.12
+        )
+        ctx.addPath(borderPath)
+        ctx.setLineWidth(0.75)
+        ctx.setStrokeColor(NSColor.systemOrange.withAlphaComponent(0.88).cgColor)
+        ctx.strokePath()
+
+        let midY = bounds.midY
+        let config = NSImage.SymbolConfiguration(pointSize: 9.5, weight: .semibold)
+        if let sym = NSImage(systemSymbolName: "lock.fill", accessibilityDescription: titleText)?
+            .withSymbolConfiguration(config) {
+            let sz = sym.size
+            let rect = CGRect(
+                x: 7.0,
+                y: midY - sz.height * 0.5,
+                width: sz.width,
+                height: sz.height
+            )
+            drawTintedSymbol(sym, in: rect, tint: .systemOrange, in: ctx)
+        }
+
+        _ = drawOpticallyCenteredText(
+            titleText,
+            font: font,
+            color: .white,
+            atX: 20.0,
+            centerY: midY,
+            in: ctx
+        )
+        ctx.restoreGState()
     }
 }
 

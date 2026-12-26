@@ -142,7 +142,7 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
             self.refreshActionStripVisibility()
         }
         rootView.onAppearanceChanged = { [weak self] in
-            self?.rimOverlayView.needsLayout = true
+            self?.rimOverlayView.needsDisplay = true
             self?.toolbarPanel?.appearance = self?.panel.effectiveAppearance
         }
     }
@@ -156,7 +156,7 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
         if isImagePin {
             rebuildRenderedImage()
             let view = PinImageDisplayView(frame: rootView.bounds)
-            view.translatesAutoresizingMaskIntoConstraints = false
+            view.autoresizingMask = [.width, .height]
             if let renderedImage {
                 view.updateImage(renderedImage, zoomScale: zoomScale)
             }
@@ -176,16 +176,11 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
                 self?.beginCommandDragOut(from: sourceView, event: downEvent)
             }
             rootView.addSubview(view)
-            NSLayoutConstraint.activate([
-                view.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
-                view.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
-                view.topAnchor.constraint(equalTo: rootView.topAnchor),
-                view.bottomAnchor.constraint(equalTo: rootView.bottomAnchor)
-            ])
             imageView = view
         } else {
             let view = PinTextCardView(text: textContent, zoomScale: zoomScale)
-            view.translatesAutoresizingMaskIntoConstraints = false
+            view.frame = rootView.bounds
+            view.autoresizingMask = [.width, .height]
             view.onDoubleClick = { [weak self] in self?.toggleCollapse() }
             view.onRequestContextMenu = { [weak self] event in self?.presentContextMenu(for: event) }
             view.onCopyRequested = { [weak self] in self?.copyPrimaryContent() }
@@ -204,25 +199,14 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
                 self?.beginCommandDragOut(from: sourceView, event: downEvent)
             }
             rootView.addSubview(view)
-            NSLayoutConstraint.activate([
-                view.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
-                view.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
-                view.topAnchor.constraint(equalTo: rootView.topAnchor),
-                view.bottomAnchor.constraint(equalTo: rootView.bottomAnchor)
-            ])
             textCardView = view
         }
 
         // Dual-hairline rim + active mode accent border overlay
         rimOverlayView.cornerRadius = baseRadius
-        rimOverlayView.translatesAutoresizingMaskIntoConstraints = false
+        rimOverlayView.frame = rootView.bounds
+        rimOverlayView.autoresizingMask = [.width, .height]
         rootView.addSubview(rimOverlayView)
-        NSLayoutConstraint.activate([
-            rimOverlayView.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
-            rimOverlayView.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
-            rimOverlayView.topAnchor.constraint(equalTo: rootView.topAnchor),
-            rimOverlayView.bottomAnchor.constraint(equalTo: rootView.bottomAnchor)
-        ])
 
         // Hover action strip: top-right on Image Pins; bottom-right on Text Pins so the top metadata
         // strip's quick-copy button stays stationary and unoccluded at all times.
@@ -251,12 +235,17 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
             lockBadgeView.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 7)
         ])
 
-        // HUD toast pill
+        // HUD toast pill (use non-required vertical priority so collapsed 34pt pills never inherit minimum height)
         hudView.translatesAutoresizingMaskIntoConstraints = false
         rootView.addSubview(hudView)
+        let hudBottom = hudView.bottomAnchor.constraint(
+            equalTo: rootView.bottomAnchor,
+            constant: isImagePin ? -10 : -36
+        )
+        hudBottom.priority = .defaultHigh
         NSLayoutConstraint.activate([
             hudView.centerXAnchor.constraint(equalTo: rootView.centerXAnchor),
-            hudView.bottomAnchor.constraint(equalTo: rootView.bottomAnchor, constant: isImagePin ? -10 : -36)
+            hudBottom
         ])
     }
 
@@ -396,12 +385,30 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
         actionStripView?.setActive(isClickThroughLocked, for: .lock)
     }
 
-    private func refreshActionStripVisibility() {
+    private func refreshActionStripVisibility(animated: Bool = true) {
         guard let strip = actionStripView else { return }
         let shouldShow = isPointerInside && !isCollapsed && !isAnimatingCollapse && !isClickThroughLocked
         let minWidth: CGFloat = isImagePin ? 182 : 102
         let minHeight: CGFloat = isImagePin ? 38 : 72
-        strip.setVisible(shouldShow && panel.frame.width >= minWidth && panel.frame.height >= minHeight)
+        strip.setVisible(shouldShow && panel.frame.width >= minWidth && panel.frame.height >= minHeight, animated: animated)
+    }
+
+    func setShowcaseHoverAndAnnotating(hovered: Bool, activeAnnotatingAppearance: Bool) {
+        isPointerInside = hovered
+        if activeAnnotatingAppearance {
+            rimOverlayView.rimStyle = .activeAccent
+            actionStripView?.setActive(true, for: .annotate)
+        }
+        refreshActionStripVisibility(animated: false)
+        hudView.isHidden = true
+    }
+
+    func setShowcaseClickThroughLocked(_ locked: Bool) {
+        isClickThroughLocked = locked
+        lockBadgeView.isHidden = !locked
+        updateBorderAndStripState()
+        refreshActionStripVisibility(animated: false)
+        hudView.isHidden = true
     }
 
     private func showHUD(_ text: String) {
@@ -681,7 +688,8 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
                 badge = PinMiniBadgeView(thumbnail: nil, title: snippet, isCodeText: isCode)
             }
             let badgeSize = CGSize(width: badge.preferredCapsuleWidth, height: PinConstants.miniBadgeHeight)
-            badge.translatesAutoresizingMaskIntoConstraints = false
+            badge.frame = rootView.bounds
+            badge.autoresizingMask = [.width, .height]
             badge.onDoubleClick = { [weak self] in self?.toggleCollapse() }
             badge.onExpandRequested = { [weak self] in self?.toggleCollapse() }
             badge.onRequestContextMenu = { [weak self] event in self?.presentContextMenu(for: event) }
@@ -692,12 +700,6 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
                 self?.beginCommandDragOut(from: sourceView, event: downEvent)
             }
             rootView.addSubview(badge, positioned: .below, relativeTo: rimOverlayView)
-            NSLayoutConstraint.activate([
-                badge.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
-                badge.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
-                badge.topAnchor.constraint(equalTo: rootView.topAnchor),
-                badge.bottomAnchor.constraint(equalTo: rootView.bottomAnchor)
-            ])
             miniBadgeView = badge
 
             let pillRadius = PinConstants.miniBadgeHeight / 2
@@ -733,14 +735,15 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
                     guard let self else { return }
                     self.imageView?.isHidden = true
                     self.imageView?.alphaValue = 1.0
-                    self.textCardView?.isHidden = true
+                    self.textCardView?.removeFromSuperview()
                     self.textCardView?.alphaValue = 1.0
                     self.isAnimatingCollapse = false
+                    self.panel.setFrame(targetFrame, display: true)
                     self.panel.invalidateShadow()
                 })
             } else {
                 imageView?.isHidden = true
-                textCardView?.isHidden = true
+                textCardView?.removeFromSuperview()
                 panel.setFrame(targetFrame, display: true)
                 panel.invalidateShadow()
             }
@@ -768,6 +771,11 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
             rimOverlayView.cornerRadius = restoredRadius
 
             imageView?.isHidden = false
+            if let textCardView, textCardView.superview == nil {
+                textCardView.frame = CGRect(origin: .zero, size: targetFrame.size)
+                textCardView.autoresizingMask = [.width, .height]
+                rootView.addSubview(textCardView, positioned: .below, relativeTo: miniBadgeView ?? rimOverlayView)
+            }
             textCardView?.isHidden = false
 
             if animated && panel.isVisible, let badge = miniBadgeView {
