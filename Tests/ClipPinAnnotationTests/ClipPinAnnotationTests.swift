@@ -944,4 +944,115 @@ struct ClipPinAnnotationTests {
             #expect(!label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
     }
+
+    // MARK: - 7. Round 5: Option-Drag (⌥+Drag) Duplication, No-Move Cancel, Tab / Shift+Tab Cycling & Shortcut Tooltips
+
+    @Test("Option-drag (⌥+Drag) duplicates and drags item as one undoable step, while <1pt Option-click discards unmoved clone")
+    func optionDragItemDuplicationAndNoMoveCancel() throws {
+        let base = makeTestImage(width: 400, height: 300, pattern: false)
+        let controller = AnnotationSessionController(baseImage: base, dpiScale: 2.0) // imagePointSize = 200 × 150
+        let canvas = try #require(controller.canvasView as? AnnotationCanvasView)
+
+        let badge = AnnotationItem(payload: .serial(
+            center: NormalizedPoint(x: 0.30, y: 0.40),
+            number: 1,
+            radiusPoints: 14.0,
+            color: .red,
+            isFilled: true
+        ))
+        controller.canvasDidRequestCommitDocument(AnnotationDocument(items: [badge]))
+        controller.activeTool = .select
+
+        // 1. Accidental Option-click without moving (< 1pt) discards the temporary clone and cancels empty undo group!
+        canvas.beginSelectInteraction(at: NormalizedPoint(x: 0.30, y: 0.40), optionHeld: true)
+        canvas.updateActiveDrag(rawNormPt: NormalizedPoint(x: 0.301, y: 0.401), shiftHeld: false) // ~0.25pt < 1pt
+        canvas.endActiveDrag(rawNormPt: NormalizedPoint(x: 0.301, y: 0.401), shiftHeld: false)
+
+        #expect(controller.document.items.count == 1, "Expected unmoved <1pt Option-click to discard hidden clone")
+        #expect(controller.selectedItemID == badge.id)
+
+        // 2. Real Option-drag (>= 1pt) duplicates in place with new UUID, drags smoothly, and commits as 1 undo step!
+        canvas.beginSelectInteraction(at: NormalizedPoint(x: 0.30, y: 0.40), optionHeld: true)
+        canvas.updateActiveDrag(rawNormPt: NormalizedPoint(x: 0.55, y: 0.60), shiftHeld: false)
+        canvas.endActiveDrag(rawNormPt: NormalizedPoint(x: 0.55, y: 0.60), shiftHeld: false)
+
+        #expect(controller.document.items.count == 2)
+        let original = controller.document.items[0]
+        let clone = controller.document.items[1]
+        #expect(original.id == badge.id)
+        #expect(clone.id != badge.id)
+        #expect(controller.selectedItemID == clone.id)
+
+        if case let .serial(origCenter, _, _, _, _) = original.payload,
+           case let .serial(cloneCenter, _, _, _, _) = clone.payload {
+            #expect(abs(origCenter.x - 0.30) < 1e-6 && abs(origCenter.y - 0.40) < 1e-6)
+            #expect(abs(cloneCenter.x - 0.55) < 1e-6 && abs(cloneCenter.y - 0.60) < 1e-6)
+        } else {
+            Issue.record("Expected serial payloads after Option-drag")
+        }
+
+        // Single undo() removes the Option-dragged clone in one step!
+        controller.undo()
+        #expect(controller.document.items.count == 1)
+        #expect(controller.document.items[0].id == badge.id)
+
+        controller.redo()
+        #expect(controller.document.items.count == 2)
+        #expect(controller.document.items[1].id == clone.id)
+    }
+
+    @Test("Tab and Shift+Tab cycle item selection forward/backward with wrap-around and toolbar shortcut tooltips")
+    func tabSelectionCyclingAndShortcutTooltipsAudit() throws {
+        let base = makeTestImage(width: 400, height: 300, pattern: false)
+        let controller = AnnotationSessionController(
+            baseImage: base,
+            dpiScale: 2.0,
+            showCaptureActions: true,
+            callbacks: AnnotationToolbarActionCallbacks(onFinishCopy: {}, onPinToScreen: {}, onSaveToFile: {}, onTriggerOCR: {}, onTriggerLongShot: {}, onCancel: {})
+        )
+        let canvas = try #require(controller.canvasView as? AnnotationCanvasView)
+
+        let item1 = AnnotationItem(payload: .serial(center: NormalizedPoint(x: 0.2, y: 0.3), number: 1, radiusPoints: 12, color: .red, isFilled: true))
+        let item2 = AnnotationItem(payload: .serial(center: NormalizedPoint(x: 0.5, y: 0.3), number: 2, radiusPoints: 12, color: .green, isFilled: true))
+        let item3 = AnnotationItem(payload: .serial(center: NormalizedPoint(x: 0.8, y: 0.3), number: 3, radiusPoints: 12, color: .blue, isFilled: true))
+        controller.canvasDidRequestCommitDocument(AnnotationDocument(items: [item1, item2, item3]))
+        controller.canvasDidSelectItem(nil)
+
+        // Tab from nil starts at first item, cycles 1 -> 2 -> 3 -> wraps to 1
+        #expect(canvas.handleTabSelectionCycle(reverse: false))
+        #expect(controller.selectedItemID == item1.id)
+        #expect(canvas.handleTabSelectionCycle(reverse: false))
+        #expect(controller.selectedItemID == item2.id)
+        #expect(canvas.handleTabSelectionCycle(reverse: false))
+        #expect(controller.selectedItemID == item3.id)
+        #expect(canvas.handleTabSelectionCycle(reverse: false))
+        #expect(controller.selectedItemID == item1.id)
+
+        // Shift+Tab from item1 wraps backward to item3 -> item2, and from nil starts at last (item3)
+        #expect(canvas.handleTabSelectionCycle(reverse: true))
+        #expect(controller.selectedItemID == item3.id)
+        #expect(canvas.handleTabSelectionCycle(reverse: true))
+        #expect(controller.selectedItemID == item2.id)
+
+        controller.canvasDidSelectItem(nil)
+        #expect(canvas.handleTabSelectionCycle(reverse: true))
+        #expect(controller.selectedItemID == item3.id)
+
+        // Audit primary toolbar tooltips for every required shortcut badge
+        func collectTooltips(in view: NSView) -> [String] {
+            var tips: [String] = []
+            if let tip = view.toolTip, !tip.isEmpty {
+                tips.append(tip)
+            }
+            for sub in view.subviews {
+                tips.append(contentsOf: collectTooltips(in: sub))
+            }
+            return tips
+        }
+
+        let joinedTips = collectTooltips(in: controller.toolbarView).joined(separator: " | ")
+        for expectedToken in ["(V)", "(R)", "(O)", "(S)", "(A / L)", "(B / H)", "(M)", "(T)", "(W)", "(N)", "(X)", "(E)", "(⌘Z)", "(⇧⌘Z)"] {
+            #expect(joinedTips.contains(expectedToken), "Expected toolbar tooltips to include \(expectedToken)")
+        }
+    }
 }

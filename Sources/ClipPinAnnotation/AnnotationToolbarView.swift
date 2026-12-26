@@ -995,11 +995,11 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
 
         var tooltip: String {
             switch self {
-            case .select: return "选择与移动 (V) · 点击选中标注 · 方向键微移 · ⌘[/] 调层级 · 双击文字重编辑 · ⌘D 复制 · ⌫ 删除"
-            case .shape: return "矩形 (R) / 椭圆 (O) · 按住 ⇧ 正方/正圆"
+            case .select: return "选择与移动 (V) · ⌥拖拽复制 · Tab 切换 · 方向键微移 · ⌘[/] 调层级 · ⌘D 复制 · ⌫ 删除"
+            case .shape: return "形状：矩形 (R) / 椭圆 (O) · 按住 ⇧ 正方/正圆"
             case .spotlight: return "聚光灯 / 高亮 (S)"
-            case .arrow: return "箭头 (A) / 直线 (L) / 折线 (⇧L) · 按住 ⇧ 45° 吸附"
-            case .brush: return "画笔 (B) / 荧光笔 (H)"
+            case .arrow: return "箭头 / 直线 (A / L) · 折线 (⇧L) · 按住 ⇧ 45° 吸附"
+            case .brush: return "画笔 / 荧光笔 (B / H)"
             case .magnifier: return "放大镜 (M)"
             case .text: return "文字 (T) / 水印 (W)"
             case .serial: return "序号标记 (N)"
@@ -1211,7 +1211,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
 
             let doneBtn = makeIconButton(
                 symbol: "checkmark",
-                tooltip: "完成并复制 (↵)",
+                tooltip: "完成并复制 (↵ / ⌘C)",
                 frame: CGRect(x: x, y: midY, width: 36, height: btnSize),
                 target: self,
                 action: #selector(handleFinishCopy)
@@ -1243,7 +1243,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
             if delegate.callbacks.onCancel != nil {
                 let cancelBtn = makeIconButton(
                     symbol: "xmark",
-                    tooltip: "取消修改",
+                    tooltip: "取消修改 (ESC)",
                     frame: CGRect(x: x, y: midY, width: btnSize, height: btnSize),
                     target: self,
                     action: #selector(handleCancel)
@@ -1352,7 +1352,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
             x += 9
         }
 
-        func addSegment(items: [String], selected: Int, width: CGFloat, action: Selector) {
+        func addSegment(items: [String], selected: Int, width: CGFloat, tooltip: String? = nil, action: Selector) {
             let seg = ToolbarPillSegmentedControl(
                 items: items,
                 selected: selected,
@@ -1360,6 +1360,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
                 target: self,
                 action: action
             )
+            seg.toolTip = tooltip ?? items.joined(separator: " / ")
             host.addSubview(seg)
             x += width + 6
         }
@@ -1460,7 +1461,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
             addSep()
             let dupBtn = makeIconButton(
                 symbol: "plus.square.on.square",
-                tooltip: "复制标注项 (⌘D)",
+                tooltip: "复制标注项 (⌘D / ⌥拖拽)",
                 frame: CGRect(x: x, y: (secondaryHeight - 26) * 0.5, width: 26, height: 26),
                 target: self,
                 action: #selector(handleDuplicateSelected)
@@ -1480,7 +1481,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
             x += 26
 
         case .rectangle, .ellipse:
-            addSegment(items: ["矩形", "椭圆"], selected: tool == .rectangle ? 0 : 1, width: 90, action: #selector(handleShapeSubtool(_:)))
+            addSegment(items: ["矩形", "椭圆"], selected: tool == .rectangle ? 0 : 1, width: 90, tooltip: "矩形 (R) / 椭圆 (O)", action: #selector(handleShapeSubtool(_:)))
             addSep()
             addColors()
             addSep()
@@ -1491,7 +1492,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
             }
 
         case .spotlight:
-            addSegment(items: ["聚光灯", "高亮框"], selected: style.spotlightMode == .cutoutDim ? 0 : 1, width: 108, action: #selector(handleSpotlightModeChange(_:)))
+            addSegment(items: ["聚光灯", "高亮框"], selected: style.spotlightMode == .cutoutDim ? 0 : 1, width: 108, tooltip: "聚光灯遮罩 / 高亮框 (S)", action: #selector(handleSpotlightModeChange(_:)))
             addSep()
             addColors()
             addSep()
@@ -1505,7 +1506,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
             } else {
                 arrowIdx = style.arrowHasHead ? 0 : 1
             }
-            addSegment(items: ["箭头", "直线", "折线"], selected: arrowIdx, width: 126, action: #selector(handleArrowSubtool(_:)))
+            addSegment(items: ["箭头", "直线", "折线"], selected: arrowIdx, width: 126, tooltip: "箭头 (A) / 直线 (L) / 折线 (⇧L)", action: #selector(handleArrowSubtool(_:)))
             addSep()
             addColors()
             addSep()
@@ -1518,7 +1519,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
             }
 
         case .pencil, .marker:
-            addSegment(items: ["画笔", "荧光笔"], selected: tool == .pencil ? 0 : 1, width: 102, action: #selector(handleBrushSubtool(_:)))
+            addSegment(items: ["画笔", "荧光笔"], selected: tool == .pencil ? 0 : 1, width: 102, tooltip: "画笔 (B) / 荧光笔 (H)", action: #selector(handleBrushSubtool(_:)))
             addSep()
             addColors()
             addSep()
@@ -1529,7 +1530,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
             }
 
         case .magnifier:
-            addSegment(items: ["圆形", "方形"], selected: style.magnifierShape == .circle ? 0 : 1, width: 88, action: #selector(handleMagnifierShapeChange(_:)))
+            addSegment(items: ["圆形", "方形"], selected: style.magnifierShape == .circle ? 0 : 1, width: 88, tooltip: "放大镜形状 (M)", action: #selector(handleMagnifierShapeChange(_:)))
             addSep()
             let zIdx = style.magnifierZoom >= 3.5 ? 2 : (style.magnifierZoom >= 2.75 ? 1 : 0)
             addSegment(items: ["2x", "3x", "4x"], selected: zIdx, width: 100, action: #selector(handleMagnifierZoomChange(_:)))
@@ -1537,16 +1538,16 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
             addColors()
 
         case .text:
-            addSegment(items: ["文字", "水印"], selected: 0, width: 88, action: #selector(handleTextSubtool(_:)))
+            addSegment(items: ["文字", "水印"], selected: 0, width: 88, tooltip: "文字 (T) / 水印 (W)", action: #selector(handleTextSubtool(_:)))
             addSep()
             addColors()
             addSep()
             addSlider(label: "字号", value: style.fontSize, min: 10, max: 64, width: 66, action: #selector(handleFontSizeSlider(_:)))
             addToggle(title: "B", tooltip: "粗体", isOn: style.isBold, width: 28, action: #selector(handleToggleBold(_:)))
-            addToggle(title: "底色", tooltip: "文字背景衬底（回车完成 · ⇧回车换行）", isOn: style.textPillBackground, width: 42, action: #selector(handleToggleTextPill(_:)))
+            addToggle(title: "底色", tooltip: "文字背景衬底（⌘回车或回车完成 · ⇧回车换行）", isOn: style.textPillBackground, width: 42, action: #selector(handleToggleTextPill(_:)))
 
         case .watermark:
-            addSegment(items: ["文字", "水印"], selected: 1, width: 88, action: #selector(handleTextSubtool(_:)))
+            addSegment(items: ["文字", "水印"], selected: 1, width: 88, tooltip: "文字 (T) / 水印 (W)", action: #selector(handleTextSubtool(_:)))
             addSep()
             let isOn = delegate.document.watermark?.isEnabled ?? false
             addToggle(title: isOn ? "已开" : "开启", isOn: isOn, width: 44, action: #selector(handleWatermarkToggle(_:)))
@@ -1600,7 +1601,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
 
         case .mosaicRect, .mosaicBrush, .autoMosaic:
             let subIdx: Int = (tool == .mosaicBrush) ? 1 : ((tool == .autoMosaic) ? 2 : 0)
-            addSegment(items: ["框选", "涂抹", "智能文字"], selected: subIdx, width: 144, action: #selector(handleMosaicSubtool(_:)))
+            addSegment(items: ["框选", "涂抹", "智能文字"], selected: subIdx, width: 144, tooltip: "马赛克框选 (X) / 涂抹 / 智能文字打码", action: #selector(handleMosaicSubtool(_:)))
             addSep()
             addSegment(items: ["像素", "模糊"], selected: style.mosaicMode == .pixelate ? 0 : 1, width: 86, action: #selector(handleMosaicModeChange(_:)))
             addSlider(label: "强度", value: style.mosaicStrength, min: 4, max: 40, width: 60, action: #selector(handleMosaicStrengthSlider(_:)))
