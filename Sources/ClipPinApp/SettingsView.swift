@@ -1409,19 +1409,19 @@ private struct AboutSettingsTab: View {
                     shortcutReferenceRow(
                         icon: "doc.on.clipboard",
                         domain: "剪贴板面板",
-                        summary: "↵ 粘贴  ·  ⌥↵ 纯文本  ·  ⌥D 贴图  ·  ⌥P 固定  ·  ⌘\\ 预览  ·  ⇧⌘1–9 速贴"
+                        summary: "↵ 粘贴  ·  ⌘C 仅复制  ·  ⌥↵ 纯文本  ·  ⌥D 贴图  ·  ⌥P 固定  ·  ⌘, 设置  ·  ⇧⌘1–9"
                     )
                     insetDivider
                     shortcutReferenceRow(
                         icon: "viewfinder",
                         domain: "截图与标注",
-                        summary: "Shift 切换色值/等比  ·  C 复制色值  ·  Space 平移选区  ·  ⌘T 贴图  ·  ⌘S 保存"
+                        summary: "方向键 1px 微调  ·  ⌥拖拽复制  ·  ⌘[/] 图层  ·  Shift 等比/色值  ·  ⌘T 贴图"
                     )
                     insetDivider
                     shortcutReferenceRow(
                         icon: "pin",
                         domain: "桌面悬浮贴图",
-                        summary: "滚轮缩放  ·  ⌥滚轮调透明度  ·  双击折叠胶囊  ·  ⌘E 二次标注  ·  ⌘L 穿透  ·  ESC 归档"
+                        summary: "双指捏合/滚轮缩放  ·  ⌥滚轮透明度  ·  ⌘拖拽导出  ·  双击折叠  ·  ⌘E 标注  ·  ⌘L 穿透"
                     )
                 }
                 .modifier(InsetGroupedCardModifier())
