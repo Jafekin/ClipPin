@@ -18,14 +18,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var sigtermSource: DispatchSourceSignal?
 
     private var isDemoPreview = false
+    private var snapshotSuiteOutputDir: String?
     private var isSelfTest = false
     private var selfTestExitAfter: TimeInterval?
 
+    private var isIsolatedMode: Bool {
+        isDemoPreview || (snapshotSuiteOutputDir != nil)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         parseCommandLineArguments()
-        installStandardEditMenu()
+        installStandardMainMenu()
 
-        if !isDemoPreview && !isSelfTest {
+        if isIsolatedMode {
+            ClipPinStorage.shared.isIsolatedPreviewMode = true
+        } else if !isSelfTest {
             if handleExistingInstanceIfRunning() {
                 NSApp.terminate(nil)
                 return
@@ -33,16 +40,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             registerDistributedReopenObserver()
         }
 
-        let settingsCtrl = SettingsWindowController(isDemoPreview: isDemoPreview)
-        self.settingsController = settingsCtrl
-
         setupStatusItem()
         observeConflictUpdates()
+
+        if let outputDir = snapshotSuiteOutputDir {
+            updateStatusIconAppearance()
+            DemoPreviewHelper.runSnapshotSuite(
+                outputDirectoryPath: outputDir,
+                settingsController: ensureSettingsController()
+            )
+            return
+        }
 
         if isDemoPreview {
             // Isolated preview: never touch real user db.sqlite3 or hijack global hotkeys.
             updateStatusIconAppearance()
-            DemoPreviewHelper.launch(settingsController: settingsCtrl)
+            DemoPreviewHelper.launch(settingsController: ensureSettingsController())
             return
         }
 
@@ -57,10 +70,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        if !isDemoPreview {
+        if !isIsolatedMode {
             PasteboardService.shared.stopMonitoring()
             HotkeyManager.shared.unregisterAll()
         }
+        DemoPreviewHelper.cleanupTemporaryAssets()
         DistributedNotificationCenter.default().removeObserver(self)
     }
 
@@ -70,6 +84,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let args = CommandLine.arguments
         isDemoPreview = args.contains("--demo-preview")
         isSelfTest = args.contains("--self-test")
+
+        if let idx = args.firstIndex(of: "--snapshot-suite"), idx + 1 < args.count {
+            let dir = args[idx + 1].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !dir.isEmpty {
+                snapshotSuiteOutputDir = dir
+            }
+        }
 
         if let idx = args.firstIndex(of: "--self-test-exit-after"), idx + 1 < args.count,
            let seconds = Double(args[idx + 1]), seconds >= 0 {
@@ -147,18 +168,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    // MARK: - Standard Edit Menu (for TextField copy/paste in Settings)
+    // MARK: - Standard Main Menu (App / File / Edit / Window for LSUIElement windows)
 
-    private func installStandardEditMenu() {
+    private func installStandardMainMenu() {
         let mainMenu = NSMenu()
+
+        // 1. Application Menu
         let appMenuItem = NSMenuItem()
-        let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "设置…", action: #selector(handleOpenSettingsMenu), keyEquivalent: ",")
+        let appMenu = NSMenu(title: "ClipPin")
+        let aboutItem = NSMenuItem(
+            title: "关于 ClipPin",
+            action: #selector(handleOpenAboutMenu),
+            keyEquivalent: ""
+        )
+        aboutItem.target = self
+        appMenu.addItem(aboutItem)
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "退出 ClipPin", action: #selector(handleQuit), keyEquivalent: "q")
+
+        let prefsItem = NSMenuItem(
+            title: "设置…",
+            action: #selector(handleOpenSettingsMenu),
+            keyEquivalent: ","
+        )
+        prefsItem.target = self
+        appMenu.addItem(prefsItem)
+        appMenu.addItem(.separator())
+
+        appMenu.addItem(
+            withTitle: "隐藏 ClipPin",
+            action: #selector(NSApplication.hide(_:)),
+            keyEquivalent: "h"
+        )
+        let quitItem = NSMenuItem(
+            title: "退出 ClipPin",
+            action: #selector(handleQuit),
+            keyEquivalent: "q"
+        )
+        quitItem.target = self
+        appMenu.addItem(quitItem)
         appMenuItem.submenu = appMenu
         mainMenu.addItem(appMenuItem)
 
+        // 2. File Menu (enables native ⌘W performClose: without error beep in LSUIElement mode!)
+        let fileMenuItem = NSMenuItem()
+        let fileMenu = NSMenu(title: "文件")
+        fileMenu.addItem(
+            withTitle: "关闭窗口",
+            action: #selector(NSWindow.performClose(_:)),
+            keyEquivalent: "w"
+        )
+        fileMenuItem.submenu = fileMenu
+        mainMenu.addItem(fileMenuItem)
+
+        // 3. Edit Menu (enables Undo/Redo/Cut/Copy/Paste/SelectAll in TextFields)
         let editMenuItem = NSMenuItem()
         let editMenu = NSMenu(title: "编辑")
         editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
@@ -171,7 +233,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         editMenuItem.submenu = editMenu
         mainMenu.addItem(editMenuItem)
 
+        // 4. Window Menu
+        let windowMenuItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "窗口")
+        windowMenu.addItem(
+            withTitle: "最小化",
+            action: #selector(NSWindow.performMiniaturize(_:)),
+            keyEquivalent: "m"
+        )
+        windowMenu.addItem(
+            withTitle: "前置全部窗口",
+            action: #selector(NSApplication.arrangeInFront(_:)),
+            keyEquivalent: ""
+        )
+        windowMenuItem.submenu = windowMenu
+        mainMenu.addItem(windowMenuItem)
+
         NSApp.mainMenu = mainMenu
+        NSApp.windowsMenu = windowMenu
     }
 
     // MARK: - Menu Bar Status Item
@@ -195,7 +274,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private var currentHasConflicts: Bool {
-        if isDemoPreview {
+        if isIsolatedMode {
             return HotkeyPresentation.previewStates().values.contains {
                 if case .conflict = $0 { return true }
                 return false
@@ -207,65 +286,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func updateStatusIconAppearance() {
         guard let button = statusItem?.button else { return }
         let hasConflicts = currentHasConflicts
-        button.image = renderStatusBarIcon(showConflictBadge: hasConflicts)
+        button.image = AppBrandIcon.renderStatusBarIcon(showConflictBadge: hasConflicts)
         button.imagePosition = .imageOnly
         button.toolTip = hasConflicts
             ? "ClipPin（检测到快捷键冲突，点击查看）"
             : "ClipPin — 剪贴板 · 截图 · 贴图"
     }
 
-    private func renderStatusBarIcon(showConflictBadge: Bool) -> NSImage {
-        let size = NSSize(width: 18, height: 18)
-        let image = NSImage(size: size, flipped: false) { _ in
-            // Clean monochrome vector glyph: layered clipboard + subtle pin/crosshair mark.
-            let bodyRect = NSRect(x: 3.0, y: 2.0, width: 11.0, height: 13.0)
-            let body = NSBezierPath(roundedRect: bodyRect, xRadius: 2.2, yRadius: 2.2)
-            body.lineWidth = 1.4
-            NSColor.labelColor.setStroke()
-            body.stroke()
-
-            // Top clip bar
-            let clipRect = NSRect(x: 6.0, y: 13.5, width: 5.0, height: 2.6)
-            let clip = NSBezierPath(roundedRect: clipRect, xRadius: 1.0, yRadius: 1.0)
-            NSColor.labelColor.setFill()
-            clip.fill()
-
-            // Subtle content lines
-            let line1 = NSBezierPath()
-            line1.move(to: NSPoint(x: 5.7, y: 10.2))
-            line1.line(to: NSPoint(x: 11.3, y: 10.2))
-            line1.move(to: NSPoint(x: 5.7, y: 7.4))
-            line1.line(to: NSPoint(x: 9.8, y: 7.4))
-            line1.lineWidth = 1.25
-            line1.lineCapStyle = .round
-            line1.stroke()
-
-            // Bottom-right capture crosshair dot accent
-            let dotRect = NSRect(x: 11.5, y: 1.8, width: 5.0, height: 5.0)
-            if showConflictBadge {
-                NSColor.controlBackgroundColor.setFill()
-                NSBezierPath(ovalIn: dotRect.insetBy(dx: -1.0, dy: -1.0)).fill()
-                NSColor.systemOrange.setFill()
-                NSBezierPath(ovalIn: dotRect).fill()
-            } else {
-                let plus = NSBezierPath()
-                plus.move(to: NSPoint(x: 14.0, y: 1.6))
-                plus.line(to: NSPoint(x: 14.0, y: 6.2))
-                plus.move(to: NSPoint(x: 11.7, y: 3.9))
-                plus.line(to: NSPoint(x: 16.3, y: 3.9))
-                plus.lineWidth = 1.35
-                plus.lineCapStyle = .round
-                NSColor.labelColor.setStroke()
-                plus.stroke()
-            }
-            return true
-        }
-        // Keep template when no amber warning dot so macOS handles Light/Dark automatically.
-        image.isTemplate = !showConflictBadge
-        return image
-    }
-
-    // MARK: - Dynamic NSMenu
+    // MARK: - Dynamic NSMenu with Crisp 13.5pt SF Symbols
 
     func menuWillOpen(_ menu: NSMenu) {
         rebuildStatusMenu()
@@ -278,44 +306,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         statusMenu.addItem(makeActionItem(
             title: "打开剪贴板历史",
+            symbol: "doc.on.clipboard",
             combo: settings.hotkey(for: .toggleClipboard),
             action: #selector(handleToggleClipboard)
         ))
         statusMenu.addItem(makeActionItem(
             title: "截图并编辑",
+            symbol: "viewfinder",
             combo: settings.hotkey(for: .screenshotEdit),
             action: #selector(handleScreenshotEdit)
         ))
         statusMenu.addItem(makeActionItem(
             title: "截图并直接复制",
+            symbol: "camera.on.rectangle",
             combo: settings.hotkey(for: .screenshotCopy),
             action: #selector(handleScreenshotCopy)
         ))
         statusMenu.addItem(makeActionItem(
             title: "从剪贴板贴图",
+            symbol: "pin",
             combo: settings.hotkey(for: .pinFromClipboard),
             action: #selector(handlePinFromClipboard)
         ))
 
         statusMenu.addItem(.separator())
-
-        let headerItem = NSMenuItem(title: "贴图管理", action: nil, keyEquivalent: "")
-        headerItem.isEnabled = false
-        statusMenu.addItem(headerItem)
+        statusMenu.addItem(.sectionHeader(title: "贴图管理"))
 
         let pinCount = PinWindowManager.shared.activePinCount
         let areHidden = PinWindowManager.shared.arePinsHidden
         let lockedCount = PinWindowManager.shared.lockedClickThroughCount
-        let closedCount = isDemoPreview ? 0 : ClipPinStorage.shared.closedPinsCount()
+        let closedCount = isIsolatedMode ? 0 : ClipPinStorage.shared.closedPinsCount()
 
         let toggleTitle: String
+        let toggleSymbol: String
         if pinCount > 0 {
             toggleTitle = areHidden ? "显示全部贴图（\(pinCount)）" : "隐藏全部贴图（\(pinCount)）"
+            toggleSymbol = areHidden ? "eye" : "eye.slash"
         } else {
             toggleTitle = "显示/隐藏全部贴图"
+            toggleSymbol = "eye"
         }
         let togglePinsItem = makeActionItem(
             title: toggleTitle,
+            symbol: toggleSymbol,
             combo: settings.hotkey(for: .toggleAllPins),
             action: #selector(handleToggleAllPins)
         )
@@ -323,29 +356,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusMenu.addItem(togglePinsItem)
 
         let restoreTitle = closedCount > 0 ? "恢复最近关闭的贴图（\(closedCount)）" : "恢复最近关闭的贴图"
-        let restoreItem = NSMenuItem(title: restoreTitle, action: #selector(handleRestoreLastClosedPin), keyEquivalent: "")
-        restoreItem.target = self
-        restoreItem.isEnabled = closedCount > 0
+        let restoreItem = makeSimpleItem(
+            title: restoreTitle,
+            symbol: "arrow.uturn.backward",
+            action: #selector(handleRestoreLastClosedPin),
+            enabled: closedCount > 0
+        )
         statusMenu.addItem(restoreItem)
 
         let unlockTitle = lockedCount > 0 ? "解锁全部鼠标穿透贴图（\(lockedCount)）" : "解锁全部鼠标穿透贴图"
-        let unlockItem = NSMenuItem(title: unlockTitle, action: #selector(handleUnlockAllClickThrough), keyEquivalent: "")
-        unlockItem.target = self
-        unlockItem.isEnabled = lockedCount > 0
+        let unlockItem = makeSimpleItem(
+            title: unlockTitle,
+            symbol: "lock.open",
+            action: #selector(handleUnlockAllClickThrough),
+            enabled: lockedCount > 0
+        )
         statusMenu.addItem(unlockItem)
 
-        let closeAllItem = NSMenuItem(title: "关闭全部贴图", action: #selector(handleCloseAllPins), keyEquivalent: "")
-        closeAllItem.target = self
-        closeAllItem.isEnabled = pinCount > 0
+        let closeAllItem = makeSimpleItem(
+            title: "关闭全部贴图",
+            symbol: "xmark.circle",
+            action: #selector(handleCloseAllPins),
+            enabled: pinCount > 0
+        )
         statusMenu.addItem(closeAllItem)
 
         statusMenu.addItem(.separator())
 
         if currentHasConflicts {
-            let warnItem = NSMenuItem(title: "", action: #selector(handleOpenHotkeyConflicts), keyEquivalent: "")
+            let warnItem = NSMenuItem(
+                title: "快捷键冲突（点击调整）",
+                action: #selector(handleOpenHotkeyConflicts),
+                keyEquivalent: ""
+            )
             warnItem.target = self
+            warnItem.image = menuSymbolImage("exclamationmark.triangle.fill", tint: .systemOrange)
             warnItem.attributedTitle = NSAttributedString(
-                string: "⚠ 快捷键冲突（点击去设置调整）",
+                string: "快捷键冲突（点击去设置调整）",
                 attributes: [
                     .foregroundColor: NSColor.systemOrange,
                     .font: NSFont.menuFont(ofSize: 0)
@@ -354,23 +401,76 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             statusMenu.addItem(warnItem)
         }
 
-        let settingsItem = NSMenuItem(title: "设置…", action: #selector(handleOpenSettingsMenu), keyEquivalent: ",")
-        settingsItem.target = self
+        let settingsItem = makeSimpleItem(
+            title: "设置…",
+            symbol: "gearshape",
+            keyEquivalent: ",",
+            action: #selector(handleOpenSettingsMenu)
+        )
         statusMenu.addItem(settingsItem)
 
-        let quitItem = NSMenuItem(title: "退出 ClipPin", action: #selector(handleQuit), keyEquivalent: "q")
-        quitItem.target = self
+        let aboutItem = makeSimpleItem(
+            title: "关于 ClipPin",
+            symbol: "info.circle",
+            action: #selector(handleOpenAboutMenu)
+        )
+        statusMenu.addItem(aboutItem)
+
+        statusMenu.addItem(.separator())
+
+        let quitItem = makeSimpleItem(
+            title: "退出 ClipPin",
+            symbol: "power",
+            keyEquivalent: "q",
+            action: #selector(handleQuit)
+        )
         statusMenu.addItem(quitItem)
     }
 
-    private func makeActionItem(title: String, combo: KeyCombo, action: Selector) -> NSMenuItem {
+    private func makeActionItem(
+        title: String,
+        symbol: String,
+        combo: KeyCombo,
+        action: Selector
+    ) -> NSMenuItem {
         let keyEq = combo.isDisabled ? "" : combo.menuKeyEquivalent
         let item = NSMenuItem(title: title, action: action, keyEquivalent: keyEq)
         item.target = self
+        item.image = menuSymbolImage(symbol)
         if !keyEq.isEmpty {
             item.keyEquivalentModifierMask = combo.nsEventModifierFlags
         }
         return item
+    }
+
+    private func makeSimpleItem(
+        title: String,
+        symbol: String,
+        keyEquivalent: String = "",
+        action: Selector,
+        enabled: Bool = true
+    ) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: keyEquivalent)
+        item.target = self
+        item.isEnabled = enabled
+        item.image = menuSymbolImage(symbol)
+        return item
+    }
+
+    private func menuSymbolImage(_ symbolName: String, tint: NSColor? = nil) -> NSImage? {
+        guard let base = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) else {
+            return nil
+        }
+        var config = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .regular)
+        if let tint {
+            config = config.applying(.init(paletteColors: [tint]))
+            let img = base.withSymbolConfiguration(config) ?? base
+            img.isTemplate = false
+            return img
+        }
+        let img = base.withSymbolConfiguration(config) ?? base
+        img.isTemplate = true
+        return img
     }
 
     // MARK: - Actions
@@ -415,8 +515,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         openSettings(tab: nil)
     }
 
+    @objc private func handleOpenAboutMenu() {
+        openSettings(tab: .about)
+    }
+
+    private func ensureSettingsController() -> SettingsWindowController {
+        if let existing = settingsController {
+            return existing
+        }
+        let created = SettingsWindowController(isDemoPreview: isIsolatedMode)
+        settingsController = created
+        return created
+    }
+
     private func openSettings(tab: SettingsTab?) {
-        settingsController?.showWindow(tab: tab)
+        ensureSettingsController().showWindow(tab: tab, animated: false)
     }
 
     @objc private func handleQuit() {
@@ -452,8 +565,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             statesDict[action.rawValue] = HotkeyPresentation.statusSummary(for: state)
         }
 
+        let physFootprint = ProcessMetrics.currentPhysFootprintBytes()
+        let residentBytes = ProcessMetrics.currentResidentBytes()
+
         let payload: [String: Any] = [
             "pid": ProcessInfo.processInfo.processIdentifier,
+            "physFootprintBytes": physFootprint,
+            "physFootprintMB": Double(physFootprint) / (1024.0 * 1024.0),
+            "residentMemoryBytes": residentBytes,
             "hotkeyStates": statesDict,
             "hasConflicts": HotkeyManager.shared.hasConflicts,
             "totalDiskUsageBytes": ClipPinStorage.shared.totalDiskUsageBytes(),

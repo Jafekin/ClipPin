@@ -14,6 +14,11 @@ public final class ClipPinStorage {
     public let imagesDirectoryURL: URL
     public let thumbsDirectoryURL: URL
 
+    /// When enabled (e.g. `--demo-preview` or `--snapshot-suite`), prevents any writes or deletions
+    /// against the backing SQLite database and storage directory while still allowing temporary
+    /// preview images (such as `/tmp/...` paths) to load cleanly.
+    public var isIsolatedPreviewMode: Bool = false
+
     private let databaseURL: URL
     private let settings: AppSettings
     private let queue = DispatchQueue(label: "com.clippin.storage", qos: .userInitiated)
@@ -123,6 +128,7 @@ public final class ClipPinStorage {
         contentType: ClipboardContentType = .text,
         sourceApp: NSRunningApplication? = nil
     ) -> ClipboardItemRecord? {
+        guard !isIsolatedPreviewMode else { return nil }
         guard !text.isEmpty else { return nil }
         let bundleID = sourceApp?.bundleIdentifier
         let appName = sourceApp?.localizedName
@@ -189,6 +195,7 @@ public final class ClipPinStorage {
         sourceApp: NSRunningApplication? = nil,
         triggerAutoOCR: Bool = true
     ) -> ClipboardItemRecord? {
+        guard !isIsolatedPreviewMode else { return nil }
         let safeScale = ImageCodec.sanitizedDPIScale(dpiScale)
         let bundleID = sourceApp?.bundleIdentifier
         let appName = sourceApp?.localizedName
@@ -291,6 +298,7 @@ public final class ClipPinStorage {
     }
 
     public func updateOCRText(_ text: String, forItemID itemID: Int64) {
+        guard !isIsolatedPreviewMode else { return }
         queue.sync {
             guard let db else { return }
             let sql = "UPDATE clipboard_items SET ocr_text = ? WHERE id = ?;"
@@ -310,6 +318,7 @@ public final class ClipPinStorage {
 
     @discardableResult
     public func storeImageFileForPin(cgImage: CGImage, dpiScale: CGFloat = 2.0) -> String? {
+        guard !isIsolatedPreviewMode else { return nil }
         let safeScale = ImageCodec.sanitizedDPIScale(dpiScale)
         return autoreleasepool {
             guard let pngData = ImageCodec.encodePNGData(from: cgImage, dpiScale: safeScale) else {
@@ -347,7 +356,7 @@ public final class ClipPinStorage {
 
         return autoreleasepool {
             if let thumbRel = record.thumbRelPath {
-                let thumbURL = baseDirectoryURL.appendingPathComponent(thumbRel)
+                let thumbURL = resolveStorageFileURL(for: thumbRel)
                 if let thumbCG = ImageCodec.loadCGImage(at: thumbURL) {
                     let img = ImageCodec.makeNSImage(from: thumbCG, dpiScale: 1.0)
                     let cost = max(1, thumbCG.bytesPerRow * thumbCG.height)
@@ -356,7 +365,7 @@ public final class ClipPinStorage {
                 }
             }
             if let imgRel = record.imageRelPath {
-                let fullURL = baseDirectoryURL.appendingPathComponent(imgRel)
+                let fullURL = resolveStorageFileURL(for: imgRel)
                 if let data = try? Data(contentsOf: fullURL),
                    let thumbData = ImageCodec.encodeJPEGThumbnailData(from: data, maxPixelSize: 360),
                    let decoded = ImageCodec.decodeCGImageAndDPIScale(from: thumbData) {
@@ -377,8 +386,15 @@ public final class ClipPinStorage {
 
     public func loadCGImage(for record: ClipboardItemRecord) -> CGImage? {
         guard let relPath = record.imageRelPath else { return nil }
-        let url = baseDirectoryURL.appendingPathComponent(relPath)
+        let url = resolveStorageFileURL(for: relPath)
         return ImageCodec.loadCGImage(at: url)
+    }
+
+    private func resolveStorageFileURL(for pathOrRelPath: String) -> URL {
+        if pathOrRelPath.hasPrefix("/") {
+            return URL(fileURLWithPath: pathOrRelPath)
+        }
+        return baseDirectoryURL.appendingPathComponent(pathOrRelPath)
     }
 
     public func purgeThumbnailMemoryCache() {
@@ -386,6 +402,7 @@ public final class ClipPinStorage {
     }
 
     public func setPinned(_ isPinned: Bool, itemID: Int64) {
+        guard !isIsolatedPreviewMode else { return }
         queue.sync {
             guard let db else { return }
             let sql = "UPDATE clipboard_items SET is_pinned = ? WHERE id = ?;"
@@ -401,6 +418,7 @@ public final class ClipPinStorage {
     }
 
     public func deleteItem(id: Int64) {
+        guard !isIsolatedPreviewMode else { return }
         let removedThumbs: [String] = queue.sync {
             guard let db else { return [] }
             guard let existing = fetchClipboardItemByID(id, db: db) else { return [] }
@@ -421,6 +439,7 @@ public final class ClipPinStorage {
     }
 
     public func clearUnpinnedHistory() {
+        guard !isIsolatedPreviewMode else { return }
         queue.sync {
             guard let db else { return }
             let candidates = collectFilePaths(
@@ -459,6 +478,7 @@ public final class ClipPinStorage {
     // MARK: - Closed Pins Stack (Max 20)
 
     public func pushClosedPin(_ record: ClosedPinRecord) {
+        guard !isIsolatedPreviewMode else { return }
         queue.sync {
             guard let db else { return }
             let sql = """
@@ -491,7 +511,8 @@ public final class ClipPinStorage {
     }
 
     public func popLastClosedPin() -> ClosedPinRecord? {
-        queue.sync {
+        guard !isIsolatedPreviewMode else { return nil }
+        return queue.sync {
             guard let db else { return nil }
             let selectSQL = """
             SELECT id, is_text_pin, text_content, image_rel_path, annotation_json,

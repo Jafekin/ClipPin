@@ -19,9 +19,10 @@
   - 滚轮缩放（`10%–500%`）、`⌥ + 滚轮` 调透明度、双击折叠为迷你胶囊
   - 二次进入向量标注编辑（关闭贴图仍可经 `closed_pins` 栈恢复编辑状态，上限 20 条）
   - 一键 OCR / 二维码识别高亮、鼠标点击穿透锁定与一键解锁
-- **快捷键冲突感知**
-  - 实时检测与系统或其他正在运行应用（如 `PixPin`、`Maccy`）的默认快捷键冲突
-  - 菜单栏角标与设置页可视化提醒，支持交互式一键重新绑定
+- **快捷键冲突感知与原生偏好设置**
+  - 原生 macOS `NSToolbar`（`.preference` 样式）四栏设置面板：**快捷键**、**剪贴板与存储**、**截图与通用**、**关于**（支持 `⌘1–4` 切换与 `⌘W` 关闭）
+  - 可视化忽略应用选择器（自动解析真实应用图标与本地化名称，支持从 `/Applications` 选择或从运行中应用一键添加）
+  - 实时检测与系统或其他正在运行应用（如 `PixPin`、`Maccy`）的默认快捷键冲突，物理键帽录制器支持悬停一键清除与冲突提示
 
 ## 默认快捷键
 
@@ -61,8 +62,9 @@ bash scripts/build_app.sh
 4. 安装至 `~/Applications/ClipPin.app`
 
 常用启动参数：
-- `~/Applications/ClipPin.app/Contents/MacOS/ClipPin --demo-preview`：启动隔离预览（不写入真实 `db.sqlite3`，不接管全局热键），同时展示双栏剪贴板、热键设置页与示例贴图。
-- `~/Applications/ClipPin.app/Contents/MacOS/ClipPin --self-test`：静默启动并在 3 秒后向 stdout 输出热键状态、磁盘占用与权限 JSON 摘要，便于验证驻留内存。
+- `~/Applications/ClipPin.app/Contents/MacOS/ClipPin --demo-preview`：启动隔离预览（不写入真实 `db.sqlite3`，不接管全局热键），同时展示双栏剪贴板、热键设置页与带矢量标注的示例贴图。
+- `~/Applications/ClipPin.app/Contents/MacOS/ClipPin --snapshot-suite <output-dir>`：在隔离模式下自动渲染导出浅色（`.aqua`）与深色（`.darkAqua`）全套 `@2x` 界面快照 PNG 并自动退出。
+- `~/Applications/ClipPin.app/Contents/MacOS/ClipPin --self-test`：静默启动并在 3 秒后向 stdout 输出物理内存占用（`physFootprintBytes`）、热键状态、磁盘占用与权限 JSON 摘要。
 
 ## 与 Maccy / PixPin 共存及平滑切换
 

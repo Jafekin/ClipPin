@@ -444,4 +444,57 @@ final class ClipPinCoreTests {
         #expect(!result.blocks.isEmpty)
         #expect(upper.contains("你好") || upper.contains("CLIPPIN") || upper.contains("2026"))
     }
+
+    @Test func processMetricsReportsValidPhysFootprint() {
+        let footprint = ProcessMetrics.currentPhysFootprintBytes()
+        let resident = ProcessMetrics.currentResidentBytes()
+        #expect(footprint > 1024 * 1024)
+        #expect(footprint < 512 * 1024 * 1024)
+        #expect(resident > 1024 * 1024)
+        let formatted = ProcessMetrics.formattedMegabytes(footprint)
+        #expect(formatted.hasSuffix(" MB"))
+    }
+
+    @Test func isolatedPreviewModeBlocksMutationsAndLoadsAbsolutePaths() throws {
+        let seeded = try #require(storage.upsertText("persisted-before-preview", contentType: .text))
+        storage.isIsolatedPreviewMode = true
+
+        // Mutations must be ignored while isolated preview mode is active.
+        #expect(storage.upsertText("should-not-write", contentType: .text) == nil)
+        let sampleCG = makeSolidImage(width: 240, height: 140, r: 0.15, g: 0.55, b: 0.85)
+        #expect(storage.storeImage(sampleCG, dpiScale: 2.0, triggerAutoOCR: false) == nil)
+        storage.setPinned(true, itemID: seeded.id)
+        storage.deleteItem(id: seeded.id)
+        storage.clearUnpinnedHistory()
+        storage.pushClosedPin(ClosedPinRecord(isTextPin: true, textContent: "preview-pin"))
+
+        let items = storage.fetchItems(query: "", limit: 20)
+        #expect(items.count == 1)
+        #expect(items.first?.id == seeded.id)
+        #expect(items.first?.isPinned == false)
+        #expect(storage.closedPinsCount() == 0)
+
+        // Absolute temporary image & thumbnail paths must still resolve cleanly for demo preview.
+        let extImageURL = tempDir.appendingPathComponent("external_demo.png")
+        let extThumbURL = tempDir.appendingPathComponent("external_demo_thumb.jpg")
+        let pngData = try #require(ImageCodec.encodePNGData(from: sampleCG, dpiScale: 2.0))
+        try pngData.write(to: extImageURL)
+        let thumbData = try #require(ImageCodec.encodeJPEGThumbnailData(from: pngData, maxPixelSize: 180))
+        try thumbData.write(to: extThumbURL)
+
+        let demoRecord = ClipboardItemRecord(
+            id: 999,
+            contentType: .image,
+            contentHash: "demo-ext",
+            imageRelPath: extImageURL.path,
+            thumbRelPath: extThumbURL.path,
+            imageWidth: 240,
+            imageHeight: 140,
+            byteSize: pngData.count,
+            dpiScale: 2.0
+        )
+        #expect(storage.loadThumbnail(for: demoRecord) != nil)
+        #expect(storage.loadFullImage(for: demoRecord) != nil)
+        #expect(storage.loadCGImage(for: demoRecord)?.width == 240)
+    }
 }
