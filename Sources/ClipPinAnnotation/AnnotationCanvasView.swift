@@ -33,6 +33,8 @@ protocol AnnotationCanvasDelegate: AnyObject {
     func canvasDidAdjustActiveSize(deltaSteps: Int)
     func canvasDidDeleteSelectedItem() -> Bool
     func canvasDidDuplicateSelectedItem() -> Bool
+    func canvasDidNudgeSelectedItem(dxPixels: CGFloat, dyPixels: CGFloat) -> Bool
+    func canvasDidMoveSelectedItemZOrder(_ move: AnnotationZOrderMove) -> Bool
 }
 
 /// Custom inline `NSTextView` tracking IME marked-text transitions across `keyDown`
@@ -53,6 +55,10 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    override func accessibilityLabel() -> String? { "截图矢量标注画布" }
 
     private static let nwseResizeCursor: NSCursor = makeDiagonalResizeCursor(nwse: true)
     private static let neswResizeCursor: NSCursor = makeDiagonalResizeCursor(nwse: false)
@@ -147,6 +153,7 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
 
     func focusCanvasIfAppropriate() {
         guard let window, activeTextView == nil else { return }
+        if NSApp.keyWindow?.firstResponder is NSText { return }
         if !(window.firstResponder is NSText) {
             window.makeFirstResponder(self)
         }
@@ -640,6 +647,11 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
             }
         }
 
+        // Z-Order layering shortcuts: Cmd+[ / Cmd+] / Opt+Cmd+[ / Opt+Cmd+]
+        if handleZOrderShortcut(flags: flags, keyCode: event.keyCode, chars: chars) {
+            return true
+        }
+
         // Cmd+Z / Shift+Cmd+Z -> Undo / Redo
         if flags.contains(.command) && !flags.contains(.control) && !flags.contains(.option) && (chars == "z" || event.keyCode == 6) {
             if flags.contains(.shift) {
@@ -687,6 +699,11 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
             }
         }
 
+        // Z-Order layering shortcuts: Cmd+[ / Cmd+] / Opt+Cmd+[ / Opt+Cmd+]
+        if handleZOrderShortcut(flags: flags, keyCode: keyCode, chars: chars) {
+            return
+        }
+
         // Escape
         if keyCode == 53 {
             delegate.canvasDidPressEscape()
@@ -697,6 +714,26 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         if (keyCode == 36 || keyCode == 76) && !inProgressPolylinePoints.isEmpty {
             _ = finishPolylineIfNeeded()
             return
+        }
+
+        // Arrow-key 1px / Shift+Arrow 10px selected item nudging
+        if nonShiftMods.isEmpty, delegate.selectedItemID != nil {
+            let step: CGFloat = flags.contains(.shift) ? 10.0 : 1.0
+            var dxPx: CGFloat = 0
+            var dyPx: CGFloat = 0
+            var isArrowKey = false
+            switch keyCode {
+            case 123: dxPx = -step; isArrowKey = true // Left
+            case 124: dxPx = step; isArrowKey = true  // Right
+            case 126: dyPx = -step; isArrowKey = true // Up (top-left origin: -Y is up)
+            case 125: dyPx = step; isArrowKey = true  // Down (top-left origin: +Y is down)
+            default: break
+            }
+            if isArrowKey {
+                _ = delegate.canvasDidNudgeSelectedItem(dxPixels: dxPx, dyPixels: dyPx)
+                needsDisplay = true
+                return
+            }
         }
 
         // Delete / Forward Delete removes selected item
@@ -762,6 +799,8 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
             delegate.canvasDidSelectShortcutTool(.serial, lineMode: nil)
         case "x":
             delegate.canvasDidSelectShortcutTool(.mosaicRect, lineMode: nil)
+        case "w":
+            delegate.canvasDidSelectShortcutTool(.watermark, lineMode: nil)
         case "e":
             delegate.canvasDidSelectShortcutTool(.eraser, lineMode: nil)
         default:
@@ -771,6 +810,26 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         if let norm = rawCursorNormalizedPoint {
             updateCursor(at: norm)
         }
+        needsDisplay = true
+        return true
+    }
+
+    @discardableResult
+    func handleZOrderShortcut(flags: NSEvent.ModifierFlags, keyCode: UInt16, chars: String) -> Bool {
+        guard let delegate, delegate.selectedItemID != nil, !isEditingText else { return false }
+        guard flags.contains(.command), !flags.contains(.control), !flags.contains(.shift) else { return false }
+        let isLeftBracket = (keyCode == 33 || chars == "[")
+        let isRightBracket = (keyCode == 30 || chars == "]")
+        guard isLeftBracket || isRightBracket else { return false }
+
+        let hasOption = flags.contains(.option)
+        let move: AnnotationZOrderMove
+        if isLeftBracket {
+            move = hasOption ? .toBack : .backward
+        } else {
+            move = hasOption ? .toFront : .forward
+        }
+        _ = delegate.canvasDidMoveSelectedItemZOrder(move)
         needsDisplay = true
         return true
     }

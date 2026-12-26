@@ -777,4 +777,171 @@ struct ClipPinAnnotationTests {
         let bottomDarkGap = pillMaxY - yellowMaxY
         #expect(abs(topDarkGap - bottomDarkGap) <= 2, "Expected symmetric top (\(topDarkGap)px) and bottom (\(bottomDarkGap)px) pill padding")
     }
+
+    // MARK: - 6. Round 4: Pixel-Precise Arrow Nudging (1px / 10px + Undo Coalescing), Z-Order Layering & Aa Template / VoiceOver
+
+    @Test("1px and Shift+Arrow 10px selected-item nudging with [0, 1] clamping and rapid-burst undo coalescing")
+    func selectedItemPixelNudgingClampingAndUndoCoalescing() throws {
+        // 400 × 300 native pixels @ 2.0x DPI -> 200 × 150 image points (1px = 1/400 = 0.0025 X, 1/300 Y)
+        let base = makeTestImage(width: 400, height: 300, pattern: false)
+        let controller = AnnotationSessionController(baseImage: base, dpiScale: 2.0)
+
+        let rectItem = AnnotationItem(payload: .shape(
+            kind: .rectangle,
+            rect: NormalizedRect(x: 0.25, y: 0.20, width: 0.30, height: 0.20),
+            color: .red,
+            lineWidth: 3.0,
+            isFilled: false,
+            isRounded: true
+        ))
+        controller.canvasDidRequestCommitDocument(AnnotationDocument(items: [rectItem]))
+        controller.canvasDidSelectItem(rectItem.id)
+
+        // Rapid burst of three 1px right nudges within 0.4s -> moves exact 3.0 native pixels (3/400 = 0.0075) and coalesces into 1 undo step!
+        #expect(controller.nudgeSelectedItem(dxPixels: 1.0, dyPixels: 0.0, timestamp: 10.00))
+        #expect(controller.nudgeSelectedItem(dxPixels: 1.0, dyPixels: 0.0, timestamp: 10.12))
+        #expect(controller.nudgeSelectedItem(dxPixels: 1.0, dyPixels: 0.0, timestamp: 10.24))
+
+        if case let .shape(_, nudgedRect, _, _, _, _) = controller.document.items[0].payload {
+            #expect(abs(nudgedRect.x - (0.25 + 3.0 / 400.0)) < 1e-6)
+            #expect(abs(nudgedRect.y - 0.20) < 1e-6)
+        } else {
+            Issue.record("Expected rectangle payload after 1px nudges")
+        }
+
+        // Single undo() reverts the entire 3px rapid nudge burst cleanly!
+        controller.undo()
+        if case let .shape(_, restoredRect, _, _, _, _) = controller.document.items[0].payload {
+            #expect(abs(restoredRect.x - 0.25) < 1e-6)
+        } else {
+            Issue.record("Expected rectangle payload after coalesced undo")
+        }
+
+        // Shift+Arrow 10px down nudge after >0.4s gap moves exact 10 native pixels (+10/300 in top-left Y)
+        controller.canvasDidSelectItem(rectItem.id)
+        #expect(controller.nudgeSelectedItem(dxPixels: 0.0, dyPixels: 10.0, timestamp: 12.00))
+        if case let .shape(_, downRect, _, _, _, _) = controller.document.items[0].payload {
+            #expect(abs(downRect.y - (0.20 + 10.0 / 300.0)) < 1e-6)
+        } else {
+            Issue.record("Expected rectangle payload after 10px down nudge")
+        }
+
+        // Clamping at [0, 1] left/top border stops flush at 0.0 without shrinking width/height!
+        let clampedNudge = AnnotationGeometry.nudging(
+            rectItem,
+            dxPixels: -500.0,
+            dyPixels: -500.0,
+            imagePointSize: CGSize(width: 200, height: 150),
+            dpiScale: 2.0
+        )
+        if case let .shape(_, clampedRect, _, _, _, _) = clampedNudge.payload {
+            #expect(abs(clampedRect.x - 0.0) < 1e-6)
+            #expect(abs(clampedRect.y - 0.0) < 1e-6)
+            #expect(abs(clampedRect.width - 0.30) < 1e-6)
+            #expect(abs(clampedRect.height - 0.20) < 1e-6)
+        } else {
+            Issue.record("Expected clamped shape payload")
+        }
+    }
+
+    @Test("Z-order layering shortcuts (Cmd+[, Cmd+], Opt+Cmd+[, Opt+Cmd+]) and Undo/Redo")
+    func zOrderLayeringShortcutsAndUndoRedo() throws {
+        let base = makeTestImage(width: 300, height: 200, pattern: false)
+        let controller = AnnotationSessionController(baseImage: base, dpiScale: 2.0)
+        let canvas = try #require(controller.canvasView as? AnnotationCanvasView)
+
+        let itemA = AnnotationItem(payload: .serial(center: NormalizedPoint(x: 0.2, y: 0.5), number: 1, radiusPoints: 12, color: .red, isFilled: true))
+        let itemB = AnnotationItem(payload: .serial(center: NormalizedPoint(x: 0.5, y: 0.5), number: 2, radiusPoints: 12, color: .green, isFilled: true))
+        let itemC = AnnotationItem(payload: .serial(center: NormalizedPoint(x: 0.8, y: 0.5), number: 3, radiusPoints: 12, color: .blue, isFilled: true))
+
+        controller.canvasDidRequestCommitDocument(AnnotationDocument(items: [itemA, itemB, itemC]))
+
+        // Select top-most itemC -> Cmd+[ (keyCode 33) sends backward one step: [A, C, B]
+        controller.canvasDidSelectItem(itemC.id)
+        #expect(canvas.handleZOrderShortcut(flags: [.command], keyCode: 33, chars: "["))
+        #expect(controller.document.items.map(\.id) == [itemA.id, itemC.id, itemB.id])
+
+        // Opt+Cmd+[ (even when Option mutates chars to "“") sends itemC all the way to back: [C, A, B]
+        #expect(canvas.handleZOrderShortcut(flags: [.command, .option], keyCode: 33, chars: "“"))
+        #expect(controller.document.items.map(\.id) == [itemC.id, itemA.id, itemB.id])
+
+        // Cmd+] (keyCode 30) brings itemC forward one step: [A, C, B]
+        #expect(canvas.handleZOrderShortcut(flags: [.command], keyCode: 30, chars: "]"))
+        #expect(controller.document.items.map(\.id) == [itemA.id, itemC.id, itemB.id])
+
+        // Opt+Cmd+] brings itemA all the way to front: [C, B, A]
+        controller.canvasDidSelectItem(itemA.id)
+        #expect(canvas.handleZOrderShortcut(flags: [.command, .option], keyCode: 30, chars: "‘"))
+        #expect(controller.document.items.map(\.id) == [itemC.id, itemB.id, itemA.id])
+
+        // Undo restores [A, C, B]
+        controller.undo()
+        #expect(controller.document.items.map(\.id) == [itemA.id, itemC.id, itemB.id])
+        controller.redo()
+        #expect(controller.document.items.map(\.id) == [itemC.id, itemB.id, itemA.id])
+    }
+
+    @Test("ToolbarDrawing.textAaTemplateImage renders non-empty template bitmap and custom toolbar controls expose VoiceOver accessibility")
+    func textAaTemplateBitmapAndVoiceOverAccessibility() {
+        let aaImage = ToolbarDrawing.textAaTemplateImage
+        #expect(aaImage.isTemplate)
+        #expect(aaImage.size.width >= 16 && aaImage.size.height >= 14)
+
+        let pxW = 40, pxH = 36
+        var alphaBytes = [UInt8](repeating: 0, count: pxW * pxH * 4)
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+        alphaBytes.withUnsafeMutableBytes { raw in
+            let ctx = CGContext(
+                data: raw.baseAddress,
+                width: pxW,
+                height: pxH,
+                bitsPerComponent: 8,
+                bytesPerRow: pxW * 4,
+                space: cs,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+            )!
+            let prev = NSGraphicsContext.current
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+            aaImage.draw(in: NSRect(x: 0, y: 0, width: pxW, height: pxH))
+            NSGraphicsContext.current = prev
+        }
+
+        var leftHalfInk = 0
+        var rightHalfInk = 0
+        for y in 0..<pxH {
+            for x in 0..<pxW {
+                let alpha = alphaBytes[(y * pxW + x) * 4 + 3]
+                if alpha > 40 {
+                    if x < pxW / 2 { leftHalfInk += 1 } else { rightHalfInk += 1 }
+                }
+            }
+        }
+        #expect(leftHalfInk > 15, "Expected crisp 'A' glyph ink in left half (got \(leftHalfInk))")
+        #expect(rightHalfInk > 12, "Expected crisp 'a' glyph ink in right half (got \(rightHalfInk))")
+
+        // Verify VoiceOver accessibility on custom non-stock toolbar controls
+        let base = makeTestImage(width: 240, height: 160, pattern: false)
+        let controller = AnnotationSessionController(baseImage: base, dpiScale: 2.0)
+        controller.activeTool = .arrow
+
+        func collectAccessibleButtons(in view: NSView) -> [NSView] {
+            var found: [NSView] = []
+            if view is ToolbarPillSegmentedControl || view is ColorSwatchButton || view is StrokeWidthDotButton || (view is NSButton && view.isAccessibilityElement()) {
+                found.append(view)
+            }
+            for sub in view.subviews {
+                found.append(contentsOf: collectAccessibleButtons(in: sub))
+            }
+            return found
+        }
+
+        let controls = collectAccessibleButtons(in: controller.toolbarView)
+        #expect(controls.count >= 20)
+        for ctrl in controls {
+            #expect(ctrl.isAccessibilityElement())
+            #expect(ctrl.accessibilityRole() == .button)
+            let label = ctrl.accessibilityLabel() ?? ""
+            #expect(!label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+    }
 }

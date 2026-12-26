@@ -19,6 +19,13 @@ public enum AnnotationHandleKind: Equatable, Sendable {
     case magnifierLensRadius
 }
 
+public enum AnnotationZOrderMove: Equatable, Sendable {
+    case backward
+    case forward
+    case toBack
+    case toFront
+}
+
 public enum AnnotationGeometry {
     // MARK: - Text Layout & Pill Geometry
 
@@ -606,6 +613,83 @@ public enum AnnotationGeometry {
             copy.payload = .mosaicBrush(points: points.map { $0.offsetBy(dx: dx, dy: dy) }, mode: mode, strength: strength, brushWidth: width)
         }
         return copy
+    }
+
+    /// Nudges `item` by exact native base-image pixel deltas (`dxPixels`, `dyPixels` in top-left origin space,
+    /// converted cleanly via `imagePointSize` & `dpiScale`) and clamps translation inside `[0, 1] × [0, 1]`
+    /// without distorting item dimensions or segment angles at canvas borders.
+    public static func nudging(
+        _ item: AnnotationItem,
+        dxPixels: CGFloat,
+        dyPixels: CGFloat,
+        imagePointSize: CGSize,
+        dpiScale: CGFloat
+    ) -> AnnotationItem {
+        let scale = max(dpiScale, 1.0)
+        let pixelWidth = max(Double(imagePointSize.width * scale), 1.0)
+        let pixelHeight = max(Double(imagePointSize.height * scale), 1.0)
+        let rawDX = Double(dxPixels) / pixelWidth
+        let rawDY = Double(dyPixels) / pixelHeight
+
+        let ext = normalizedItemExtents(item, imagePointSize: imagePointSize)
+        let clampedDX: Double
+        if ext.maxX - ext.minX <= 1.0 {
+            clampedDX = min(max(rawDX, -ext.minX), 1.0 - ext.maxX)
+        } else {
+            clampedDX = rawDX
+        }
+
+        let clampedDY: Double
+        if ext.maxY - ext.minY <= 1.0 {
+            clampedDY = min(max(rawDY, -ext.minY), 1.0 - ext.maxY)
+        } else {
+            clampedDY = rawDY
+        }
+
+        guard abs(clampedDX) > 1e-12 || abs(clampedDY) > 1e-12 else {
+            return item
+        }
+        return moving(item, by: NormalizedPoint(x: clampedDX, y: clampedDY))
+    }
+
+    private static func normalizedItemExtents(
+        _ item: AnnotationItem,
+        imagePointSize: CGSize
+    ) -> (minX: Double, maxX: Double, minY: Double, maxY: Double) {
+        let w = max(Double(imagePointSize.width), 1.0)
+        let h = max(Double(imagePointSize.height), 1.0)
+        switch item.payload {
+        case let .shape(_, rect, _, _, _, _),
+             let .spotlight(_, rect, _, _, _),
+             let .mosaicRect(rect, _, _, _):
+            let s = rect.standardized
+            return (s.minX, s.maxX, s.minY, s.maxY)
+        case let .arrow(start, end, _, _, _):
+            return (min(start.x, end.x), max(start.x, end.x), min(start.y, end.y), max(start.y, end.y))
+        case let .polyline(points, _, _, _),
+             let .stroke(points, _, _, _),
+             let .mosaicBrush(points, _, _, _):
+            guard let first = points.first else { return (0, 0, 0, 0) }
+            var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
+            for p in points.dropFirst() {
+                minX = min(minX, p.x); maxX = max(maxX, p.x)
+                minY = min(minY, p.y); maxY = max(maxY, p.y)
+            }
+            return (minX, maxX, minY, maxY)
+        case let .magnifier(src, _, lens, _, _, _, _, _):
+            return (min(src.x, lens.x), max(src.x, lens.x), min(src.y, lens.y), max(src.y, lens.y))
+        case let .serial(center, _, radiusPoints, _, _):
+            let rx = min(radiusPoints / w, 0.49)
+            let ry = min(radiusPoints / h, 0.49)
+            return (center.x - rx, center.x + rx, center.y - ry, center.y + ry)
+        case .text:
+            let b = itemBoundsPoints(item, imagePointSize: imagePointSize)
+            let minX = Double(b.minX) / w
+            let maxX = Double(b.maxX) / w
+            let minY = Double(b.minY) / h
+            let maxY = Double(b.maxY) / h
+            return (minX, maxX, minY, maxY)
+        }
     }
 
     /// Creates a fresh-UUID duplicate of `item` shifted by a clean pixel offset (`offsetPoints`, default `16pt`)

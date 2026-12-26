@@ -68,6 +68,9 @@ public final class AnnotationSessionController: NSObject {
     private var redoStack: [AnnotationDocument] = []
     private var isDraggingUndoGroup = false
     private var lastSliderUndoTimestamp: TimeInterval = 0
+    private var lastNudgedItemID: UUID?
+    private var lastNudgeTimestamp: TimeInterval = -10
+    private let nudgeCoalesceInterval: TimeInterval = 0.40
 
     // Ephemeral session-only AutoMosaic OCR cache (cleared on updateBaseImage & deinit)
     private(set) var autoMosaicBoxes: [AutoMosaicTextBox] = []
@@ -177,6 +180,8 @@ public final class AnnotationSessionController: NSObject {
         if internalCanvasView.isEditingText {
             internalCanvasView.abortTextEditor()
         }
+        lastNudgedItemID = nil
+        lastNudgeTimestamp = -10
         guard let previous = undoStack.popLast() else { return }
         redoStack.append(document)
         document = previous
@@ -186,6 +191,8 @@ public final class AnnotationSessionController: NSObject {
         if internalCanvasView.isEditingText {
             internalCanvasView.abortTextEditor()
         }
+        lastNudgedItemID = nil
+        lastNudgeTimestamp = -10
         guard let next = redoStack.popLast() else { return }
         undoStack.append(document)
         document = next
@@ -219,6 +226,78 @@ public final class AnnotationSessionController: NSObject {
         internalCanvasView.needsDisplay = true
         internalToolbarView.updateState()
         return duplicated
+    }
+
+    /// Nudges the currently selected annotation item by exact native pixel deltas (`1px` or `10px`),
+    /// coalescing consecutive rapid arrow nudges of the same item within ~`0.4s` into a single `⌘Z` undo step.
+    @discardableResult
+    public func nudgeSelectedItem(
+        dxPixels: CGFloat,
+        dyPixels: CGFloat,
+        timestamp: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) -> Bool {
+        guard let selID = selectedItemID,
+              let idx = document.items.firstIndex(where: { $0.id == selID }) else {
+            return false
+        }
+        let original = document.items[idx]
+        let nudged = AnnotationGeometry.nudging(
+            original,
+            dxPixels: dxPixels,
+            dyPixels: dyPixels,
+            imagePointSize: imagePointSize,
+            dpiScale: dpiScale
+        )
+        guard nudged != original else { return false }
+
+        let shouldCoalesce = (lastNudgedItemID == selID)
+            && (timestamp - lastNudgeTimestamp <= nudgeCoalesceInterval)
+            && !undoStack.isEmpty
+        if !shouldCoalesce {
+            undoStack.append(document)
+            redoStack.removeAll()
+        }
+        lastNudgedItemID = selID
+        lastNudgeTimestamp = timestamp
+
+        var doc = document
+        doc.items[idx] = nudged
+        document = doc
+        return true
+    }
+
+    /// Moves the currently selected annotation item's z-order (`⌘[`, `⌘]`, `⌥⌘[`, `⌥⌘]`) with undo registration.
+    @discardableResult
+    public func moveSelectedItemZOrder(_ move: AnnotationZOrderMove) -> Bool {
+        guard let selID = selectedItemID,
+              let idx = document.items.firstIndex(where: { $0.id == selID }),
+              document.items.count >= 2 else {
+            return false
+        }
+        var items = document.items
+        switch move {
+        case .backward:
+            guard idx > 0 else { return false }
+            items.swapAt(idx, idx - 1)
+        case .forward:
+            guard idx < items.count - 1 else { return false }
+            items.swapAt(idx, idx + 1)
+        case .toBack:
+            guard idx > 0 else { return false }
+            let item = items.remove(at: idx)
+            items.insert(item, at: 0)
+        case .toFront:
+            guard idx < items.count - 1 else { return false }
+            let item = items.remove(at: idx)
+            items.append(item)
+        }
+        var doc = document
+        doc.items = items
+        commitDocument(doc)
+        selectedItemID = selID
+        internalCanvasView.needsDisplay = true
+        internalToolbarView.updateState()
+        return true
     }
 
     /// Adjusts active stroke width, font size, serial badge radius, or mosaic strength via `[` / `]`.
@@ -292,6 +371,8 @@ public final class AnnotationSessionController: NSObject {
 
     private func commitDocument(_ newDocument: AnnotationDocument) {
         guard newDocument != document else { return }
+        lastNudgedItemID = nil
+        lastNudgeTimestamp = -10
         undoStack.append(document)
         redoStack.removeAll()
         document = newDocument
@@ -576,6 +657,8 @@ extension AnnotationSessionController: AnnotationCanvasDelegate {
 
     func canvasDidBeginUndoGroup() {
         isDraggingUndoGroup = true
+        lastNudgedItemID = nil
+        lastNudgeTimestamp = -10
         undoStack.append(document)
         redoStack.removeAll()
     }
@@ -678,6 +761,14 @@ extension AnnotationSessionController: AnnotationCanvasDelegate {
 
     func canvasDidDuplicateSelectedItem() -> Bool {
         duplicateSelectedItem() != nil
+    }
+
+    func canvasDidNudgeSelectedItem(dxPixels: CGFloat, dyPixels: CGFloat) -> Bool {
+        nudgeSelectedItem(dxPixels: dxPixels, dyPixels: dyPixels)
+    }
+
+    func canvasDidMoveSelectedItemZOrder(_ move: AnnotationZOrderMove) -> Bool {
+        moveSelectedItemZOrder(move)
     }
 }
 

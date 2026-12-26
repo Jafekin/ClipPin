@@ -33,7 +33,7 @@ protocol AnnotationToolbarDelegate: AnyObject {
 
 // MARK: - Continuous Squircle & Optical Typography Helpers
 
-private enum ToolbarDrawing {
+enum ToolbarDrawing {
     /// Crisp concentric rounded rectangle `CGPath` shared identically by `NSVisualEffectView.maskImage`,
     /// glass veil fill, dual-hairline borders, and shadow path so all 4 corners have zero bleed or curvature drift.
     static func continuousRoundedCGPath(in rect: CGRect, radius rawRadius: CGFloat) -> CGPath {
@@ -257,6 +257,16 @@ private final class ToolbarIconButton: NSButton {
     var isPrimaryAccentPill = false {
         didSet { needsDisplay = true; updateAppearance() }
     }
+    var explicitAccessibilityLabel: String?
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityLabel() -> String? {
+        if let base = explicitAccessibilityLabel ?? toolTip, !base.isEmpty {
+            return isSelectedTool ? "\(base)（已选中）" : base
+        }
+        return "工具栏按钮"
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -352,10 +362,29 @@ final class ToolbarPillSegmentedControl: NSControl {
     var selectedSegment: Int {
         didSet { needsDisplay = true }
     }
+    var accessibilityGroupTitle: String = "工具模式"
     private var hoveredSegment: Int?
     private var trackingAreaRef: NSTrackingArea?
 
     override var isFlipped: Bool { true }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityLabel() -> String? {
+        let current = items.indices.contains(selectedSegment) ? items[selectedSegment] : ""
+        return "\(accessibilityGroupTitle)：\(items.joined(separator: " / "))（当前：\(current)）"
+    }
+    override func accessibilityValue() -> Any? {
+        items.indices.contains(selectedSegment) ? items[selectedSegment] : nil
+    }
+    override func accessibilityPerformPress() -> Bool {
+        guard isEnabled, !items.isEmpty else { return false }
+        selectedSegment = (selectedSegment + 1) % items.count
+        if let action {
+            sendAction(action, to: target)
+        }
+        return true
+    }
 
     init(items: [String], selected: Int, frame: NSRect, target: AnyObject?, action: Selector?) {
         self.items = items
@@ -525,6 +554,21 @@ private final class ToolbarPillButton: NSButton {
 
     override var isFlipped: Bool { true }
 
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityLabel() -> String? {
+        let base = (toolTip?.isEmpty == false) ? toolTip! : pillLabel
+        if isToggleMode {
+            return "\(base)（\(state == .on ? "已开启" : "未开启")）"
+        }
+        return base
+    }
+    override func accessibilityPerformPress() -> Bool {
+        guard isEnabled else { return false }
+        performClick(nil)
+        return true
+    }
+
     init(title: String, isToggle: Bool, isOn: Bool = false, frame: NSRect, target: AnyObject?, action: Selector?) {
         self.pillLabel = title
         self.isToggleMode = isToggle
@@ -630,15 +674,27 @@ private final class ToolbarPillButton: NSButton {
 
 /// Custom color swatch control with unclipped active drop shadow, crisp white ring,
 /// and boosted Light/Dark contrast rims (`white 0.38` 1.0pt on dark-on-dark black, `black 0.26` 1.0pt on light-on-light white).
-private final class ColorSwatchButton: NSButton {
+final class ColorSwatchButton: NSButton {
     var swatchColor: AnnotationColor = .red {
         didSet { needsDisplay = true }
     }
+    var swatchName: String = "颜色"
     var isActiveSwatch: Bool = false {
         didSet { needsDisplay = true }
     }
     private var isHovered = false
     private var trackingAreaRef: NSTrackingArea?
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityLabel() -> String? {
+        isActiveSwatch ? "颜色：\(swatchName)（已选中）" : "颜色：\(swatchName)"
+    }
+    override func accessibilityPerformPress() -> Bool {
+        guard isEnabled else { return false }
+        performClick(nil)
+        return true
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -733,15 +789,28 @@ private final class ColorSwatchButton: NSButton {
 }
 
 /// Visual stroke-width dot selector (CleanShot X / PixPin style).
-private final class StrokeWidthDotButton: NSButton {
+final class StrokeWidthDotButton: NSButton {
     var dotDiameter: CGFloat = 5.0 {
         didSet { needsDisplay = true }
     }
+    var presetAccessibilityLabel: String?
     var isActivePreset: Bool = false {
         didSet { needsDisplay = true }
     }
     private var isHovered = false
     private var trackingAreaRef: NSTrackingArea?
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityLabel() -> String? {
+        let base = presetAccessibilityLabel ?? toolTip ?? "线条粗细"
+        return isActivePreset ? "\(base)（已选中）" : base
+    }
+    override func accessibilityPerformPress() -> Bool {
+        guard isEnabled else { return false }
+        performClick(nil)
+        return true
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -926,13 +995,13 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
 
         var tooltip: String {
             switch self {
-            case .select: return "选择与移动 (V) · 点击选中标注 · 双击文字重编辑 · ⌘D 复制 · ⌫ 删除"
+            case .select: return "选择与移动 (V) · 点击选中标注 · 方向键微移 · ⌘[/] 调层级 · 双击文字重编辑 · ⌘D 复制 · ⌫ 删除"
             case .shape: return "矩形 (R) / 椭圆 (O) · 按住 ⇧ 正方/正圆"
             case .spotlight: return "聚光灯 / 高亮 (S)"
             case .arrow: return "箭头 (A) / 直线 (L) / 折线 (⇧L) · 按住 ⇧ 45° 吸附"
             case .brush: return "画笔 (B) / 荧光笔 (H)"
             case .magnifier: return "放大镜 (M)"
-            case .text: return "文字 (T) / 水印"
+            case .text: return "文字 (T) / 水印 (W)"
             case .serial: return "序号标记 (N)"
             case .mosaic: return "马赛克 / 模糊 / 智能文字打码 (X)"
             case .eraser: return "橡皮擦 (E)"
@@ -1230,6 +1299,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
                     abs(activeColor.green - swatch.green) < 0.04 &&
                     abs(activeColor.blue - swatch.blue) < 0.04
                 if Self.swatchTooltips.indices.contains(idx) {
+                    btn.swatchName = Self.swatchTooltips[idx]
                     btn.toolTip = Self.swatchTooltips[idx]
                 }
                 btn.tag = idx
@@ -1265,6 +1335,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
                 btn.dotDiameter = dotDiameters.indices.contains(i) ? dotDiameters[i] : 6.0
                 btn.isActivePreset = (i == closestIdx)
                 let labelName = labels.indices.contains(i) ? labels[i] : "粗细"
+                btn.presetAccessibilityLabel = "线条粗细：\(labelName) \(Int(presets[i]))pt"
                 btn.toolTip = "\(labelName) (\(Int(presets[i]))pt) · 按 [ / ] 微调"
                 btn.tag = i
                 btn.target = self
@@ -1333,6 +1404,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
             let slider = NSSlider(value: value, minValue: min, maxValue: max, target: self, action: action)
             slider.controlSize = .small
             slider.isContinuous = true
+            slider.setAccessibilityLabel("\(label)调节滑块")
             slider.frame = CGRect(x: x, y: (secondaryHeight - 16) * 0.5, width: width, height: 16)
             host.addSubview(slider)
             x += width + 6
@@ -1499,6 +1571,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
             tf.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
             tf.textColor = .labelColor
             tf.placeholderString = "水印文字"
+            tf.setAccessibilityLabel("水印文字输入框")
             tf.stringValue = delegate.document.watermark?.text ?? style.watermarkText
             tf.delegate = self
             tfBox.addSubview(tf)
