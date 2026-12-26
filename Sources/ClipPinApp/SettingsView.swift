@@ -805,7 +805,7 @@ private struct ClipboardStorageSettingsTab: View {
                         } label: {
                             Label(
                                 viewModel.showManualBundleIDField ? "隐藏手动输入 Bundle ID" : "手动输入 Bundle ID…",
-                                systemImage: "character.cursor.ibeam"
+                                systemImage: "pencil.and.ellipsis.rectangle"
                             )
                         }
                     } label: {
@@ -1516,8 +1516,8 @@ private struct MacOSSwitchToggleStyle: ToggleStyle {
                         configuration.isOn
                             ? Color.accentColor
                             : (colorScheme == .dark
-                                ? Color.white.opacity(0.18)
-                                : Color.black.opacity(0.12))
+                                ? Color.white.opacity(0.20)
+                                : Color.black.opacity(0.17))
                     )
                     .overlay(
                         Capsule(style: .continuous)
@@ -1525,16 +1525,28 @@ private struct MacOSSwitchToggleStyle: ToggleStyle {
                                 configuration.isOn
                                     ? Color.white.opacity(0.14)
                                     : (colorScheme == .dark
-                                        ? Color.white.opacity(0.10)
-                                        : Color.black.opacity(0.08)),
-                                lineWidth: 0.5
+                                        ? Color.white.opacity(0.12)
+                                        : Color.black.opacity(0.13)),
+                                lineWidth: 0.6
                             )
                     )
                     .frame(width: 32, height: 18.5)
 
                 Circle()
                     .fill(Color.white)
-                    .shadow(color: .black.opacity(0.22), radius: 1.2, x: 0, y: 0.8)
+                    .overlay(
+                        Circle()
+                            .stroke(
+                                Color.black.opacity(configuration.isOn ? 0.08 : 0.15),
+                                lineWidth: 0.5
+                            )
+                    )
+                    .shadow(
+                        color: .black.opacity(colorScheme == .dark ? 0.28 : 0.20),
+                        radius: 1.25,
+                        x: 0,
+                        y: 0.8
+                    )
                     .frame(width: 15.5, height: 15.5)
                     .padding(.horizontal, 1.5)
             }
