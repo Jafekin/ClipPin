@@ -159,6 +159,30 @@ public enum PinShowcaseRenderer {
             }
         }
 
+        // 8. Image Pin with Interactive OCRHighlightButton Boxes (Over Dark & Light Image Regions) + HUD Toast (Light & Dark)
+        if let ocrShowcase = makeShowcaseOCRDualZoneCard(dpiScale: dpiScale) {
+            let ctrl = makeIsolatedController(
+                payload: .image(
+                    baseImage: ocrShowcase.image,
+                    dpiScale: dpiScale,
+                    document: AnnotationDocument(),
+                    storedImageRelPath: nil
+                ),
+                frame: CGRect(x: 160, y: 160, width: ocrShowcase.logicalSize.width, height: ocrShowcase.logicalSize.height)
+            )
+            ctrl.setShowcaseOCRHighlights(
+                blocks: ocrShowcase.blocks,
+                hoveredBlockIndex: 1,
+                hudMessage: "识别完成：点击高亮框可复制"
+            )
+            for theme in themes {
+                let url = outputDirectory.appendingPathComponent("pin_ocr_highlights_\(theme.suffix).png")
+                try exportPanelPNG(ctrl.panel, appearanceName: theme.appearanceName, scale: dpiScale, to: url)
+                exportedURLs.append(url)
+            }
+            ctrl.close(pushToClosedStack: false)
+        }
+
         return exportedURLs
     }
 
@@ -398,6 +422,127 @@ public enum PinShowcaseRenderer {
 
         NSGraphicsContext.restoreGraphicsState()
         return ctx.makeImage()
+    }
+
+    private static func makeShowcaseOCRDualZoneCard(
+        dpiScale: CGFloat
+    ) -> (image: CGImage, logicalSize: CGSize, blocks: [RecognizedTextBlock])? {
+        let logicalW: CGFloat = 380.0
+        let logicalH: CGFloat = 240.0
+        let pxW = Int(logicalW * dpiScale)
+        let pxH = Int(logicalH * dpiScale)
+        let cs = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+
+        guard let ctx = CGContext(
+            data: nil,
+            width: pxW,
+            height: pxH,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+
+        ctx.scaleBy(x: dpiScale, y: dpiScale)
+
+        // 1. Dark upper banner & outer frame (tests OCRHighlightButton & HUD contrast over DARK pixels)
+        let darkGradColors = [
+            CGColor(srgbRed: 0.06, green: 0.10, blue: 0.19, alpha: 1.0),
+            CGColor(srgbRed: 0.10, green: 0.19, blue: 0.32, alpha: 1.0)
+        ] as CFArray
+        if let grad = CGGradient(colorsSpace: cs, colors: darkGradColors, locations: [0.0, 1.0]) {
+            ctx.drawLinearGradient(
+                grad,
+                start: CGPoint(x: 0, y: logicalH),
+                end: CGPoint(x: logicalW, y: 0),
+                options: []
+            )
+        }
+
+        ctx.setStrokeColor(red: 1, green: 1, blue: 1, alpha: 0.045)
+        ctx.setLineWidth(1)
+        for x in stride(from: 24, to: logicalW, by: 24) {
+            ctx.move(to: CGPoint(x: x, y: 126))
+            ctx.addLine(to: CGPoint(x: x, y: logicalH))
+        }
+        ctx.strokePath()
+
+        // 2. Bright crisp paper-white document card in lower region (tests OCRHighlightButton contrast over LIGHT pixels)
+        let paperRect = CGRect(x: 14, y: 18, width: logicalW - 28, height: 112)
+        let paperPath = PinUtilities.continuousRoundedPath(in: paperRect, radius: 9.0)
+        ctx.saveGState()
+        ctx.addPath(paperPath)
+        ctx.setFillColor(CGColor(srgbRed: 0.975, green: 0.982, blue: 0.995, alpha: 1.0))
+        ctx.fillPath()
+        ctx.addPath(paperPath)
+        ctx.setLineWidth(0.75)
+        ctx.setStrokeColor(CGColor(srgbRed: 0.78, green: 0.83, blue: 0.90, alpha: 0.90))
+        ctx.strokePath()
+        ctx.restoreGState()
+
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+
+        // Subtle eyebrow on top-left (kept left of top-right hover action strip)
+        let eyebrowAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: 10.0, weight: .semibold),
+            .foregroundColor: NSColor(srgbRed: 0.56, green: 0.80, blue: 1.0, alpha: 0.86)
+        ]
+        ("VISION LIVE TEXT · @2X" as NSString).draw(at: NSPoint(x: 20, y: 210), withAttributes: eyebrowAttrs)
+
+        var blocks: [RecognizedTextBlock] = []
+
+        func drawTrackedLine(
+            _ text: String,
+            at origin: NSPoint,
+            font: NSFont,
+            color: NSColor
+        ) {
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: color
+            ]
+            let ns = text as NSString
+            ns.draw(at: origin, withAttributes: attrs)
+            let sz = ns.size(withAttributes: attrs)
+            let normRect = CGRect(
+                x: origin.x / logicalW,
+                y: (origin.y + 1.0) / logicalH,
+                width: ceil(sz.width) / logicalW,
+                height: max(12.0, ceil(sz.height) - 2.0) / logicalH
+            )
+            blocks.append(RecognizedTextBlock(text: text, normalizedRect: normRect))
+        }
+
+        // Block 0: White headline over DARK navy region (well below top-right hover strip y=205..233)
+        drawTrackedLine(
+            "ClipPin @2x 离线文字识别",
+            at: NSPoint(x: 22, y: 158),
+            font: NSFont.systemFont(ofSize: 18.0, weight: .bold),
+            color: .white
+        )
+
+        // Block 1: Dark slate ink over BRIGHT paper-white card (rendered in HOVERED state in showcase!)
+        drawTrackedLine(
+            "点击图中高亮框即可分段复制文字",
+            at: NSPoint(x: 28, y: 92),
+            font: NSFont.systemFont(ofSize: 13.5, weight: .semibold),
+            color: NSColor(srgbRed: 0.08, green: 0.12, blue: 0.20, alpha: 1.0)
+        )
+
+        // Block 2: Secondary dark ink over BRIGHT paper-white card (rendered in IDLE state, well above HUD y=10..34)
+        drawTrackedLine(
+            "常驻内存 < 35 MB · 纯原生零外部依赖",
+            at: NSPoint(x: 28, y: 58),
+            font: NSFont.systemFont(ofSize: 12.0, weight: .medium),
+            color: NSColor(srgbRed: 0.24, green: 0.30, blue: 0.40, alpha: 1.0)
+        )
+
+        NSGraphicsContext.restoreGraphicsState()
+        guard let cgImg = ctx.makeImage() else { return nil }
+        return (cgImg, CGSize(width: logicalW, height: logicalH), blocks)
     }
 
     private static func makeShowcaseAnnotationDocument() -> AnnotationDocument {
