@@ -330,4 +330,118 @@ enum ClipboardFormatting {
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
+
+    // MARK: - Spotlight Search Substring Highlighting
+
+    static func searchWindowedPreview(
+        _ fullSingleLine: String,
+        query: String,
+        visibleLeadThreshold: Int = 18,
+        leadContextChars: Int = 10
+    ) -> String {
+        guard let firstMatch = highlightRanges(in: fullSingleLine, query: query).first,
+              let swiftRange = Range(firstMatch, in: fullSingleLine) else {
+            return fullSingleLine
+        }
+        let charsBefore = fullSingleLine.distance(from: fullSingleLine.startIndex, to: swiftRange.lowerBound)
+        guard charsBefore > visibleLeadThreshold else {
+            return fullSingleLine
+        }
+        let sliceStart = fullSingleLine.index(
+            swiftRange.lowerBound,
+            offsetBy: -min(leadContextChars, charsBefore)
+        )
+        let tail = String(fullSingleLine[sliceStart...]).drop(while: { $0 == " " })
+        return "…\(tail)"
+    }
+
+    static func highlightRanges(in text: String, query: String) -> [NSRange] {
+        let trimmed = collapseWhitespace(query)
+        guard !trimmed.isEmpty, !text.isEmpty else { return [] }
+
+        let nsText = text as NSString
+        let fullLen = nsText.length
+        guard fullLen > 0 else { return [] }
+
+        var ranges: [NSRange] = []
+        var searchStart = 0
+        while searchStart < fullLen {
+            let remaining = NSRange(location: searchStart, length: fullLen - searchStart)
+            let found = nsText.range(
+                of: trimmed,
+                options: [.caseInsensitive, .diacriticInsensitive],
+                range: remaining
+            )
+            guard found.location != NSNotFound, found.length > 0 else {
+                break
+            }
+            ranges.append(found)
+            searchStart = NSMaxRange(found)
+        }
+        return ranges
+    }
+
+    static func makeHighlightedRowAttributedString(
+        text: String,
+        query: String,
+        pointSize: CGFloat,
+        isMonospaced: Bool,
+        baseWeight: NSFont.Weight,
+        lineBreakMode: NSLineBreakMode,
+        baseUnselectedColor: NSColor,
+        isSelected: Bool,
+        isDark: Bool
+    ) -> NSAttributedString? {
+        let ranges = highlightRanges(in: text, query: query)
+        guard !ranges.isEmpty else { return nil }
+
+        let baseFont: NSFont = isMonospaced
+            ? NSFont.monospacedSystemFont(ofSize: pointSize, weight: baseWeight)
+            : NSFont.systemFont(ofSize: pointSize, weight: baseWeight)
+        let matchWeight: NSFont.Weight = isSelected ? .bold : .semibold
+        let matchFont: NSFont = isMonospaced
+            ? NSFont.monospacedSystemFont(ofSize: pointSize, weight: matchWeight)
+            : NSFont.systemFont(ofSize: pointSize, weight: matchWeight)
+
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = lineBreakMode
+
+        let baseColor: NSColor = isSelected
+            ? NSColor.white.withAlphaComponent(0.88)
+            : baseUnselectedColor
+
+        let result = NSMutableAttributedString(
+            string: text,
+            attributes: [
+                .font: baseFont,
+                .foregroundColor: baseColor,
+                .paragraphStyle: paragraph,
+            ]
+        )
+
+        let matchForeground: NSColor
+        let matchBackground: NSColor
+        if isSelected {
+            matchForeground = .white
+            matchBackground = NSColor.white.withAlphaComponent(0.26)
+        } else if isDark {
+            matchForeground = NSColor(srgbRed: 0.44, green: 0.76, blue: 1.0, alpha: 1.0)
+            matchBackground = NSColor.controlAccentColor.withAlphaComponent(0.24)
+        } else {
+            matchForeground = .controlAccentColor
+            matchBackground = NSColor.controlAccentColor.withAlphaComponent(0.14)
+        }
+
+        for range in ranges {
+            result.addAttributes(
+                [
+                    .font: matchFont,
+                    .foregroundColor: matchForeground,
+                    .backgroundColor: matchBackground,
+                ],
+                range: range
+            )
+        }
+        return result
+    }
 }

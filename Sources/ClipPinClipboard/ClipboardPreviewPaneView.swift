@@ -40,6 +40,7 @@ final class ClipboardPreviewPaneView: NSView {
     private var isCodeStyledText = false
     private var activeCodeSourceText: String?
     private var activeCodeLanguageBadge: String?
+    private var activeSearchQuery: String = ""
 
     // 2) Image + OCR preview
     private let imagePreviewContainer = NSView()
@@ -898,9 +899,13 @@ final class ClipboardPreviewPaneView: NSView {
             if isCodeStyledText,
                let codeSource = activeCodeSourceText,
                let badge = activeCodeLanguageBadge {
-                let highlighted = ClipboardSyntaxHighlighter.formatCodeAttributedString(
-                    codeSource,
-                    languageBadge: badge,
+                let highlighted = Self.applyCodeSearchHighlights(
+                    to: ClipboardSyntaxHighlighter.formatCodeAttributedString(
+                        codeSource,
+                        languageBadge: badge,
+                        isDark: isDark
+                    ),
+                    query: activeSearchQuery,
                     isDark: isDark
                 )
                 textView.textStorage?.setAttributedString(highlighted)
@@ -946,6 +951,7 @@ final class ClipboardPreviewPaneView: NSView {
     func update(
         record: ClipboardItemRecord?,
         semantic: ClipboardSemanticContent?,
+        searchQuery: String = "",
         fullImage: NSImage?,
         filePreviewImage: NSImage?,
         appIcon: NSImage?,
@@ -957,6 +963,7 @@ final class ClipboardPreviewPaneView: NSView {
         }
 
         hideAllContentContainers()
+        activeSearchQuery = searchQuery
         setActionButtonsEnabled(true)
 
         // Header badge & summary
@@ -1008,7 +1015,17 @@ final class ClipboardPreviewPaneView: NSView {
                 contextualActionPill.isHidden = false
 
                 ocrBox.isHidden = false
-                ocrTextView.string = ocr
+                performWithEffectiveAppearance { isDark in
+                    ocrTextView.textStorage?.setAttributedString(
+                        Self.makePreviewHighlightedText(
+                            ocr,
+                            query: searchQuery,
+                            font: NSFont.systemFont(ofSize: 11.5, weight: .regular),
+                            lineSpacing: 2.5,
+                            isDark: isDark
+                        )
+                    )
+                }
                 ocrScrollView.contentView.scroll(to: .zero)
                 ocrScrollView.reflectScrolledClipView(ocrScrollView.contentView)
                 imageStageBottomToContainerConstraint.isActive = false
@@ -1129,9 +1146,13 @@ final class ClipboardPreviewPaneView: NSView {
                 textView.textContainerInset = NSSize(width: 12, height: 10)
                 performWithEffectiveAppearance { isDark in
                     updateTextContainerAppearance(isDark: isDark)
-                    let highlighted = ClipboardSyntaxHighlighter.formatCodeAttributedString(
-                        rawText,
-                        languageBadge: languageBadge,
+                    let highlighted = Self.applyCodeSearchHighlights(
+                        to: ClipboardSyntaxHighlighter.formatCodeAttributedString(
+                            rawText,
+                            languageBadge: languageBadge,
+                            isDark: isDark
+                        ),
+                        query: searchQuery,
                         isDark: isDark
                     )
                     textView.textStorage?.setAttributedString(highlighted)
@@ -1143,22 +1164,63 @@ final class ClipboardPreviewPaneView: NSView {
                 textView.textContainerInset = NSSize(width: 2, height: 6)
                 performWithEffectiveAppearance { isDark in
                     updateTextContainerAppearance(isDark: isDark)
+                    textView.textStorage?.setAttributedString(
+                        Self.makePreviewHighlightedText(
+                            rawText,
+                            query: searchQuery,
+                            font: NSFont.systemFont(ofSize: 13.5, weight: .regular),
+                            lineSpacing: 4.5,
+                            isDark: isDark
+                        )
+                    )
                 }
-                let paragraph = NSMutableParagraphStyle()
-                paragraph.lineSpacing = 4.5
-                let attrs: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.systemFont(ofSize: 13.5, weight: .regular),
-                    .foregroundColor: NSColor.labelColor,
-                    .paragraphStyle: paragraph,
-                ]
-                textView.textStorage?.setAttributedString(
-                    NSAttributedString(string: rawText, attributes: attrs)
-                )
             }
 
             textScrollView.contentView.scroll(to: .zero)
             textScrollView.reflectScrolledClipView(textScrollView.contentView)
         }
+    }
+
+    private static func applyCodeSearchHighlights(
+        to attributed: NSAttributedString,
+        query: String,
+        isDark: Bool
+    ) -> NSAttributedString {
+        let ranges = ClipboardFormatting.highlightRanges(in: attributed.string, query: query)
+        guard !ranges.isEmpty else { return attributed }
+        let mutable = NSMutableAttributedString(attributedString: attributed)
+        let bg = NSColor.controlAccentColor.withAlphaComponent(isDark ? 0.32 : 0.17)
+        for r in ranges {
+            mutable.addAttribute(.backgroundColor, value: bg, range: r)
+        }
+        return mutable
+    }
+
+    private static func makePreviewHighlightedText(
+        _ text: String,
+        query: String,
+        font: NSFont,
+        lineSpacing: CGFloat,
+        isDark: Bool
+    ) -> NSAttributedString {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = lineSpacing
+        let attr = NSMutableAttributedString(
+            string: text,
+            attributes: [
+                .font: font,
+                .foregroundColor: NSColor.labelColor,
+                .paragraphStyle: paragraph,
+            ]
+        )
+        let ranges = ClipboardFormatting.highlightRanges(in: text, query: query)
+        if !ranges.isEmpty {
+            let bg = NSColor.controlAccentColor.withAlphaComponent(isDark ? 0.28 : 0.16)
+            for r in ranges {
+                attr.addAttribute(.backgroundColor, value: bg, range: r)
+            }
+        }
+        return attr
     }
 
     private static func insertURLSoftBreaks(_ rawURL: String) -> String {
@@ -1209,6 +1271,7 @@ final class ClipboardPreviewPaneView: NSView {
         contextualActionHandler = nil
         activeCodeSourceText = nil
         activeCodeLanguageBadge = nil
+        activeSearchQuery = ""
     }
 
     func showEmpty(message: String) {
