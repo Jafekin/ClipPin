@@ -1299,7 +1299,7 @@ final class ClipboardRowCellView: NSTableCellView {
             textClusterStack.leadingAnchor.constraint(equalTo: leadingContainer.trailingAnchor, constant: 8),
             textClusterStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingClusterStack.leadingAnchor, constant: -10),
             textClusterStack.centerYAnchor.constraint(equalTo: centerYAnchor),
-            inlineSubtitlePill.widthAnchor.constraint(lessThanOrEqualToConstant: 132),
+            inlineSubtitlePill.widthAnchor.constraint(lessThanOrEqualToConstant: 184),
 
             // Image row container
             imageRowContainer.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
@@ -1424,6 +1424,52 @@ final class ClipboardRowCellView: NSTableCellView {
             titleLabel.lineBreakMode = .byTruncatingTail
             currentTitleText = color.rawText
             currentInlineSubtitleText = color.compactRGBBadge
+            inlineSubtitlePill.isHidden = false
+
+        case .timestamp(let ts):
+            imageRowContainer.isHidden = true
+            thumbnailImageView.image = nil
+            leadingContainer.isHidden = false
+            textClusterStack.isHidden = false
+
+            colorSwatchView.isHidden = true
+            leadingIconView.isHidden = false
+            let clockConfig = NSImage.SymbolConfiguration(pointSize: 12.5, weight: .medium)
+            leadingIconView.image = NSImage(systemSymbolName: "clock", accessibilityDescription: "时间戳")?
+                .withSymbolConfiguration(clockConfig)
+            leadingIconIsTemplate = true
+            leadingIconUsesAccentWhenUnselected = true
+
+            currentTitlePointSize = 12.5
+            currentTitleIsMonospaced = true
+            currentTitleBaseWeight = .medium
+            titleLabel.lineBreakMode = .byTruncatingTail
+            currentTitleText = ts.rawText
+            currentInlineSubtitleText = ts.localFormattedString
+            inlineSubtitlePill.isHidden = false
+
+        case .jwt(let jwt):
+            imageRowContainer.isHidden = true
+            thumbnailImageView.image = nil
+            leadingContainer.isHidden = false
+            textClusterStack.isHidden = false
+
+            colorSwatchView.isHidden = true
+            leadingIconView.isHidden = false
+            let keyConfig = NSImage.SymbolConfiguration(pointSize: 11.5, weight: .medium)
+            leadingIconView.image = (
+                NSImage(systemSymbolName: "key.horizontal", accessibilityDescription: "JWT 令牌")
+                ?? NSImage(systemSymbolName: "key", accessibilityDescription: "JWT 令牌")
+            )?.withSymbolConfiguration(keyConfig)
+            leadingIconIsTemplate = true
+            leadingIconUsesAccentWhenUnselected = true
+
+            currentTitlePointSize = 12.5
+            currentTitleIsMonospaced = true
+            currentTitleBaseWeight = .regular
+            titleLabel.lineBreakMode = .byTruncatingMiddle
+            currentTitleText = jwt.rawText
+            currentInlineSubtitleText = jwt.compactRowSubtitle()
             inlineSubtitlePill.isHidden = false
 
         case .file:

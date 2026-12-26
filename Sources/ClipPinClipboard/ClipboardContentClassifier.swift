@@ -226,6 +226,85 @@ struct ClipboardURLSummary: Equatable {
     let isSecureHTTPS: Bool
 }
 
+struct ClipboardParsedTimestamp: Equatable {
+    let rawText: String
+    let isMilliseconds: Bool
+    let epochSeconds: Int64
+    let epochMilliseconds: Int64
+    let date: Date
+    let localFormattedString: String
+    let utcISO8601String: String
+    let localTimeZoneBadge: String
+
+    func relativeDescription(relativeTo now: Date = Date()) -> String {
+        ClipboardTimestampParser.formatRelativeOffset(from: now, to: date)
+    }
+}
+
+struct ClipboardParsedJWT: Equatable {
+    enum ExpirationState: Equatable {
+        case valid(Date)
+        case expired(Date)
+        case none
+    }
+
+    let rawText: String
+    let headerPrettyJSON: String
+    let payloadPrettyJSON: String
+    let combinedDecodedJSON: String
+    let algorithm: String?
+    let tokenType: String?
+    let subject: String?
+    let issuer: String?
+    let issuedAtDate: Date?
+    let expirationDate: Date?
+
+    func expirationState(relativeTo now: Date = Date()) -> ExpirationState {
+        guard let exp = expirationDate else { return .none }
+        return exp > now ? .valid(exp) : .expired(exp)
+    }
+
+    func compactRowSubtitle(relativeTo now: Date = Date()) -> String {
+        let alg = algorithm ?? "JWT"
+        switch expirationState(relativeTo: now) {
+        case .valid:
+            return "\(alg) · 有效"
+        case .expired:
+            return "\(alg) · 已过期"
+        case .none:
+            return alg
+        }
+    }
+
+    func expirationBadgeText(relativeTo now: Date = Date()) -> String {
+        switch expirationState(relativeTo: now) {
+        case .valid(let exp):
+            return "有效 · 至 \(ClipboardTimestampParser.formatShortLocalDateTime(exp))"
+        case .expired(let exp):
+            return "已过期 · \(ClipboardTimestampParser.formatShortLocalDateTime(exp))"
+        case .none:
+            return "未声明 exp 过期时间"
+        }
+    }
+
+    var claimsSummaryTitle: String {
+        var parts: [String] = []
+        if let alg = algorithm, !alg.isEmpty {
+            parts.append("算法 \(alg)")
+        } else {
+            parts.append("JWT 令牌")
+        }
+        if let sub = subject, !sub.isEmpty {
+            parts.append("sub: \(sub)")
+        } else if let iss = issuer, !iss.isEmpty {
+            parts.append("iss: \(iss)")
+        } else if let typ = tokenType, !typ.isEmpty {
+            parts.append("typ: \(typ)")
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
 enum ClipboardTextFlavor: Equatable {
     case prose
     case code(languageBadge: String)
@@ -251,6 +330,8 @@ enum ClipboardSemanticContent: Equatable {
     case image
     case file(ClipboardFileSummary)
     case color(ClipboardParsedColor)
+    case timestamp(ClipboardParsedTimestamp)
+    case jwt(ClipboardParsedJWT)
     case url(ClipboardURLSummary)
     case text(flavor: ClipboardTextFlavor, charCount: Int, lineCount: Int)
 
@@ -267,6 +348,10 @@ enum ClipboardSemanticContent: Equatable {
             return summary.entries.count > 1 ? "文件 (\(summary.entries.count))" : "文件"
         case .color:
             return "颜色"
+        case .timestamp:
+            return "时间戳"
+        case .jwt:
+            return "JWT 令牌"
         case .url:
             return "网页链接"
         case .text(let flavor, _, _):
@@ -282,6 +367,10 @@ enum ClipboardSemanticContent: Equatable {
             return summary.primaryEntry.isDirectory ? "folder.fill" : "doc.fill"
         case .color:
             return "paintpalette.fill"
+        case .timestamp:
+            return "clock"
+        case .jwt:
+            return "key.horizontal"
         case .url(let summary):
             return summary.isSecureHTTPS ? "lock.fill" : "globe"
         case .text(let flavor, _, _):
@@ -315,6 +404,14 @@ enum ClipboardContentClassifier {
 
             if let color = ClipboardColorParser.parse(trimmed) {
                 return .color(color)
+            }
+
+            if let timestamp = ClipboardTimestampParser.parse(trimmed) {
+                return .timestamp(timestamp)
+            }
+
+            if let jwt = ClipboardJWTParser.parse(trimmed) {
+                return .jwt(jwt)
             }
 
             if let urlSummary = parseHTTPURL(trimmed) {
@@ -694,6 +791,223 @@ enum ClipboardJSONFormatter {
         }
 
         return out
+    }
+}
+
+// MARK: - Strict Unix Epoch Timestamp Parser (10-digit s / 13-digit ms, Years 2000...2100)
+
+enum ClipboardTimestampParser {
+    private static let minSeconds: Int64 = 946_684_800         // 2000-01-01T00:00:00Z
+    private static let maxSeconds: Int64 = 4_102_444_800       // 2100-01-01T00:00:00Z
+    private static let minMilliseconds: Int64 = 946_684_800_000
+    private static let maxMilliseconds: Int64 = 4_102_444_800_000
+
+    static func parse(_ trimmed: String) -> ClipboardParsedTimestamp? {
+        guard trimmed.count == 10 || trimmed.count == 13,
+              trimmed.first != "0",
+              trimmed.unicodeScalars.allSatisfy({ $0.value >= 0x30 && $0.value <= 0x39 }),
+              let rawValue = Int64(trimmed) else {
+            return nil
+        }
+
+        let isMillis = (trimmed.count == 13)
+        let seconds: Int64
+        let millis: Int64
+        let date: Date
+
+        if !isMillis, (minSeconds...maxSeconds).contains(rawValue) {
+            seconds = rawValue
+            millis = rawValue * 1_000
+            date = Date(timeIntervalSince1970: TimeInterval(rawValue))
+        } else if isMillis, (minMilliseconds...maxMilliseconds).contains(rawValue) {
+            seconds = rawValue / 1_000
+            millis = rawValue
+            date = Date(timeIntervalSince1970: TimeInterval(rawValue) / 1_000.0)
+        } else {
+            return nil
+        }
+
+        let localFmt = DateFormatter()
+        localFmt.locale = Locale(identifier: "en_US_POSIX")
+        localFmt.timeZone = .current
+        localFmt.dateFormat = isMillis ? "yyyy-MM-dd HH:mm:ss.SSS" : "yyyy-MM-dd HH:mm:ss"
+
+        let utcFmt = DateFormatter()
+        utcFmt.locale = Locale(identifier: "en_US_POSIX")
+        utcFmt.timeZone = TimeZone(secondsFromGMT: 0)
+        utcFmt.dateFormat = isMillis ? "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'" : "yyyy-MM-dd'T'HH:mm:ss'Z'"
+
+        let offsetSec = TimeZone.current.secondsFromGMT(for: date)
+        let sign = offsetSec >= 0 ? "+" : "-"
+        let absOffset = abs(offsetSec)
+        let tzBadge = String(format: "UTC%@%02d:%02d", sign, absOffset / 3600, (absOffset % 3600) / 60)
+
+        return ClipboardParsedTimestamp(
+            rawText: trimmed,
+            isMilliseconds: isMillis,
+            epochSeconds: seconds,
+            epochMilliseconds: millis,
+            date: date,
+            localFormattedString: localFmt.string(from: date),
+            utcISO8601String: utcFmt.string(from: date),
+            localTimeZoneBadge: tzBadge
+        )
+    }
+
+    static func formatShortLocalDateTime(_ date: Date) -> String {
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.timeZone = .current
+        fmt.dateFormat = "yyyy-MM-dd HH:mm"
+        return fmt.string(from: date)
+    }
+
+    static func formatRelativeOffset(from now: Date, to target: Date) -> String {
+        let delta = target.timeIntervalSince(now)
+        let absDelta = abs(delta)
+        if absDelta < 5 {
+            return "刚刚"
+        }
+        let suffix = delta > 0 ? "后" : "前"
+        if absDelta < 60 {
+            return "\(max(1, Int(round(absDelta)))) 秒\(suffix)"
+        }
+        if absDelta < 3600 {
+            return "\(max(1, Int(round(absDelta / 60.0)))) 分钟\(suffix)"
+        }
+        if absDelta < 86400 {
+            return "\(max(1, Int(round(absDelta / 3600.0)))) 小时\(suffix)"
+        }
+        if absDelta < 86400 * 365 {
+            return "\(max(1, Int(round(absDelta / 86400.0)))) 天\(suffix)"
+        }
+        let years = absDelta / (86400.0 * 365.25)
+        if abs(years - round(years)) < 0.08 {
+            return "\(max(1, Int(round(years)))) 年\(suffix)"
+        }
+        return String(format: "%.1f 年%@", years, suffix)
+    }
+}
+
+// MARK: - Offline 3-Part Base64URL JWT Inspector
+
+enum ClipboardJWTParser {
+    static func parse(_ trimmed: String) -> ClipboardParsedJWT? {
+        guard !trimmed.isEmpty, trimmed.count >= 24, trimmed.count <= 16_384 else {
+            return nil
+        }
+
+        let tokenCandidate: String
+        if trimmed.lowercased().hasPrefix("bearer ") {
+            tokenCandidate = String(trimmed.dropFirst(7)).trimmingCharacters(in: .whitespaces)
+        } else {
+            tokenCandidate = trimmed
+        }
+
+        guard tokenCandidate.hasPrefix("eyJ"),
+              !tokenCandidate.contains(where: { $0.isWhitespace || $0.isNewline }) else {
+            return nil
+        }
+
+        let segments = tokenCandidate.split(separator: ".", omittingEmptySubsequences: false)
+        guard segments.count == 3 else { return nil }
+
+        let headerSeg = String(segments[0])
+        let payloadSeg = String(segments[1])
+        let signatureSeg = String(segments[2])
+
+        guard headerSeg.hasPrefix("eyJ"),
+              payloadSeg.count >= 4,
+              isBase64URLSegment(headerSeg),
+              isBase64URLSegment(payloadSeg),
+              (signatureSeg.isEmpty || isBase64URLSegment(signatureSeg)),
+              let headerData = decodeBase64URL(headerSeg),
+              let payloadData = decodeBase64URL(payloadSeg),
+              let headerRawStr = String(data: headerData, encoding: .utf8),
+              let payloadRawStr = String(data: payloadData, encoding: .utf8),
+              let headerObj = (try? JSONSerialization.jsonObject(with: headerData, options: [])) as? [String: Any],
+              let payloadObj = (try? JSONSerialization.jsonObject(with: payloadData, options: [])) as? [String: Any],
+              let headerPretty = ClipboardJSONFormatter.inspect(headerRawStr)?.prettyPrinted,
+              let payloadPretty = ClipboardJSONFormatter.inspect(payloadRawStr)?.prettyPrinted else {
+            return nil
+        }
+
+        let indentedHeader = indentMultilineJSON(headerPretty, spaces: 2)
+        let indentedPayload = indentMultilineJSON(payloadPretty, spaces: 2)
+        let combined = """
+        {
+          "header": \(indentedHeader),
+          "payload": \(indentedPayload)
+        }
+        """
+
+        return ClipboardParsedJWT(
+            rawText: trimmed,
+            headerPrettyJSON: headerPretty,
+            payloadPrettyJSON: payloadPretty,
+            combinedDecodedJSON: combined,
+            algorithm: headerObj["alg"] as? String,
+            tokenType: headerObj["typ"] as? String,
+            subject: payloadObj["sub"] as? String,
+            issuer: payloadObj["iss"] as? String,
+            issuedAtDate: numericClaimDate(payloadObj["iat"]),
+            expirationDate: numericClaimDate(payloadObj["exp"])
+        )
+    }
+
+    private static func isBase64URLSegment(_ segment: String) -> Bool {
+        segment.unicodeScalars.allSatisfy { s in
+            let v = s.value
+            return (v >= 0x41 && v <= 0x5A) // A-Z
+                || (v >= 0x61 && v <= 0x7A) // a-z
+                || (v >= 0x30 && v <= 0x39) // 0-9
+                || v == 0x2D                // -
+                || v == 0x5F                // _
+                || v == 0x3D                // =
+        }
+    }
+
+    private static func decodeBase64URL(_ segment: String) -> Data? {
+        var b64 = segment
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        while b64.hasSuffix("=") {
+            b64.removeLast()
+        }
+        let rem = b64.count % 4
+        if rem == 1 {
+            return nil
+        } else if rem == 2 {
+            b64.append("==")
+        } else if rem == 3 {
+            b64.append("=")
+        }
+        return Data(base64Encoded: b64)
+    }
+
+    private static func numericClaimDate(_ raw: Any?) -> Date? {
+        let numeric: Double?
+        if let num = raw as? NSNumber {
+            // Avoid matching JSON booleans bridged as NSNumber (CFBoolean)
+            if CFGetTypeID(num) == CFBooleanGetTypeID() {
+                return nil
+            }
+            numeric = num.doubleValue
+        } else if let str = raw as? String, let parsed = Double(str) {
+            numeric = parsed
+        } else {
+            numeric = nil
+        }
+        guard let val = numeric, val.isFinite, val > 0 else { return nil }
+        let seconds = val > 100_000_000_000 ? (val / 1_000.0) : val
+        return Date(timeIntervalSince1970: seconds)
+    }
+
+    private static func indentMultilineJSON(_ json: String, spaces: Int) -> String {
+        let pad = String(repeating: " ", count: spaces)
+        let lines = json.components(separatedBy: "\n")
+        guard lines.count > 1 else { return json }
+        return ([lines[0]] + lines.dropFirst().map { pad + $0 }).joined(separator: "\n")
     }
 }
 

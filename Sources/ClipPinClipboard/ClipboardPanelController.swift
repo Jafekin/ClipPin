@@ -1020,7 +1020,7 @@ public final class ClipboardPanelController: NSObject {
                 return "txt"
             }
 
-        case .url, .color:
+        case .url, .color, .timestamp, .jwt:
             return "txt"
 
         case .image:
@@ -1326,6 +1326,12 @@ public final class ClipboardPanelController: NSObject {
         case .url(let urlSummary):
             openURLInBrowser(urlSummary.url)
             return true
+        case .timestamp(let ts):
+            copyTransformedJSON(ts.localFormattedString, toastMessage: "已复制本地时间")
+            return true
+        case .jwt(let jwt):
+            copyTransformedJSON(jwt.combinedDecodedJSON, toastMessage: "已复制解码 JSON")
+            return true
         case .text(let flavor, _, _):
             if case .code(let badge) = flavor,
                badge == "JSON",
@@ -1575,6 +1581,31 @@ public final class ClipboardPanelController: NSObject {
                 modifiers: []
             ))
 
+        case .timestamp(let ts):
+            menu.addItem(makeContextMenuItem(
+                title: "复制本地时间 (\(ts.localFormattedString))",
+                symbolName: "clock",
+                action: #selector(handleContextMenuCopyTimestampLocal),
+                keyEquivalent: "\r",
+                modifiers: [.command]
+            ))
+            menu.addItem(makeContextMenuItem(
+                title: "复制 ISO 8601",
+                symbolName: "globe",
+                action: #selector(handleContextMenuCopyTimestampISO),
+                keyEquivalent: "",
+                modifiers: []
+            ))
+
+        case .jwt:
+            menu.addItem(makeContextMenuItem(
+                title: "复制解码 JSON",
+                symbolName: "curlybraces",
+                action: #selector(handleContextMenuCopyDecodedJWT),
+                keyEquivalent: "\r",
+                modifiers: [.command]
+            ))
+
         case .image:
             let ocr = record.ocrText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if !ocr.isEmpty {
@@ -1700,6 +1731,24 @@ public final class ClipboardPanelController: NSObject {
         guard let record = contextMenuRecord,
               case .color(let color) = semanticContent(for: record) else { return }
         copyLiteralValueToClipboard(color.hexString)
+    }
+
+    @objc private func handleContextMenuCopyTimestampLocal() {
+        guard let record = contextMenuRecord,
+              case .timestamp(let ts) = semanticContent(for: record) else { return }
+        copyTransformedJSON(ts.localFormattedString, toastMessage: "已复制本地时间")
+    }
+
+    @objc private func handleContextMenuCopyTimestampISO() {
+        guard let record = contextMenuRecord,
+              case .timestamp(let ts) = semanticContent(for: record) else { return }
+        copyTransformedJSON(ts.utcISO8601String, toastMessage: "已复制 ISO 8601")
+    }
+
+    @objc private func handleContextMenuCopyDecodedJWT() {
+        guard let record = contextMenuRecord,
+              case .jwt(let jwt) = semanticContent(for: record) else { return }
+        copyTransformedJSON(jwt.combinedDecodedJSON, toastMessage: "已复制解码 JSON")
     }
 
     @objc private func handleContextMenuCopyOCR() {
@@ -2261,6 +2310,16 @@ extension ClipboardPanelController: NSTableViewDataSource, NSTableViewDelegate {
         case .color(let color):
             let item = NSPasteboardItem()
             item.setString(color.rawText, forType: .string)
+            return item
+
+        case .timestamp(let ts):
+            let item = NSPasteboardItem()
+            item.setString(ts.rawText, forType: .string)
+            return item
+
+        case .jwt(let jwt):
+            let item = NSPasteboardItem()
+            item.setString(jwt.rawText, forType: .string)
             return item
 
         case .text:
