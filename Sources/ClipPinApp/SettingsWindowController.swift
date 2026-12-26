@@ -184,10 +184,6 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSW
         if let origin {
             window.setFrameOrigin(origin)
         }
-        if NSApp.activationPolicy() != .regular {
-            NSApp.setActivationPolicy(.regular)
-        }
-        NSApp.applicationIconImage = AppBrandIcon.appIcon
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
         if window.canBecomeMain {
@@ -198,17 +194,11 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSW
 
     func windowWillClose(_ notification: Notification) {
         viewModel.recordingAction = nil
-        if NSApp.activationPolicy() != .accessory {
-            NSApp.setActivationPolicy(.accessory)
-        }
     }
 
-    func closeAndRestoreAccessoryPolicy() {
+    func closeWindowForSnapshot() {
         viewModel.recordingAction = nil
         window?.orderOut(nil)
-        if NSApp.activationPolicy() != .accessory {
-            NSApp.setActivationPolicy(.accessory)
-        }
     }
 
     // MARK: - Tab Selection & Smooth Top-Left Anchored Resize

@@ -194,9 +194,8 @@ enum DemoPreviewHelper {
             )
             try? FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
 
-            NSApp.setActivationPolicy(.regular)
             NSApp.activate(ignoringOtherApps: true)
-            waitUntilAppActive(maxSeconds: 0.6)
+            waitUntilAppActive(maxSeconds: 0.35)
 
             let canUseScreenCapture = CGPreflightScreenCaptureAccess()
             var generatedFiles: [String] = []
@@ -244,8 +243,7 @@ enum DemoPreviewHelper {
                     }
                 }
             }
-            // Close Settings and restore dockless .accessory policy before rendering non-activating HUD panels
-            settingsController.closeAndRestoreAccessoryPolicy()
+            settingsController.closeWindowForSnapshot()
             pumpRunLoop(seconds: 0.06)
 
             let demoRecords = buildRichDemoRecords()
@@ -309,6 +307,44 @@ enum DemoPreviewHelper {
                                 generatedFiles.append(destURL.path)
                             }
                         }
+                    }
+
+                    // Spotlight search highlighting ("OCR") & empty search state ("不存在的关键词_404")
+                    if let root = clipWindow.contentView,
+                       let searchField = findEditableSearchTextField(in: root) {
+                        let searchScenarios: [(baseName: String, query: String)] = [
+                            ("clipboard_search", "OCR"),
+                            ("clipboard_empty", "不存在的关键词_404")
+                        ]
+                        for scenario in searchScenarios {
+                            searchField.stringValue = scenario.query
+                            if let editor = searchField.currentEditor() {
+                                editor.selectedRange = NSRange(
+                                    location: (scenario.query as NSString).length,
+                                    length: 0
+                                )
+                            }
+                            ClipboardPanelController.shared.controlTextDidChange(
+                                Notification(name: NSControl.textDidChangeNotification, object: searchField)
+                            )
+                            pumpRunLoop(seconds: 0.08)
+                            for theme in themes {
+                                let destURL = outputDir.appendingPathComponent("\(scenario.baseName)_\(theme.suffix).png")
+                                if captureWindowSnapshot(
+                                    window: clipWindow,
+                                    appearanceName: theme.appearanceName,
+                                    destinationURL: destURL,
+                                    preferScreenCapture: canUseScreenCapture
+                                ) {
+                                    generatedFiles.append(destURL.path)
+                                }
+                            }
+                        }
+                        searchField.stringValue = ""
+                        ClipboardPanelController.shared.controlTextDidChange(
+                            Notification(name: NSControl.textDidChangeNotification, object: searchField)
+                        )
+                        pumpRunLoop(seconds: 0.04)
                     }
                 }
                 ClipboardPanelController.shared.closePanel()
@@ -599,6 +635,18 @@ enum DemoPreviewHelper {
                 && !NSStringFromClass(type(of: $0)).contains("StatusBar")
                 && $0.frame.width >= 380
         })
+    }
+
+    private static func findEditableSearchTextField(in view: NSView) -> NSTextField? {
+        if let tf = view as? NSTextField, tf.isEditable {
+            return tf
+        }
+        for sub in view.subviews {
+            if let found = findEditableSearchTextField(in: sub) {
+                return found
+            }
+        }
+        return nil
     }
 
     private static func findNewlyVisiblePinWindow(excludingWindowNumbers existing: Set<Int>) -> NSWindow? {
