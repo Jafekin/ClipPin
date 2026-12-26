@@ -33,6 +33,7 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
     private var pinchNormalizedAnchor: CGPoint?
     private var isAnimatingCollapse = false
     private var isRunningOCR = false
+    private var isForwardingKeyToCanvas = false
 
     private let rootView = PinRootContainerView()
     private let rimOverlayView = PinRimOverlayView()
@@ -303,11 +304,46 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
     }
 
     func revealFromHidden() {
+        clampFramesToAvailableScreens()
         panel.orderFrontRegardless()
         panel.invalidateShadow()
         if isAnnotating {
             toolbarPanel?.attach(to: panel)
+            focusAnnotationCanvasIfPossible()
         }
+    }
+
+    /// Clamps both the live `panel.frame` and saved `expandedFrame` (when collapsed into a mini pill)
+    /// inside currently connected `NSScreen.screens` `visibleFrame`s so pins are never stranded off-screen
+    /// after an external monitor unplugs or display resolution changes.
+    func clampFramesToAvailableScreens() {
+        guard !NSScreen.screens.isEmpty else { return }
+
+        let expandedScreen = PinUtilities.bestScreen(for: expandedFrame)
+        let clampedExpandedOrigin = PinUtilities.clampedOrigin(
+            expandedFrame.origin,
+            size: expandedFrame.size,
+            within: expandedScreen.visibleFrame,
+            margin: 6
+        )
+        expandedFrame.origin = clampedExpandedOrigin
+
+        let currentFrame = panel.frame
+        let currentScreen = PinUtilities.bestScreen(for: currentFrame)
+        let clampedCurrentOrigin = PinUtilities.clampedOrigin(
+            currentFrame.origin,
+            size: currentFrame.size,
+            within: currentScreen.visibleFrame,
+            margin: 6
+        )
+        if clampedCurrentOrigin != currentFrame.origin {
+            panel.setFrameOrigin(clampedCurrentOrigin)
+        }
+
+        if isAnnotating, let toolbarPanel {
+            toolbarPanel.reposition(relativeTo: panel.frame)
+        }
+        panel.invalidateShadow()
     }
 
     func close(pushToClosedStack: Bool) {
@@ -721,7 +757,8 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
             )
             let targetFrame = CGRect(origin: clampedOrigin, size: badgeSize)
 
-            if animated && panel.isVisible {
+            let shouldAnimate = animated && !PinUtilities.shouldReduceMotion && panel.isVisible
+            if shouldAnimate {
                 isAnimatingCollapse = true
                 badge.alphaValue = 0.0
                 NSAnimationContext.runAnimationGroup({ ctx in
@@ -778,7 +815,8 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
             }
             textCardView?.isHidden = false
 
-            if animated && panel.isVisible, let badge = miniBadgeView {
+            let shouldAnimate = animated && !PinUtilities.shouldReduceMotion && panel.isVisible
+            if shouldAnimate, let badge = miniBadgeView {
                 isAnimatingCollapse = true
                 imageView?.alphaValue = 0.0
                 textCardView?.alphaValue = 0.0
@@ -828,17 +866,62 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
 
     // MARK: - Keyboard Handling & Micro-Controls
 
-    private var isEditingAnnotationText: Bool {
-        guard isAnnotating else { return false }
-        if let tv = panel.firstResponder as? NSTextView, tv.isEditable {
+    private var hasActiveTextResponder: Bool {
+        if panel.firstResponder is NSText { return true }
+        if toolbarPanel?.firstResponder is NSText { return true }
+        return false
+    }
+
+    private func focusAnnotationCanvasIfPossible() {
+        guard isAnnotating, let canvas = annotationSession?.canvasView else { return }
+        if hasActiveTextResponder { return }
+        if !panel.isKeyWindow {
+            panel.makeKey()
+        }
+        if panel.firstResponder !== canvas {
+            panel.makeFirstResponder(canvas)
+        }
+    }
+
+    private func forwardKeyEquivalentToAnnotationCanvas(_ event: NSEvent) -> Bool {
+        guard isAnnotating, !hasActiveTextResponder, let canvas = annotationSession?.canvasView else {
+            return false
+        }
+        return canvas.performKeyEquivalent(with: event)
+    }
+
+    private func forwardKeyDownToAnnotationCanvas(_ event: NSEvent) -> Bool {
+        guard isAnnotating, !hasActiveTextResponder, !isForwardingKeyToCanvas,
+              let session = annotationSession else {
+            return false
+        }
+        let canvas = session.canvasView
+        isForwardingKeyToCanvas = true
+        defer { isForwardingKeyToCanvas = false }
+
+        if !panel.isKeyWindow {
+            panel.makeKey()
+        }
+        if panel.firstResponder !== canvas {
+            panel.makeFirstResponder(canvas)
+        }
+
+        // Fallback for unmodified `W` -> Watermark tool if canvas doesn't consume it directly
+        let nonShiftMods = event.modifierFlags.intersection([.command, .control, .option])
+        let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        if nonShiftMods.isEmpty && (Int(event.keyCode) == kVK_ANSI_W || chars == "w") {
+            session.activeTool = .watermark
             return true
         }
-        return false
+
+        canvas.keyDown(with: event)
+        return true
     }
 
     private func handleEscape() -> Bool {
         if isAnnotating {
             if annotationSession?.deselectOrStepBack() == true {
+                focusAnnotationCanvasIfPossible()
                 return true
             }
             commitAnnotationAndExit()
@@ -853,7 +936,7 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
     }
 
     private func handleKeyEquivalent(_ event: NSEvent) -> Bool {
-        if isEditingAnnotationText { return false }
+        if hasActiveTextResponder { return false }
 
         let flags = event.modifierFlags.intersection([.command, .option, .shift, .control])
         guard flags.contains(.command) else { return false }
@@ -868,7 +951,10 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
 
         if flags == .command {
             if code == kVK_ANSI_C || key == "c" {
-                if isAnnotating { return false }
+                if isAnnotating {
+                    commitAnnotationAndExit(copyResult: true)
+                    return true
+                }
                 copyPrimaryContent()
                 return true
             }
@@ -902,22 +988,29 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
                 applyZoom(zoomScale / 1.15, anchorScreenPoint: CGPoint(x: panel.frame.midX, y: panel.frame.midY), showFeedback: true)
                 return true
             }
-            if isAnnotating, code == kVK_ANSI_Z || key == "z" {
-                annotationSession?.undo()
-                return true
-            }
-        }
-
-        if flags == [.command, .shift], isAnnotating, (code == kVK_ANSI_Z || key == "z") {
-            annotationSession?.redo()
-            return true
         }
 
         return false
     }
 
     private func handleKeyDownMicroControl(_ event: NSEvent) -> Bool {
-        if isAnnotating || isClickThroughLocked { return false }
+        if isClickThroughLocked { return false }
+
+        if isAnnotating {
+            guard !hasActiveTextResponder, let session = annotationSession else { return false }
+            let nonShiftMods = event.modifierFlags.intersection([.command, .control, .option])
+            let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+            if nonShiftMods.isEmpty && (Int(event.keyCode) == kVK_ANSI_W || chars == "w") {
+                session.activeTool = .watermark
+                focusAnnotationCanvasIfPossible()
+                return true
+            }
+            // If panel.firstResponder somehow drifted off canvasView, restore & forward once without loop.
+            if panel.firstResponder !== session.canvasView {
+                return forwardKeyDownToAnnotationCanvas(event)
+            }
+            return false
+        }
 
         let flags = event.modifierFlags.intersection([.command, .option, .shift, .control])
         let code = Int(event.keyCode)
@@ -1089,9 +1182,24 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
         companion.onShortcut = { [weak self] event in
             self?.handleKeyEquivalent(event) ?? false
         }
+        companion.onForwardKeyEquivalentToCanvas = { [weak self] event in
+            self?.forwardKeyEquivalentToAnnotationCanvas(event) ?? false
+        }
+        companion.onForwardKeyDownToCanvas = { [weak self] event in
+            self?.forwardKeyDownToAnnotationCanvas(event) ?? false
+        }
+        companion.onForwardFlagsChangedToCanvas = { [weak self] event in
+            guard let self, !self.hasActiveTextResponder else { return }
+            self.annotationSession?.canvasView.flagsChanged(with: event)
+        }
+        companion.onRestoreCanvasFocus = { [weak self] in
+            self?.focusAnnotationCanvasIfPossible()
+        }
         toolbarPanel = companion
         panel.makeKeyAndOrderFront(nil)
         companion.attach(to: panel)
+        panel.makeKey()
+        panel.makeFirstResponder(canvas)
 
         updateBorderAndStripState()
         refreshActionStripVisibility()

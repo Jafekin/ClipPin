@@ -33,6 +33,10 @@ enum PinUtilities {
         Swift.max(minValue, Swift.min(maxValue, value))
     }
 
+    static var shouldReduceMotion: Bool {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
     static func formatPercentage(_ value: CGFloat) -> String {
         "\(Int((value * 100).rounded()))%"
     }

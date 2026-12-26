@@ -20,8 +20,34 @@ public final class PinWindowManager: ObservableObject {
 
     private var controllers: [PinPanelController] = []
     private var cascadeIndex: Int = 0
+    private var screenParametersObserver: NSObjectProtocol?
 
-    private init() {}
+    private init() {
+        screenParametersObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.rescuePinsIntoAvailableScreens()
+        }
+    }
+
+    deinit {
+        if let screenParametersObserver {
+            NotificationCenter.default.removeObserver(screenParametersObserver)
+        }
+    }
+
+    /// Rescues all active pins (including collapsed mini-badges and their saved `expandedFrame`s)
+    /// back inside connected `NSScreen.screens` `visibleFrame`s when displays disconnect or reconfigure.
+    public func rescuePinsIntoAvailableScreens() {
+        runOnMain {
+            guard !NSScreen.screens.isEmpty else { return }
+            for controller in self.controllers {
+                controller.clampFramesToAvailableScreens()
+            }
+        }
+    }
 
     // MARK: - Public Creation API
 
