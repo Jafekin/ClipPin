@@ -1140,6 +1140,7 @@ public final class AnnotationRenderer {
         ctx.saveGState()
         ctx.translateBy(x: c.x, y: c.y)
         ctx.scaleBy(x: 1, y: -1)
+        ctx.textMatrix = .identity
         ctx.textPosition = CGPoint(x: -glyphBounds.midX, y: -glyphBounds.midY)
         CTLineDraw(ctLine, ctx)
         ctx.restoreGState()
