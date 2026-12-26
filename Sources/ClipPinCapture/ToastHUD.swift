@@ -1,12 +1,31 @@
 import AppKit
+import QuartzCore
 
-final class ToastHUD {
+public final class ToastHUD {
     private static var activeWindows: [NSPanel] = []
 
-    static func show(message: String, near screenPoint: CGPoint? = nil, duration: TimeInterval = 1.15) {
+    public static func show(
+        message: String,
+        near screenPoint: CGPoint? = nil,
+        duration: TimeInterval = 1.25
+    ) {
+        show(message: message, symbolName: nil, near: screenPoint, duration: duration)
+    }
+
+    public static func show(
+        message: String,
+        symbolName: String?,
+        near screenPoint: CGPoint? = nil,
+        duration: TimeInterval = 1.25
+    ) {
         DispatchQueue.main.async {
+            dismissExistingToastsQuickly()
+
+            let effect = makeToastView(message: message, symbolName: symbolName)
+            let width = effect.frame.width
+            let height = effect.frame.height
             let panel = NSPanel(
-                contentRect: NSRect(x: 0, y: 0, width: 200, height: 34),
+                contentRect: NSRect(x: 0, y: 0, width: width, height: height),
                 styleMask: [.borderless, .nonactivatingPanel],
                 backing: .buffered,
                 defer: false
@@ -15,68 +34,57 @@ final class ToastHUD {
             panel.backgroundColor = .clear
             panel.hasShadow = true
             panel.ignoresMouseEvents = true
-            panel.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 10)
-            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-
-            let effect = NSVisualEffectView()
-            effect.material = .hudWindow
-            effect.state = .active
-            effect.blendingMode = .withinWindow
-            effect.appearance = NSAppearance(named: .darkAqua)
-            effect.wantsLayer = true
-            effect.layer?.cornerRadius = 17
-            effect.layer?.masksToBounds = true
-            effect.layer?.borderWidth = 0.75
-            effect.layer?.borderColor = NSColor(white: 1.0, alpha: 0.16).cgColor
-
-            let label = NSTextField(labelWithString: message)
-            label.font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
-            label.textColor = .white
-            label.lineBreakMode = .byTruncatingMiddle
-            label.translatesAutoresizingMaskIntoConstraints = false
-            effect.addSubview(label)
-
-            NSLayoutConstraint.activate([
-                label.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: 14),
-                label.trailingAnchor.constraint(equalTo: effect.trailingAnchor, constant: -14),
-                label.centerYAnchor.constraint(equalTo: effect.centerYAnchor)
-            ])
-
-            let textSize = label.intrinsicContentSize
-            let width = min(max(textSize.width + 28, 100), 420)
-            let height: CGFloat = 34
-            effect.frame = NSRect(x: 0, y: 0, width: width, height: height)
+            panel.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 12)
+            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
             panel.contentView = effect
 
             let targetPoint = screenPoint ?? NSEvent.mouseLocation
-            let screen = NSScreen.screens.first(where: { $0.frame.contains(targetPoint) }) ?? NSScreen.main
-            let originX: CGFloat
-            let originY: CGFloat
-            if let point = screenPoint, let s = screen {
-                originX = min(max(point.x - width / 2, s.frame.minX + 12), s.frame.maxX - width - 12)
-                originY = min(max(point.y + 24, s.frame.minY + 24), s.frame.maxY - height - 24)
-            } else if let s = screen {
-                originX = s.frame.midX - width / 2
-                originY = s.frame.minY + 96
+            let screen = NSScreen.screens.first(where: { $0.frame.contains(targetPoint) })
+                ?? NSScreen.main
+                ?? NSScreen.screens.first
+
+            let targetOrigin: CGPoint
+            if let s = screen {
+                let safe = CaptureGeometry.safeScreenFrame(for: s)
+                let centeredX = round(safe.midX - width * 0.5)
+                let clampedX = min(max(centeredX, safe.minX + 16), safe.maxX - width - 16)
+                // Clean lower-center macOS HUD capsule placement inside safe visibleFrame
+                // (flips to upper-center if `screenPoint` is near the bottom HUD zone).
+                let lowerY = round(safe.minY + max(56, min(88, safe.height * 0.09)))
+                let upperY = round(safe.maxY - height - 48)
+                if let pt = screenPoint, abs(pt.y - lowerY) < 72 {
+                    targetOrigin = CGPoint(x: clampedX, y: min(max(upperY, safe.minY + 16), safe.maxY - height - 16))
+                } else {
+                    targetOrigin = CGPoint(x: clampedX, y: min(max(lowerY, safe.minY + 16), safe.maxY - height - 16))
+                }
             } else {
-                originX = 400
-                originY = 200
+                targetOrigin = CGPoint(x: 420, y: 140)
             }
 
-            panel.setFrame(NSRect(x: originX, y: originY, width: width, height: height), display: true)
+            let targetFrame = NSRect(x: targetOrigin.x, y: targetOrigin.y, width: width, height: height)
+            let startFrame = targetFrame.offsetBy(dx: 0, dy: -6)
+
+            panel.setFrame(startFrame, display: true)
             panel.alphaValue = 0
             panel.orderFrontRegardless()
+            panel.invalidateShadow()
             activeWindows.append(panel)
 
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.12
-                panel.animator().alphaValue = 1
+                ctx.duration = 0.16
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                panel.animator().alphaValue = 1.0
+                panel.animator().setFrame(targetFrame, display: true)
             }
 
             DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
+                guard activeWindows.contains(where: { $0 === panel }) else { return }
+                let exitFrame = targetFrame.offsetBy(dx: 0, dy: -4)
                 NSAnimationContext.runAnimationGroup({ ctx in
-                    ctx.duration = 0.22
+                    ctx.duration = 0.18
+                    ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
                     panel.animator().alphaValue = 0
+                    panel.animator().setFrame(exitFrame, display: true)
                 }, completionHandler: {
                     panel.orderOut(nil)
                     panel.contentView = nil
@@ -84,5 +92,93 @@ final class ToastHUD {
                 })
             }
         }
+    }
+
+    static func makeToastView(message: String, symbolName: String? = nil) -> NSVisualEffectView {
+        let height: CGFloat = 38
+        let effect = NSVisualEffectView()
+        effect.material = .hudWindow
+        effect.state = .active
+        effect.blendingMode = .behindWindow
+        effect.appearance = NSAppearance(named: .darkAqua)
+        effect.wantsLayer = true
+        effect.layer?.cornerRadius = height * 0.5
+        effect.layer?.cornerCurve = .continuous
+        effect.layer?.masksToBounds = true
+        effect.layer?.borderWidth = 0.75
+        effect.layer?.borderColor = NSColor.white.withAlphaComponent(0.20).cgColor
+
+        let veil = NSView()
+        veil.wantsLayer = true
+        veil.layer?.backgroundColor = NSColor(srgbRed: 0.08, green: 0.09, blue: 0.12, alpha: 0.52).cgColor
+        veil.translatesAutoresizingMaskIntoConstraints = false
+        effect.addSubview(veil)
+
+        let resolved = resolveSymbolAndTint(for: message, overrideSymbol: symbolName)
+        let iconView = NSImageView()
+        let config = NSImage.SymbolConfiguration(pointSize: 14.5, weight: .semibold)
+        iconView.image = NSImage(systemSymbolName: resolved.symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(config)
+        iconView.contentTintColor = resolved.tint
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        effect.addSubview(iconView)
+
+        let label = NSTextField(labelWithString: message)
+        label.font = NSFont.systemFont(ofSize: 13.0, weight: .medium)
+        label.textColor = NSColor(white: 0.97, alpha: 1.0)
+        label.lineBreakMode = .byTruncatingMiddle
+        label.translatesAutoresizingMaskIntoConstraints = false
+        effect.addSubview(label)
+
+        NSLayoutConstraint.activate([
+            veil.topAnchor.constraint(equalTo: effect.topAnchor),
+            veil.bottomAnchor.constraint(equalTo: effect.bottomAnchor),
+            veil.leadingAnchor.constraint(equalTo: effect.leadingAnchor),
+            veil.trailingAnchor.constraint(equalTo: effect.trailingAnchor),
+
+            iconView.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: 14),
+            iconView.centerYAnchor.constraint(equalTo: effect.centerYAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: 17),
+            iconView.heightAnchor.constraint(equalToConstant: 17),
+
+            label.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 8),
+            label.trailingAnchor.constraint(equalTo: effect.trailingAnchor, constant: -16),
+            label.centerYAnchor.constraint(equalTo: effect.centerYAnchor)
+        ])
+
+        let textSize = label.intrinsicContentSize
+        let width = ceil(min(max(14 + 17 + 8 + textSize.width + 16, 128), 460))
+        effect.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        effect.layoutSubtreeIfNeeded()
+        return effect
+    }
+
+    private static func dismissExistingToastsQuickly() {
+        guard !activeWindows.isEmpty else { return }
+        let stale = activeWindows
+        activeWindows.removeAll()
+        for win in stale {
+            win.orderOut(nil)
+            win.contentView = nil
+        }
+    }
+
+    private static func resolveSymbolAndTint(
+        for message: String,
+        overrideSymbol: String?
+    ) -> (symbol: String, tint: NSColor) {
+        if let overrideSymbol, !overrideSymbol.isEmpty {
+            return (overrideSymbol, NSColor(srgbRed: 0.28, green: 0.88, blue: 0.52, alpha: 1.0))
+        }
+        if message.contains("失败") || message.contains("无法") || message.contains("错误") {
+            return ("exclamationmark.triangle.fill", NSColor.systemOrange)
+        }
+        if message.contains("正在") || message.contains("识别") {
+            return ("text.viewfinder", NSColor(srgbRed: 0.42, green: 0.78, blue: 1.0, alpha: 1.0))
+        }
+        if message.contains("已保存") {
+            return ("checkmark.circle.fill", NSColor(srgbRed: 0.28, green: 0.88, blue: 0.52, alpha: 1.0))
+        }
+        return ("checkmark.circle.fill", NSColor(srgbRed: 0.28, green: 0.88, blue: 0.52, alpha: 1.0))
     }
 }
