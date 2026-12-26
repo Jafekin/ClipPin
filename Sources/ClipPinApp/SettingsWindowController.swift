@@ -233,7 +233,8 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate {
             }
         }
 
-        if animated {
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if animated && !reduceMotion {
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.18
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)

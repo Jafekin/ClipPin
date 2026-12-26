@@ -4,6 +4,7 @@ import ClipPinCore
 import SwiftUI
 
 struct ShortcutRecorderView: NSViewRepresentable {
+    var actionTitle: String = "快捷键"
     let combo: KeyCombo
     @Binding var isRecording: Bool
     var conflictReason: String? = nil
@@ -19,7 +20,12 @@ struct ShortcutRecorderView: NSViewRepresentable {
                 }
             }
         }
-        control.update(combo: combo, isRecording: isRecording, conflictReason: conflictReason)
+        control.update(
+            actionTitle: actionTitle,
+            combo: combo,
+            isRecording: isRecording,
+            conflictReason: conflictReason
+        )
         return control
     }
 
@@ -32,7 +38,12 @@ struct ShortcutRecorderView: NSViewRepresentable {
                 }
             }
         }
-        nsView.update(combo: combo, isRecording: isRecording, conflictReason: conflictReason)
+        nsView.update(
+            actionTitle: actionTitle,
+            combo: combo,
+            isRecording: isRecording,
+            conflictReason: conflictReason
+        )
     }
 }
 
@@ -40,6 +51,7 @@ final class ShortcutRecorderControl: NSView {
     var onComboChanged: ((KeyCombo) -> Void)?
     var onRecordingChanged: ((Bool) -> Void)?
 
+    private var actionTitle: String = "快捷键"
     private var currentCombo: KeyCombo = .disabled()
     private var conflictReason: String?
     private var isRecording: Bool = false
@@ -78,10 +90,12 @@ final class ShortcutRecorderControl: NSView {
         stopMonitoring()
     }
 
-    func update(combo: KeyCombo, isRecording: Bool, conflictReason: String?) {
-        let changed = (currentCombo != combo)
+    func update(actionTitle: String, combo: KeyCombo, isRecording: Bool, conflictReason: String?) {
+        let changed = (self.actionTitle != actionTitle)
+            || (currentCombo != combo)
             || (self.isRecording != isRecording)
             || (self.conflictReason != conflictReason)
+        self.actionTitle = actionTitle
         currentCombo = combo
         self.conflictReason = conflictReason
 
@@ -109,6 +123,29 @@ final class ShortcutRecorderControl: NSView {
         } else {
             toolTip = "点击录制新快捷键（Esc 取消，⌫ 或悬停点击 × 停用）"
         }
+    }
+
+    override func isAccessibilityElement() -> Bool {
+        true
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? {
+        .button
+    }
+
+    override func accessibilityLabel() -> String? {
+        let valueText = isRecording
+            ? "正在录制，按下组合键"
+            : (currentCombo.isDisabled ? "未绑定" : currentCombo.displayString)
+        if let reason = conflictReason, !reason.isEmpty {
+            return "\(actionTitle) 快捷键：\(valueText)（冲突：\(reason)）"
+        }
+        return "\(actionTitle) 快捷键：\(valueText)"
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        setRecording(!isRecording)
+        return true
     }
 
     override func updateTrackingAreas() {

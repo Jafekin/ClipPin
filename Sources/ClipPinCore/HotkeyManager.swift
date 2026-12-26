@@ -5,6 +5,10 @@ import Foundation
 
 public final class HotkeyManager: ObservableObject {
     public static let shared = HotkeyManager()
+    public static let monitoredConflictBundleIDs: Set<String> = [
+        "com.depthpicture.PixPin",
+        "org.p0deje.Maccy"
+    ]
 
     private static let hotkeySignature: OSType = 0x434C504E // 'CLPN'
 
@@ -22,12 +26,22 @@ public final class HotkeyManager: ObservableObject {
     private var eventHandlerRef: EventHandlerRef?
     private var registeredRefs: [UInt32: EventHotKeyRef] = [:]
     private var actionByHotKeyID: [UInt32: HotkeyAction] = [:]
+    private var isMonitoringActiveRegistration = false
+    private var workspaceObservers: [NSObjectProtocol] = []
+    private var pendingConflictRefreshWorkItem: DispatchWorkItem?
 
     public init(settings: AppSettings = .shared) {
         self.settings = settings
+        installWorkspaceConflictObservers()
     }
 
     deinit {
+        pendingConflictRefreshWorkItem?.cancel()
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        for token in workspaceObservers {
+            wsCenter.removeObserver(token)
+        }
+        workspaceObservers.removeAll()
         unregisterAll()
         if let eventHandlerRef {
             RemoveEventHandler(eventHandlerRef)
@@ -37,6 +51,7 @@ public final class HotkeyManager: ObservableObject {
     public func registerAllFromSettings() {
         installEventHandlerIfNeeded()
         unregisterAll()
+        isMonitoringActiveRegistration = true
 
         let runningBundleIDs = Set(
             NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier)
@@ -92,11 +107,51 @@ public final class HotkeyManager: ObservableObject {
     }
 
     public func unregisterAll() {
+        isMonitoringActiveRegistration = false
         for (_, ref) in registeredRefs {
             UnregisterEventHotKey(ref)
         }
         registeredRefs.removeAll()
         actionByHotKeyID.removeAll()
+    }
+
+    private func installWorkspaceConflictObservers() {
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        let handler: (Notification) -> Void = { [weak self] note in
+            guard let self, self.isMonitoringActiveRegistration else { return }
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            if let bid = app?.bundleIdentifier, !Self.monitoredConflictBundleIDs.contains(bid) {
+                return
+            }
+            self.scheduleLiveConflictRefresh()
+        }
+
+        workspaceObservers.append(
+            wsCenter.addObserver(
+                forName: NSWorkspace.didLaunchApplicationNotification,
+                object: nil,
+                queue: .main,
+                using: handler
+            )
+        )
+        workspaceObservers.append(
+            wsCenter.addObserver(
+                forName: NSWorkspace.didTerminateApplicationNotification,
+                object: nil,
+                queue: .main,
+                using: handler
+            )
+        )
+    }
+
+    private func scheduleLiveConflictRefresh() {
+        pendingConflictRefreshWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.isMonitoringActiveRegistration else { return }
+            self.registerAllFromSettings()
+        }
+        pendingConflictRefreshWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
     }
 
     public static func detectRunningAppConflict(

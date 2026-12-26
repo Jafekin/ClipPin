@@ -452,6 +452,27 @@ public final class ClipPinStorage {
         thumbnailCache.removeAllObjects()
     }
 
+    public func unpinnedItemsCount() -> Int {
+        queue.sync {
+            guard let db else { return 0 }
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(
+                db,
+                "SELECT COUNT(*) FROM clipboard_items WHERE is_pinned = 0;",
+                -1,
+                &stmt,
+                nil
+            ) == SQLITE_OK, let stmt else {
+                return 0
+            }
+            defer { sqlite3_finalize(stmt) }
+            if sqlite3_step(stmt) == SQLITE_ROW {
+                return Int(sqlite3_column_int64(stmt, 0))
+            }
+            return 0
+        }
+    }
+
     public func totalDiskUsageBytes() -> Int64 {
         queue.sync {
             let fm = FileManager.default

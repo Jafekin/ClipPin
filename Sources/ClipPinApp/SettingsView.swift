@@ -636,6 +636,7 @@ private struct HotkeysSettingsTab: View {
             Spacer(minLength: 8)
 
             ShortcutRecorderView(
+                actionTitle: action.localizedTitle,
                 combo: combo,
                 isRecording: isRecordingBinding,
                 conflictReason: conflictReason,
@@ -799,8 +800,12 @@ private struct ClipboardStorageSettingsTab: View {
                         }
                         Divider()
                         Button {
-                            withAnimation(.easeInOut(duration: 0.15)) {
+                            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                                 viewModel.showManualBundleIDField.toggle()
+                            } else {
+                                withAnimation(.easeInOut(duration: 0.15)) {
+                                    viewModel.showManualBundleIDField.toggle()
+                                }
                             }
                         } label: {
                             Label(
@@ -829,8 +834,12 @@ private struct ClipboardStorageSettingsTab: View {
                             .controlSize(.small)
                             .disabled(viewModel.newIgnoredBundleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             Button("收起") {
-                                withAnimation(.easeInOut(duration: 0.15)) {
+                                if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                                     viewModel.showManualBundleIDField = false
+                                } else {
+                                    withAnimation(.easeInOut(duration: 0.15)) {
+                                        viewModel.showManualBundleIDField = false
+                                    }
                                 }
                             }
                             .controlSize(.small)
@@ -923,8 +932,12 @@ private struct ClipboardStorageSettingsTab: View {
                             }
 
                             Button(viewModel.showCustomPasteboardTypeField ? "收起" : "自定义…") {
-                                withAnimation(.easeInOut(duration: 0.14)) {
+                                if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                                     viewModel.showCustomPasteboardTypeField.toggle()
+                                } else {
+                                    withAnimation(.easeInOut(duration: 0.14)) {
+                                        viewModel.showCustomPasteboardTypeField.toggle()
+                                    }
                                 }
                             }
                             .controlSize(.small)
@@ -1503,11 +1516,16 @@ private func switchRow(title: String, subtitle: String, isOn: Binding<Bool>) -> 
 
 private struct MacOSSwitchToggleStyle: ToggleStyle {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
         Button {
-            withAnimation(.easeInOut(duration: 0.14)) {
+            if reduceMotion || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 configuration.isOn.toggle()
+            } else {
+                withAnimation(.easeInOut(duration: 0.14)) {
+                    configuration.isOn.toggle()
+                }
             }
         } label: {
             ZStack(alignment: configuration.isOn ? .trailing : .leading) {
