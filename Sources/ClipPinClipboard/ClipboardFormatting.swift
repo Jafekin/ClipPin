@@ -44,6 +44,12 @@ enum ClipboardFormatting {
         case .color(let color):
             return color.rawText
 
+        case .timestamp(let ts):
+            return ts.rawText
+
+        case .jwt(let jwt):
+            return jwt.rawText
+
         case .file(let summary):
             let primary = summary.primaryEntry.fileName
             if summary.entries.count > 1 {
@@ -77,6 +83,10 @@ enum ClipboardFormatting {
         switch semantic {
         case .color(let color):
             return color.compactRGBBadge
+        case .timestamp(let ts):
+            return ts.localFormattedString
+        case .jwt(let jwt):
+            return jwt.compactRowSubtitle()
         case .file(let summary):
             if !summary.anyExists {
                 return "未找到"
@@ -112,6 +122,12 @@ enum ClipboardFormatting {
                 return "sRGB · 透明度 \(Int(round(color.alpha * 100)))%"
             }
             return "sRGB 色值"
+
+        case .timestamp(let ts):
+            return ts.isMilliseconds ? "毫秒级 (13 位)" : "秒级 (10 位)"
+
+        case .jwt(let jwt):
+            return "\(jwt.algorithm ?? "JWT") · 离线解析"
 
         case .file(let summary):
             if summary.entries.count > 1 {
