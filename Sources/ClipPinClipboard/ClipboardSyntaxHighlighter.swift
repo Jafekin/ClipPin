@@ -271,13 +271,20 @@ enum ClipboardSyntaxHighlighter {
                 continue
             }
 
-            // 5. Numeric literal
-            if isDigit(cu) && (idx == 0 || !isIdentifierPart(nsLine.character(at: idx - 1))) {
+            // 5. Numeric literal (including leading minus sign such as -10.4)
+            let isNegativeNumberStart = (
+                cu == 0x2D /* - */
+                && idx + 1 < length
+                && isDigit(nsLine.character(at: idx + 1))
+                && (idx == 0 || !isIdentifierPart(nsLine.character(at: idx - 1)))
+            )
+            if isNegativeNumberStart || (isDigit(cu) && (idx == 0 || !isIdentifierPart(nsLine.character(at: idx - 1)))) {
                 let start = idx
-                idx += 1
+                idx += isNegativeNumberStart ? 2 : 1
                 while idx < length {
                     let c = nsLine.character(at: idx)
                     if isDigit(c) || c == 0x2E /* . */ || c == 0x5F /* _ */ || c == 0x78 /* x */
+                        || c == 0x2B /* + */ || c == 0x2D /* - */
                         || (c >= 0x41 && c <= 0x46) || (c >= 0x61 && c <= 0x66) {
                         idx += 1
                     } else {

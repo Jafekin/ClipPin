@@ -13,6 +13,7 @@ final class ClipboardPreviewPaneView: NSView {
     var onRevealInFinder: ((ClipboardFileSummary) -> Void)?
     var onOpenURL: ((URL) -> Void)?
     var onCopyColorValue: ((String) -> Void)?
+    var onCopyTransformedJSON: ((_ outputText: String, _ toastMessage: String) -> Void)?
 
     private let leftDivider = ClipboardHairlineView()
 
@@ -1179,14 +1180,52 @@ final class ClipboardPreviewPaneView: NSView {
 
             switch flavor {
             case .code(let languageBadge):
-                activeCodeSourceText = rawText
+                let displayCodeText: String
+                if languageBadge == "JSON", let jsonInfo = ClipboardJSONFormatter.inspect(rawText) {
+                    displayCodeText = jsonInfo.prettyPrinted
+                    let byteCount = Int64(max(record.byteSize, rawText.utf8.count))
+                    if jsonInfo.wasOriginallyMinified {
+                        headerSummaryLabel.stringValue = "已自动格式化预览"
+                        var jsonMetaParts = ["单行原稿", ClipboardFormatting.formatBytes(byteCount)]
+                        if record.isPinned {
+                            jsonMetaParts.append("已固定")
+                        }
+                        rightMetaDetailLabel.stringValue = jsonMetaParts.joined(separator: " · ")
+
+                        contextualActionPill.configure(
+                            symbolName: "curlybraces",
+                            title: "复制格式化 JSON",
+                            shortcut: "⌘↩",
+                            tooltip: "复制 2 空格缩进的格式化 JSON 到剪贴板 (⌘↩)"
+                        )
+                        contextualActionHandler = { [weak self] in
+                            self?.onCopyTransformedJSON?(jsonInfo.prettyPrinted, "已复制格式化 JSON")
+                        }
+                    } else {
+                        headerSummaryLabel.stringValue = "\(jsonInfo.prettyLineCount) 行 · \(ClipboardFormatting.formatBytes(byteCount))"
+                        contextualActionPill.configure(
+                            symbolName: "arrow.down.right.and.arrow.up.left",
+                            title: "复制压缩 JSON",
+                            shortcut: "⌘↩",
+                            tooltip: "复制单行压缩 JSON 到剪贴板 (⌘↩)"
+                        )
+                        contextualActionHandler = { [weak self] in
+                            self?.onCopyTransformedJSON?(jsonInfo.minified, "已复制压缩 JSON")
+                        }
+                    }
+                    contextualActionPill.isHidden = false
+                } else {
+                    displayCodeText = rawText
+                }
+
+                activeCodeSourceText = displayCodeText
                 activeCodeLanguageBadge = languageBadge
                 textView.textContainerInset = NSSize(width: 12, height: 10)
                 performWithEffectiveAppearance { isDark in
                     updateTextContainerAppearance(isDark: isDark)
                     let highlighted = Self.applyCodeSearchHighlights(
                         to: ClipboardSyntaxHighlighter.formatCodeAttributedString(
-                            rawText,
+                            displayCodeText,
                             languageBadge: languageBadge,
                             isDark: isDark
                         ),
