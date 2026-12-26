@@ -44,7 +44,7 @@ final class ClipboardPreviewPaneView: NSView {
     // 2) Image + OCR preview
     private let imagePreviewContainer = NSView()
     private let imageStageBox = NSView()
-    private let previewImageView = NSImageView()
+    private let previewImageView = ClipboardFittedImagePreviewView()
     private let ocrBox = NSView()
     private let ocrHeaderLabel = NSTextField(labelWithString: "图中识别文字")
     private let ocrScrollView = NSScrollView()
@@ -64,14 +64,21 @@ final class ClipboardPreviewPaneView: NSView {
     private let urlGlobeIconBox = NSView()
     private let urlGlobeIconView = NSImageView()
     private let urlHostLabel = NSTextField(labelWithString: "")
-    private let urlSecurityBadge = NSTextField(labelWithString: "")
-    private let urlFullStringTextView = NSTextView()
+    private let urlSecurityPillBox = NSView()
+    private let urlSecurityDot = NSView()
+    private let urlSecurityLabel = NSTextField(labelWithString: "")
+    private var urlHostSpecRow: ClipboardColorSpecRowView!
+    private var urlPathSpecRow: ClipboardColorSpecRowView!
+    private let urlFullBox = NSView()
+    private let urlFullHeaderLabel = NSTextField(labelWithString: "完整链接")
+    private let urlFullStringTextView = ClipboardCodeSafeTextView()
     private let urlFullScrollView = NSScrollView()
+    private var currentURLIsHTTPS = true
 
     // 5) File preview card + file list
     private let filePreviewContainer = NSView()
     private let fileImageStageBox = NSView()
-    private let filePreviewImageView = NSImageView()
+    private let filePreviewImageView = ClipboardFittedImagePreviewView()
     private let fileListScrollView = NSScrollView()
     private let fileListStack = NSStackView()
     private var fileListTopToImageConstraint: NSLayoutConstraint!
@@ -302,6 +309,7 @@ final class ClipboardPreviewPaneView: NSView {
         textView.isVerticallyResizable = true
         textView.autoresizingMask = [.width]
         textView.textContainer?.widthTracksTextView = true
+        textView.textContainer?.lineFragmentPadding = 0
         textScrollView.documentView = textView
         textContainerBox.addSubview(textScrollView)
 
@@ -330,8 +338,6 @@ final class ClipboardPreviewPaneView: NSView {
         imageStageBox.translatesAutoresizingMaskIntoConstraints = false
         imagePreviewContainer.addSubview(imageStageBox)
 
-        previewImageView.imageScaling = .scaleProportionallyDown
-        previewImageView.imageAlignment = .alignCenter
         previewImageView.translatesAutoresizingMaskIntoConstraints = false
         imageStageBox.addSubview(previewImageView)
 
@@ -360,11 +366,12 @@ final class ClipboardPreviewPaneView: NSView {
         ocrTextView.drawsBackground = false
         ocrTextView.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
         ocrTextView.textColor = .labelColor
-        ocrTextView.textContainerInset = NSSize(width: 4, height: 2)
+        ocrTextView.textContainerInset = NSSize(width: 0, height: 2)
         ocrTextView.isHorizontallyResizable = false
         ocrTextView.isVerticallyResizable = true
         ocrTextView.autoresizingMask = [.width]
         ocrTextView.textContainer?.widthTracksTextView = true
+        ocrTextView.textContainer?.lineFragmentPadding = 0
         ocrScrollView.documentView = ocrTextView
         ocrBox.addSubview(ocrScrollView)
 
@@ -398,13 +405,13 @@ final class ClipboardPreviewPaneView: NSView {
             ocrBox.bottomAnchor.constraint(equalTo: imagePreviewContainer.bottomAnchor, constant: -6),
             ocrBox.heightAnchor.constraint(equalToConstant: 76),
 
-            ocrHeaderLabel.leadingAnchor.constraint(equalTo: ocrBox.leadingAnchor, constant: 10),
-            ocrHeaderLabel.topAnchor.constraint(equalTo: ocrBox.topAnchor, constant: 6),
+            ocrHeaderLabel.leadingAnchor.constraint(equalTo: ocrBox.leadingAnchor, constant: 11),
+            ocrHeaderLabel.topAnchor.constraint(equalTo: ocrBox.topAnchor, constant: 7),
 
-            ocrScrollView.leadingAnchor.constraint(equalTo: ocrBox.leadingAnchor, constant: 6),
-            ocrScrollView.trailingAnchor.constraint(equalTo: ocrBox.trailingAnchor, constant: -6),
-            ocrScrollView.topAnchor.constraint(equalTo: ocrHeaderLabel.bottomAnchor, constant: 2),
-            ocrScrollView.bottomAnchor.constraint(equalTo: ocrBox.bottomAnchor, constant: -5),
+            ocrScrollView.leadingAnchor.constraint(equalTo: ocrBox.leadingAnchor, constant: 11),
+            ocrScrollView.trailingAnchor.constraint(equalTo: ocrBox.trailingAnchor, constant: -11),
+            ocrScrollView.topAnchor.constraint(equalTo: ocrHeaderLabel.bottomAnchor, constant: 3),
+            ocrScrollView.bottomAnchor.constraint(equalTo: ocrBox.bottomAnchor, constant: -6),
         ])
     }
 
@@ -511,38 +518,79 @@ final class ClipboardPreviewPaneView: NSView {
         urlHostLabel.font = NSFont.systemFont(ofSize: 14, weight: .semibold)
         urlHostLabel.textColor = .labelColor
         urlHostLabel.lineBreakMode = .byTruncatingTail
+        urlHostLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         urlHostLabel.translatesAutoresizingMaskIntoConstraints = false
         urlCardBox.addSubview(urlHostLabel)
 
-        urlSecurityBadge.font = NSFont.systemFont(ofSize: 11, weight: .medium)
-        urlSecurityBadge.lineBreakMode = .byTruncatingMiddle
-        urlSecurityBadge.translatesAutoresizingMaskIntoConstraints = false
-        urlCardBox.addSubview(urlSecurityBadge)
+        urlSecurityPillBox.wantsLayer = true
+        urlSecurityPillBox.layer?.cornerRadius = 5
+        urlSecurityPillBox.layer?.cornerCurve = .continuous
+        urlSecurityPillBox.layer?.masksToBounds = true
+        urlSecurityPillBox.setContentHuggingPriority(.required, for: .horizontal)
+        urlSecurityPillBox.setContentCompressionResistancePriority(.required, for: .horizontal)
+        urlSecurityPillBox.translatesAutoresizingMaskIntoConstraints = false
+        urlCardBox.addSubview(urlSecurityPillBox)
+
+        urlSecurityDot.wantsLayer = true
+        urlSecurityDot.layer?.cornerRadius = 2.5
+        urlSecurityDot.translatesAutoresizingMaskIntoConstraints = false
+        urlSecurityPillBox.addSubview(urlSecurityDot)
+
+        urlSecurityLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+        urlSecurityLabel.lineBreakMode = .byClipping
+        urlSecurityLabel.setContentHuggingPriority(.required, for: .horizontal)
+        urlSecurityLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        urlSecurityLabel.translatesAutoresizingMaskIntoConstraints = false
+        urlSecurityPillBox.addSubview(urlSecurityLabel)
+
+        urlHostSpecRow = ClipboardColorSpecRowView(label: "域名")
+        urlHostSpecRow.onCopy = { [weak self] val in self?.onCopyColorValue?(val) }
+        urlHostSpecRow.translatesAutoresizingMaskIntoConstraints = false
+        urlPreviewContainer.addSubview(urlHostSpecRow)
+
+        urlPathSpecRow = ClipboardColorSpecRowView(label: "路径")
+        urlPathSpecRow.onCopy = { [weak self] val in self?.onCopyColorValue?(val) }
+        urlPathSpecRow.translatesAutoresizingMaskIntoConstraints = false
+        urlPreviewContainer.addSubview(urlPathSpecRow)
+
+        urlFullBox.wantsLayer = true
+        urlFullBox.layer?.cornerRadius = 9.5
+        urlFullBox.layer?.cornerCurve = .continuous
+        urlFullBox.layer?.masksToBounds = true
+        urlFullBox.layer?.borderWidth = 0.5
+        urlFullBox.translatesAutoresizingMaskIntoConstraints = false
+        urlPreviewContainer.addSubview(urlFullBox)
+
+        urlFullHeaderLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        urlFullHeaderLabel.textColor = .secondaryLabelColor
+        urlFullHeaderLabel.translatesAutoresizingMaskIntoConstraints = false
+        urlFullBox.addSubview(urlFullHeaderLabel)
 
         urlFullScrollView.hasVerticalScroller = true
         urlFullScrollView.autohidesScrollers = true
         urlFullScrollView.drawsBackground = false
         urlFullScrollView.borderType = .noBorder
         urlFullScrollView.translatesAutoresizingMaskIntoConstraints = false
-        urlPreviewContainer.addSubview(urlFullScrollView)
+        urlFullBox.addSubview(urlFullScrollView)
 
         urlFullStringTextView.isEditable = false
         urlFullStringTextView.isSelectable = true
         urlFullStringTextView.drawsBackground = false
-        urlFullStringTextView.font = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
+        urlFullStringTextView.font = NSFont.monospacedSystemFont(ofSize: 12.0, weight: .regular)
         urlFullStringTextView.textColor = .labelColor
-        urlFullStringTextView.textContainerInset = NSSize(width: 4, height: 6)
+        urlFullStringTextView.textContainerInset = NSSize(width: 0, height: 2)
         urlFullStringTextView.isHorizontallyResizable = false
         urlFullStringTextView.isVerticallyResizable = true
         urlFullStringTextView.autoresizingMask = [.width]
         urlFullStringTextView.textContainer?.widthTracksTextView = true
+        urlFullStringTextView.textContainer?.lineFragmentPadding = 0
         urlFullScrollView.documentView = urlFullStringTextView
 
         NSLayoutConstraint.activate([
             urlPreviewContainer.leadingAnchor.constraint(equalTo: contentArea.leadingAnchor, constant: 14),
             urlPreviewContainer.trailingAnchor.constraint(equalTo: contentArea.trailingAnchor, constant: -14),
             urlPreviewContainer.topAnchor.constraint(equalTo: contentArea.topAnchor, constant: 6),
-            urlPreviewContainer.bottomAnchor.constraint(equalTo: contentArea.bottomAnchor, constant: -4),
+            urlPreviewContainer.bottomAnchor.constraint(equalTo: contentArea.bottomAnchor, constant: -6),
 
             urlCardBox.leadingAnchor.constraint(equalTo: urlPreviewContainer.leadingAnchor),
             urlCardBox.trailingAnchor.constraint(equalTo: urlPreviewContainer.trailingAnchor),
@@ -558,17 +606,42 @@ final class ClipboardPreviewPaneView: NSView {
             urlGlobeIconView.centerYAnchor.constraint(equalTo: urlGlobeIconBox.centerYAnchor),
 
             urlHostLabel.leadingAnchor.constraint(equalTo: urlGlobeIconBox.trailingAnchor, constant: 10),
-            urlHostLabel.trailingAnchor.constraint(equalTo: urlCardBox.trailingAnchor, constant: -12),
-            urlHostLabel.topAnchor.constraint(equalTo: urlCardBox.topAnchor, constant: 11),
+            urlHostLabel.trailingAnchor.constraint(lessThanOrEqualTo: urlSecurityPillBox.leadingAnchor, constant: -8),
+            urlHostLabel.centerYAnchor.constraint(equalTo: urlCardBox.centerYAnchor),
 
-            urlSecurityBadge.leadingAnchor.constraint(equalTo: urlHostLabel.leadingAnchor),
-            urlSecurityBadge.trailingAnchor.constraint(equalTo: urlHostLabel.trailingAnchor),
-            urlSecurityBadge.topAnchor.constraint(equalTo: urlHostLabel.bottomAnchor, constant: 2),
+            urlSecurityPillBox.trailingAnchor.constraint(equalTo: urlCardBox.trailingAnchor, constant: -12),
+            urlSecurityPillBox.centerYAnchor.constraint(equalTo: urlCardBox.centerYAnchor),
+            urlSecurityPillBox.heightAnchor.constraint(equalToConstant: 21),
 
-            urlFullScrollView.leadingAnchor.constraint(equalTo: urlPreviewContainer.leadingAnchor),
-            urlFullScrollView.trailingAnchor.constraint(equalTo: urlPreviewContainer.trailingAnchor),
-            urlFullScrollView.topAnchor.constraint(equalTo: urlCardBox.bottomAnchor, constant: 8),
-            urlFullScrollView.bottomAnchor.constraint(equalTo: urlPreviewContainer.bottomAnchor),
+            urlSecurityDot.leadingAnchor.constraint(equalTo: urlSecurityPillBox.leadingAnchor, constant: 7),
+            urlSecurityDot.centerYAnchor.constraint(equalTo: urlSecurityPillBox.centerYAnchor),
+            urlSecurityDot.widthAnchor.constraint(equalToConstant: 5),
+            urlSecurityDot.heightAnchor.constraint(equalToConstant: 5),
+
+            urlSecurityLabel.leadingAnchor.constraint(equalTo: urlSecurityDot.trailingAnchor, constant: 4.5),
+            urlSecurityLabel.trailingAnchor.constraint(equalTo: urlSecurityPillBox.trailingAnchor, constant: -7.5),
+            urlSecurityLabel.centerYAnchor.constraint(equalTo: urlSecurityPillBox.centerYAnchor),
+
+            urlHostSpecRow.leadingAnchor.constraint(equalTo: urlPreviewContainer.leadingAnchor),
+            urlHostSpecRow.trailingAnchor.constraint(equalTo: urlPreviewContainer.trailingAnchor),
+            urlHostSpecRow.topAnchor.constraint(equalTo: urlCardBox.bottomAnchor, constant: 8),
+
+            urlPathSpecRow.leadingAnchor.constraint(equalTo: urlPreviewContainer.leadingAnchor),
+            urlPathSpecRow.trailingAnchor.constraint(equalTo: urlPreviewContainer.trailingAnchor),
+            urlPathSpecRow.topAnchor.constraint(equalTo: urlHostSpecRow.bottomAnchor, constant: 6),
+
+            urlFullBox.leadingAnchor.constraint(equalTo: urlPreviewContainer.leadingAnchor),
+            urlFullBox.trailingAnchor.constraint(equalTo: urlPreviewContainer.trailingAnchor),
+            urlFullBox.topAnchor.constraint(equalTo: urlPathSpecRow.bottomAnchor, constant: 8),
+            urlFullBox.bottomAnchor.constraint(equalTo: urlPreviewContainer.bottomAnchor),
+
+            urlFullHeaderLabel.leadingAnchor.constraint(equalTo: urlFullBox.leadingAnchor, constant: 11),
+            urlFullHeaderLabel.topAnchor.constraint(equalTo: urlFullBox.topAnchor, constant: 8),
+
+            urlFullScrollView.leadingAnchor.constraint(equalTo: urlFullBox.leadingAnchor, constant: 11),
+            urlFullScrollView.trailingAnchor.constraint(equalTo: urlFullBox.trailingAnchor, constant: -11),
+            urlFullScrollView.topAnchor.constraint(equalTo: urlFullHeaderLabel.bottomAnchor, constant: 4),
+            urlFullScrollView.bottomAnchor.constraint(equalTo: urlFullBox.bottomAnchor, constant: -8),
         ])
     }
 
@@ -586,8 +659,6 @@ final class ClipboardPreviewPaneView: NSView {
         fileImageStageBox.translatesAutoresizingMaskIntoConstraints = false
         filePreviewContainer.addSubview(fileImageStageBox)
 
-        filePreviewImageView.imageScaling = .scaleProportionallyDown
-        filePreviewImageView.imageAlignment = .alignCenter
         filePreviewImageView.translatesAutoresizingMaskIntoConstraints = false
         fileImageStageBox.addSubview(filePreviewImageView)
 
@@ -797,6 +868,8 @@ final class ClipboardPreviewPaneView: NSView {
 
                 urlCardBox.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.055).cgColor
                 urlCardBox.layer?.borderColor = NSColor.white.withAlphaComponent(0.11).cgColor
+                urlFullBox.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.045).cgColor
+                urlFullBox.layer?.borderColor = NSColor.white.withAlphaComponent(0.10).cgColor
                 urlGlobeIconBox.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.22).cgColor
             } else {
                 typeBadgeBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.045).cgColor
@@ -815,9 +888,12 @@ final class ClipboardPreviewPaneView: NSView {
 
                 urlCardBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.032).cgColor
                 urlCardBox.layer?.borderColor = NSColor.black.withAlphaComponent(0.075).cgColor
+                urlFullBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.028).cgColor
+                urlFullBox.layer?.borderColor = NSColor.black.withAlphaComponent(0.072).cgColor
                 urlGlobeIconBox.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.11).cgColor
             }
 
+            updateURLSecurityPillAppearance(isDark: isDark)
             updateTextContainerAppearance(isDark: isDark)
             if isCodeStyledText,
                let codeSource = activeCodeSourceText,
@@ -829,6 +905,22 @@ final class ClipboardPreviewPaneView: NSView {
                 )
                 textView.textStorage?.setAttributedString(highlighted)
             }
+        }
+    }
+
+    private func updateURLSecurityPillAppearance(isDark: Bool) {
+        if currentURLIsHTTPS {
+            urlSecurityDot.layer?.backgroundColor = NSColor.systemGreen.cgColor
+            urlSecurityLabel.textColor = isDark
+                ? NSColor.systemGreen
+                : NSColor(srgbRed: 0.10, green: 0.52, blue: 0.22, alpha: 1.0)
+            urlSecurityPillBox.layer?.backgroundColor = NSColor.systemGreen.withAlphaComponent(isDark ? 0.16 : 0.11).cgColor
+        } else {
+            urlSecurityDot.layer?.backgroundColor = NSColor.systemOrange.cgColor
+            urlSecurityLabel.textColor = isDark
+                ? NSColor.systemOrange
+                : NSColor(srgbRed: 0.68, green: 0.36, blue: 0.04, alpha: 1.0)
+            urlSecurityPillBox.layer?.backgroundColor = NSColor.systemOrange.withAlphaComponent(isDark ? 0.16 : 0.11).cgColor
         }
     }
 
@@ -957,22 +1049,24 @@ final class ClipboardPreviewPaneView: NSView {
 
         case .url(let urlSummary):
             urlPreviewContainer.isHidden = false
+            currentURLIsHTTPS = urlSummary.isSecureHTTPS
             urlHostLabel.stringValue = urlSummary.host
-            if urlSummary.isSecureHTTPS {
-                urlSecurityBadge.stringValue = "HTTPS 安全连接 · \(urlSummary.pathSummary)"
-                urlSecurityBadge.textColor = .secondaryLabelColor
-            } else {
-                urlSecurityBadge.stringValue = "HTTP 链接 · \(urlSummary.pathSummary)"
-                urlSecurityBadge.textColor = .secondaryLabelColor
+            urlSecurityLabel.stringValue = urlSummary.isSecureHTTPS ? "HTTPS 加密" : "HTTP 明文"
+            urlHostSpecRow.valueString = urlSummary.host
+            urlPathSpecRow.valueString = urlSummary.pathSummary
+            performWithEffectiveAppearance { isDark in
+                updateURLSecurityPillAppearance(isDark: isDark)
             }
 
             let para = NSMutableParagraphStyle()
-            para.lineSpacing = 3.5
+            para.lineSpacing = 4.0
+            para.lineBreakMode = .byWordWrapping
+            let softWrappedURL = Self.insertURLSoftBreaks(urlSummary.rawString)
             urlFullStringTextView.textStorage?.setAttributedString(
                 NSAttributedString(
-                    string: urlSummary.rawString,
+                    string: softWrappedURL,
                     attributes: [
-                        .font: NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular),
+                        .font: NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular),
                         .foregroundColor: NSColor.labelColor,
                         .paragraphStyle: para,
                     ]
@@ -1046,7 +1140,7 @@ final class ClipboardPreviewPaneView: NSView {
             case .prose:
                 activeCodeSourceText = nil
                 activeCodeLanguageBadge = nil
-                textView.textContainerInset = NSSize(width: 4, height: 6)
+                textView.textContainerInset = NSSize(width: 2, height: 6)
                 performWithEffectiveAppearance { isDark in
                     updateTextContainerAppearance(isDark: isDark)
                 }
@@ -1065,6 +1159,28 @@ final class ClipboardPreviewPaneView: NSView {
             textScrollView.contentView.scroll(to: .zero)
             textScrollView.reflectScrolledClipView(textScrollView.contentView)
         }
+    }
+
+    private static func insertURLSoftBreaks(_ rawURL: String) -> String {
+        guard rawURL.count > 48 else { return rawURL }
+        var out = String()
+        out.reserveCapacity(rawURL.count + 8)
+        let scalars = Array(rawURL.unicodeScalars)
+        for i in 0..<scalars.count {
+            let s = scalars[i]
+            out.unicodeScalars.append(s)
+            if s == "/" {
+                let prevIsColon = (i > 0 && scalars[i - 1] == ":")
+                let prevIsSlash = (i > 0 && scalars[i - 1] == "/")
+                let nextIsSlash = (i + 1 < scalars.count && scalars[i + 1] == "/")
+                if !prevIsColon && !prevIsSlash && !nextIsSlash && i + 1 < scalars.count {
+                    out.unicodeScalars.append("\u{200B}")
+                }
+            } else if (s == "?" || s == "&" || s == "=") && i + 1 < scalars.count {
+                out.unicodeScalars.append("\u{200B}")
+            }
+        }
+        return out
     }
 
     private func rebuildFileEntryCards(for summary: ClipboardFileSummary) {
@@ -1147,6 +1263,105 @@ final class ClipboardPreviewPaneView: NSView {
 }
 
 // MARK: - Helper Subviews for Preview Cards
+
+/// Renders an aspect-fitted preview image with a soft elevation shadow and crisp adaptive inner/outer rim
+/// directly hugging the fitted image bounds so dark screenshots stay distinct on dark stages and white
+/// screenshots stay distinct on light stages.
+private final class ClipboardFittedImagePreviewView: NSView {
+    var image: NSImage? {
+        didSet { needsDisplay = true }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let image, image.size.width > 0, image.size.height > 0 else { return }
+        let avail = bounds.insetBy(dx: 4, dy: 4)
+        guard avail.width > 4, avail.height > 4 else { return }
+
+        let scale = min(1.0, min(avail.width / image.size.width, avail.height / image.size.height))
+        let fittedW = max(1, round(image.size.width * scale))
+        let fittedH = max(1, round(image.size.height * scale))
+        let imgRect = NSRect(
+            x: round(avail.midX - fittedW / 2),
+            y: round(avail.midY - fittedH / 2),
+            width: fittedW,
+            height: fittedH
+        )
+        let cornerRadius: CGFloat = 6.5
+        let isDark = clipPinIsDark
+
+        // 1. Subtle elevation shadow + neutral backing
+        NSGraphicsContext.saveGraphicsState()
+        let shadow = NSShadow()
+        shadow.shadowBlurRadius = isDark ? 10 : 7
+        shadow.shadowOffset = NSSize(width: 0, height: -2)
+        shadow.shadowColor = NSColor.black.withAlphaComponent(isDark ? 0.44 : 0.10)
+        shadow.set()
+
+        let backingPath = NSBezierPath(roundedRect: imgRect, xRadius: cornerRadius, yRadius: cornerRadius)
+        (isDark ? NSColor(calibratedWhite: 0.13, alpha: 1.0) : NSColor.white).setFill()
+        backingPath.fill()
+        NSGraphicsContext.restoreGraphicsState()
+
+        // 2. Clipped high-interpolation image draw
+        NSGraphicsContext.saveGraphicsState()
+        let clipPath = NSBezierPath(roundedRect: imgRect, xRadius: cornerRadius, yRadius: cornerRadius)
+        clipPath.addClip()
+        NSGraphicsContext.current?.imageInterpolation = .high
+        image.draw(
+            in: imgRect,
+            from: .zero,
+            operation: .sourceOver,
+            fraction: 1.0,
+            respectFlipped: true,
+            hints: nil
+        )
+        NSGraphicsContext.restoreGraphicsState()
+
+        // 3. Adaptive dual rim hugging exact fitted image bounds
+        if isDark {
+            let outerShadowPath = NSBezierPath(
+                roundedRect: imgRect.insetBy(dx: -0.5, dy: -0.5),
+                xRadius: cornerRadius + 0.5,
+                yRadius: cornerRadius + 0.5
+            )
+            outerShadowPath.lineWidth = 0.6
+            NSColor.black.withAlphaComponent(0.48).setStroke()
+            outerShadowPath.stroke()
+
+            let innerRimPath = NSBezierPath(
+                roundedRect: imgRect.insetBy(dx: 0.35, dy: 0.35),
+                xRadius: max(1, cornerRadius - 0.35),
+                yRadius: max(1, cornerRadius - 0.35)
+            )
+            innerRimPath.lineWidth = 0.85
+            NSColor.white.withAlphaComponent(0.18).setStroke()
+            innerRimPath.stroke()
+        } else {
+            let outerRimPath = NSBezierPath(
+                roundedRect: imgRect.insetBy(dx: -0.3, dy: -0.3),
+                xRadius: cornerRadius + 0.3,
+                yRadius: cornerRadius + 0.3
+            )
+            outerRimPath.lineWidth = 0.65
+            NSColor.black.withAlphaComponent(0.10).setStroke()
+            outerRimPath.stroke()
+
+            let innerRimPath = NSBezierPath(
+                roundedRect: imgRect.insetBy(dx: 0.4, dy: 0.4),
+                xRadius: max(1, cornerRadius - 0.4),
+                yRadius: max(1, cornerRadius - 0.4)
+            )
+            innerRimPath.lineWidth = 0.5
+            NSColor.white.withAlphaComponent(0.55).setStroke()
+            innerRimPath.stroke()
+        }
+    }
+}
 
 /// Ensures manual text selection & Cmd+C inside the code preview strips soft-wrap `\u{200B}` markers
 /// and leading line-number gutter tabs cleanly.
