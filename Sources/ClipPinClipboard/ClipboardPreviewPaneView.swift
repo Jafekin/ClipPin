@@ -87,8 +87,10 @@ final class ClipboardPreviewPaneView: NSView {
 
     // 6) Empty state
     private let emptyStateView = NSView()
+    private let emptyIconBadgeBox = NSView()
     private let emptyIconView = NSImageView()
-    private let emptyLabel = NSTextField(labelWithString: "暂无剪贴板记录")
+    private let emptyLabel = NSTextField(labelWithString: "暂无可预览内容")
+    private let emptySubtitleLabel = NSTextField(wrappingLabelWithString: "")
 
     // Metadata footer
     private let footerDivider = ClipboardHairlineView()
@@ -135,7 +137,7 @@ final class ClipboardPreviewPaneView: NSView {
         setupHierarchy()
         wireButtons()
         updateColors()
-        showEmpty(message: "暂无剪贴板记录")
+        showEmpty()
     }
 
     required init?(coder: NSCoder) {
@@ -721,32 +723,61 @@ final class ClipboardPreviewPaneView: NSView {
 
     private func setupEmptyStateViews() {
         emptyStateView.translatesAutoresizingMaskIntoConstraints = false
-        contentArea.addSubview(emptyStateView)
+        addSubview(emptyStateView)
 
-        let emptyConfig = NSImage.SymbolConfiguration(pointSize: 28, weight: .light)
-        emptyIconView.image = NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: nil)?
+        emptyIconBadgeBox.wantsLayer = true
+        emptyIconBadgeBox.layer?.cornerRadius = 11
+        emptyIconBadgeBox.layer?.cornerCurve = .continuous
+        emptyIconBadgeBox.layer?.masksToBounds = true
+        emptyIconBadgeBox.layer?.borderWidth = 0.5
+        emptyIconBadgeBox.translatesAutoresizingMaskIntoConstraints = false
+        emptyStateView.addSubview(emptyIconBadgeBox)
+
+        let emptyConfig = NSImage.SymbolConfiguration(pointSize: 18.5, weight: .light)
+        emptyIconView.image = NSImage(systemSymbolName: "sidebar.right", accessibilityDescription: nil)?
             .withSymbolConfiguration(emptyConfig)
+        emptyIconView.imageScaling = .scaleProportionallyDown
         emptyIconView.contentTintColor = .tertiaryLabelColor
         emptyIconView.translatesAutoresizingMaskIntoConstraints = false
-        emptyStateView.addSubview(emptyIconView)
+        emptyIconBadgeBox.addSubview(emptyIconView)
 
-        emptyLabel.font = NSFont.systemFont(ofSize: 13, weight: .regular)
+        emptyLabel.font = NSFont.systemFont(ofSize: 13, weight: .medium)
         emptyLabel.textColor = .secondaryLabelColor
         emptyLabel.alignment = .center
         emptyLabel.translatesAutoresizingMaskIntoConstraints = false
         emptyStateView.addSubview(emptyLabel)
 
+        emptySubtitleLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+        emptySubtitleLabel.textColor = .tertiaryLabelColor
+        emptySubtitleLabel.alignment = .center
+        emptySubtitleLabel.maximumNumberOfLines = 2
+        emptySubtitleLabel.preferredMaxLayoutWidth = 320
+        emptySubtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        emptyStateView.addSubview(emptySubtitleLabel)
+
         NSLayoutConstraint.activate([
-            emptyStateView.centerXAnchor.constraint(equalTo: contentArea.centerXAnchor),
-            emptyStateView.centerYAnchor.constraint(equalTo: contentArea.centerYAnchor),
+            emptyStateView.centerXAnchor.constraint(equalTo: centerXAnchor),
+            emptyStateView.centerYAnchor.constraint(equalTo: centerYAnchor, constant: 6),
+            emptyStateView.leadingAnchor.constraint(greaterThanOrEqualTo: leftDivider.trailingAnchor, constant: 28),
+            emptyStateView.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -28),
 
-            emptyIconView.topAnchor.constraint(equalTo: emptyStateView.topAnchor),
-            emptyIconView.centerXAnchor.constraint(equalTo: emptyStateView.centerXAnchor),
+            emptyIconBadgeBox.topAnchor.constraint(equalTo: emptyStateView.topAnchor),
+            emptyIconBadgeBox.centerXAnchor.constraint(equalTo: emptyStateView.centerXAnchor),
+            emptyIconBadgeBox.widthAnchor.constraint(equalToConstant: 44),
+            emptyIconBadgeBox.heightAnchor.constraint(equalToConstant: 44),
 
-            emptyLabel.topAnchor.constraint(equalTo: emptyIconView.bottomAnchor, constant: 8),
-            emptyLabel.leadingAnchor.constraint(equalTo: emptyStateView.leadingAnchor),
-            emptyLabel.trailingAnchor.constraint(equalTo: emptyStateView.trailingAnchor),
-            emptyLabel.bottomAnchor.constraint(equalTo: emptyStateView.bottomAnchor),
+            emptyIconView.centerXAnchor.constraint(equalTo: emptyIconBadgeBox.centerXAnchor),
+            emptyIconView.centerYAnchor.constraint(equalTo: emptyIconBadgeBox.centerYAnchor),
+
+            emptyLabel.topAnchor.constraint(equalTo: emptyIconBadgeBox.bottomAnchor, constant: 11),
+            emptyLabel.leadingAnchor.constraint(greaterThanOrEqualTo: emptyStateView.leadingAnchor),
+            emptyLabel.trailingAnchor.constraint(lessThanOrEqualTo: emptyStateView.trailingAnchor),
+            emptyLabel.centerXAnchor.constraint(equalTo: emptyStateView.centerXAnchor),
+
+            emptySubtitleLabel.topAnchor.constraint(equalTo: emptyLabel.bottomAnchor, constant: 5),
+            emptySubtitleLabel.leadingAnchor.constraint(equalTo: emptyStateView.leadingAnchor),
+            emptySubtitleLabel.trailingAnchor.constraint(equalTo: emptyStateView.trailingAnchor),
+            emptySubtitleLabel.bottomAnchor.constraint(equalTo: emptyStateView.bottomAnchor),
         ])
     }
 
@@ -872,6 +903,9 @@ final class ClipboardPreviewPaneView: NSView {
                 urlFullBox.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.045).cgColor
                 urlFullBox.layer?.borderColor = NSColor.white.withAlphaComponent(0.10).cgColor
                 urlGlobeIconBox.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.22).cgColor
+
+                emptyIconBadgeBox.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.045).cgColor
+                emptyIconBadgeBox.layer?.borderColor = NSColor.white.withAlphaComponent(0.10).cgColor
             } else {
                 typeBadgeBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.045).cgColor
                 typeBadgeBox.layer?.borderColor = NSColor.black.withAlphaComponent(0.075).cgColor
@@ -892,6 +926,9 @@ final class ClipboardPreviewPaneView: NSView {
                 urlFullBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.028).cgColor
                 urlFullBox.layer?.borderColor = NSColor.black.withAlphaComponent(0.072).cgColor
                 urlGlobeIconBox.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.11).cgColor
+
+                emptyIconBadgeBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.028).cgColor
+                emptyIconBadgeBox.layer?.borderColor = NSColor.black.withAlphaComponent(0.072).cgColor
             }
 
             updateURLSecurityPillAppearance(isDark: isDark)
@@ -954,14 +991,15 @@ final class ClipboardPreviewPaneView: NSView {
         searchQuery: String = "",
         fullImage: NSImage?,
         filePreviewImage: NSImage?,
-        appIcon: NSImage?,
-        emptyMessage: String = "暂无剪贴板记录"
+        appIcon: NSImage?
     ) {
         guard let record, let semantic else {
-            showEmpty(message: emptyMessage)
+            let hasQuery = !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            showEmpty(hasSearchQuery: hasQuery, isFiltered: false)
             return
         }
 
+        setInspectorChromeHidden(false)
         hideAllContentContainers()
         activeSearchQuery = searchQuery
         setActionButtonsEnabled(true)
@@ -1274,13 +1312,42 @@ final class ClipboardPreviewPaneView: NSView {
         activeSearchQuery = ""
     }
 
-    func showEmpty(message: String) {
+    private func setInspectorChromeHidden(_ hidden: Bool) {
+        toolbarView.isHidden = hidden
+        headerDivider.isHidden = hidden
+        contentArea.isHidden = hidden
+        footerDivider.isHidden = hidden
+        footerView.isHidden = hidden
+    }
+
+    func showEmpty(
+        title: String = "暂无可预览内容",
+        hasSearchQuery: Bool = false,
+        isFiltered: Bool = false
+    ) {
         clearForIdle()
         hideAllContentContainers()
+        setInspectorChromeHidden(true)
+
         typeBadgeBox.isHidden = true
         headerSummaryLabel.stringValue = ""
+
+        let symbolName = (hasSearchQuery || isFiltered) ? "sidebar.right" : "doc.richtext"
+        let emptyConfig = NSImage.SymbolConfiguration(pointSize: 18.5, weight: .light)
+        emptyIconView.image = (
+            NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)
+            ?? NSImage(systemSymbolName: "sidebar.right", accessibilityDescription: nil)
+        )?.withSymbolConfiguration(emptyConfig)
+
+        emptyLabel.stringValue = title
+        if hasSearchQuery {
+            emptySubtitleLabel.stringValue = "按 ESC 清空搜索词，或按 Tab 切换筛选分类"
+        } else if isFiltered {
+            emptySubtitleLabel.stringValue = "按 Tab 切换筛选分类，或按 ⌘1 查看全部记录"
+        } else {
+            emptySubtitleLabel.stringValue = "复制文本、图片、链接或文件后将在此显示详情"
+        }
         emptyStateView.isHidden = false
-        emptyLabel.stringValue = message
 
         setActionButtonsEnabled(false)
         pinToListButton.setSymbol("pin")
