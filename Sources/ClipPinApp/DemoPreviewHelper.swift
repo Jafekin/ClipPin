@@ -240,6 +240,40 @@ enum DemoPreviewHelper {
                                 generatedFiles.append(destURL.path)
                             }
                         }
+
+                        // Deterministic conflict banner + row warnings + active shortcut recorder state
+                        if entry.tab == .hotkeys {
+                            let savedStates = settingsController.viewModel.demoStates
+                            let conflictStates: [HotkeyAction: HotkeyRegistrationState] = [
+                                .screenshotEdit: .conflict(reason: "与运行中的 PixPin 默认截图快捷键冲突"),
+                                .screenshotCopy: .registered,
+                                .pinFromClipboard: .registered,
+                                .toggleClipboard: .conflict(reason: "与运行中的 Maccy 默认剪贴板快捷键冲突"),
+                                .toggleAllPins: .registered
+                            ]
+                            settingsController.viewModel.demoStates = conflictStates
+                            settingsController.viewModel.recordingAction = .pinFromClipboard
+                            pumpRunLoop(seconds: 0.08)
+
+                            for theme in themes {
+                                settingsController.viewModel.demoStates = conflictStates
+                                settingsController.viewModel.recordingAction = .pinFromClipboard
+                                pumpRunLoop(seconds: 0.04)
+                                let destURL = outputDir.appendingPathComponent("settings_hotkeys_conflict_\(theme.suffix).png")
+                                if captureWindowSnapshot(
+                                    window: settingsWin,
+                                    appearanceName: theme.appearanceName,
+                                    destinationURL: destURL,
+                                    preferScreenCapture: canUseScreenCapture
+                                ) {
+                                    generatedFiles.append(destURL.path)
+                                }
+                            }
+
+                            settingsController.viewModel.recordingAction = nil
+                            settingsController.viewModel.demoStates = savedStates
+                            pumpRunLoop(seconds: 0.05)
+                        }
                     }
                 }
             }
@@ -1100,26 +1134,39 @@ enum DemoPreviewHelper {
                 written.append(vectorURL.path)
             }
 
-            // 2. Render Two-Tier Floating Annotation Toolbar in Light & Dark
+            // 2. Render Two-Tier Floating Annotation Toolbars across Arrow, Text, AutoMosaic & Watermark (Light & Dark)
             let session = AnnotationSessionController(
                 baseImage: baseCG,
                 dpiScale: dpiScale,
                 document: showcaseDoc,
                 showCaptureActions: true
             )
-            session.activeTool = .arrow
-            let toolbarView = session.toolbarView
-            toolbarView.layoutSubtreeIfNeeded()
-            let tbSize = toolbarView.bounds.size.width > 20
-                ? toolbarView.bounds.size
-                : toolbarView.intrinsicContentSize
+            let toolbarVariants: [(baseName: String, tool: AnnotationToolKind)] = [
+                ("annotation_toolbar", .arrow),
+                ("annotation_toolbar_text", .text),
+                ("annotation_toolbar_mosaic", .autoMosaic),
+                ("annotation_toolbar_watermark", .watermark)
+            ]
 
-            if tbSize.width > 20, tbSize.height > 20 {
+            for variant in toolbarVariants {
+                NSApp.appearance = NSAppearance(named: .aqua)
+                session.activeTool = variant.tool
+                pumpRunLoop(seconds: variant.tool == .autoMosaic ? 0.75 : 0.06)
+
+                let toolbarView = session.toolbarView
+                toolbarView.layoutSubtreeIfNeeded()
+                let intrinsic = toolbarView.intrinsicContentSize
+                let tbSize = NSSize(
+                    width: max(toolbarView.bounds.size.width, intrinsic.width),
+                    height: max(toolbarView.bounds.size.height, intrinsic.height)
+                )
+                guard tbSize.width > 20, tbSize.height > 20 else { continue }
+
                 let pad: CGFloat = 10
                 let hostSize = NSSize(width: tbSize.width + pad * 2, height: tbSize.height + pad * 2)
                 let hostWindow = NSPanel(
                     contentRect: NSRect(origin: .zero, size: hostSize),
-                    styleMask: [.borderless],
+                    styleMask: [.borderless, .nonactivatingPanel],
                     backing: .buffered,
                     defer: false
                 )
@@ -1128,11 +1175,13 @@ enum DemoPreviewHelper {
                 hostWindow.hasShadow = false
                 let hostView = NSView(frame: NSRect(origin: .zero, size: hostSize))
                 hostView.wantsLayer = true
+                toolbarView.removeFromSuperview()
                 toolbarView.frame = NSRect(x: pad, y: pad, width: tbSize.width, height: tbSize.height)
                 hostView.addSubview(toolbarView)
                 hostWindow.contentView = hostView
                 centerWindowOnMainScreen(hostWindow)
-                hostWindow.makeKeyAndOrderFront(nil)
+                hostWindow.orderFrontRegardless()
+                hostWindow.makeFirstResponder(nil)
 
                 for (suffix, appName) in [("light", NSAppearance.Name.aqua), ("dark", NSAppearance.Name.darkAqua)] {
                     guard let appearance = NSAppearance(named: appName) else { continue }
@@ -1141,7 +1190,7 @@ enum DemoPreviewHelper {
                     hostView.appearance = appearance
                     toolbarView.appearance = appearance
                     invalidateViewHierarchy(hostView)
-                    pumpRunLoop(seconds: 0.08)
+                    pumpRunLoop(seconds: 0.06)
 
                     let pxW = max(1, Int((hostSize.width * dpiScale).rounded()))
                     let pxH = max(1, Int((hostSize.height * dpiScale).rounded()))
@@ -1163,13 +1212,14 @@ enum DemoPreviewHelper {
                         hostView.cacheDisplay(in: hostView.bounds, to: rep)
                     }
 
-                    let outURL = outputDir.appendingPathComponent("annotation_toolbar_\(suffix).png")
+                    let outURL = outputDir.appendingPathComponent("\(variant.baseName)_\(suffix).png")
                     if let cg = rep.cgImage,
                        let data = ImageCodec.encodePNGData(from: cg, dpiScale: dpiScale),
                        (try? data.write(to: outURL, options: .atomic)) != nil {
                         written.append(outURL.path)
                     }
                 }
+                toolbarView.removeFromSuperview()
                 hostWindow.orderOut(nil)
             }
         }
