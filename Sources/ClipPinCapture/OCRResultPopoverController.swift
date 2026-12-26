@@ -21,8 +21,13 @@ final class OCRResultPopoverController: NSObject {
         let trimmedText = result.fullText.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasText = !trimmedText.isEmpty
 
-        let width: CGFloat = 436
-        let height: CGFloat = hasQR && hasText ? 378 : (hasQR ? 218 : (hasText ? 314 : 156))
+        let width: CGFloat = 468
+        let height = Self.computeDynamicHeight(
+            result: result,
+            width: width,
+            hasQR: hasQR,
+            hasText: hasText
+        )
 
         let panel = NSPanel(
             contentRect: NSRect(x: 0, y: 0, width: width, height: height),
@@ -177,10 +182,22 @@ final class OCRResultPopoverController: NSObject {
             textView.isSelectable = true
             textView.isRichText = false
             textView.drawsBackground = false
+            textView.textContainerInset = NSSize(width: 9, height: 9)
+            textView.textContainer?.lineFragmentPadding = 2
+            let para = NSMutableParagraphStyle()
+            para.lineSpacing = 2.5
+            textView.defaultParagraphStyle = para
+            textView.typingAttributes = [
+                .font: NSFont.systemFont(ofSize: 13),
+                .foregroundColor: NSColor.labelColor,
+                .paragraphStyle: para
+            ]
+            textView.string = result.fullText
             textView.font = NSFont.systemFont(ofSize: 13)
             textView.textColor = .labelColor
-            textView.textContainerInset = NSSize(width: 9, height: 9)
-            textView.string = result.fullText
+            if let storage = textView.textStorage, storage.length > 0 {
+                storage.addAttribute(.paragraphStyle, value: para, range: NSRange(location: 0, length: storage.length))
+            }
             textView.isVerticallyResizable = true
             textView.isHorizontallyResizable = false
             textView.autoresizingMask = [.width]
@@ -196,7 +213,7 @@ final class OCRResultPopoverController: NSObject {
 
             stack.addArrangedSubview(textCard)
             textCard.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-            textCard.heightAnchor.constraint(greaterThanOrEqualToConstant: 124).isActive = true
+            textCard.heightAnchor.constraint(greaterThanOrEqualToConstant: 58).isActive = true
             textCard.setContentHuggingPriority(.defaultLow, for: .vertical)
         } else if !hasQR {
             let emptyLabel = NSTextField(labelWithString: "未识别到文字或二维码")
@@ -338,6 +355,58 @@ final class OCRResultPopoverController: NSObject {
         }
         if wasOpen {
             onClose?()
+        }
+    }
+
+    private static func computeDynamicHeight(
+        result: OCRAnalysisResult,
+        width: CGFloat,
+        hasQR: Bool,
+        hasText: Bool
+    ) -> CGFloat {
+        // Fixed outer vertical chrome: top header (15 + 17 + 12 = 44) + bottom footer (12 + 28 + 13 = 53) = 97pt
+        let outerChrome: CGFloat = 97
+
+        if !hasQR && !hasText {
+            return 152
+        }
+
+        var contentH: CGFloat = 0
+        if hasQR {
+            let qrCount = CGFloat(max(1, result.qrPayloads.count))
+            // "二维码内容" label (~15pt) + 9pt gap + N * 34pt cards + (N-1) * 9pt gaps
+            contentH += 15 + 9 + qrCount * 34 + max(0, qrCount - 1) * 9
+            if hasText {
+                contentH += 9
+            }
+        }
+
+        if hasText {
+            let availTextW = max(180, width - 32 - 26)
+            let para = NSMutableParagraphStyle()
+            para.lineSpacing = 2.5
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 13),
+                .paragraphStyle: para
+            ]
+            let bounding = (result.fullText as NSString).boundingRect(
+                with: NSSize(width: availTextW, height: 2400),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: attrs
+            )
+            // 9pt top + 9pt bottom container inset + 2pt card border + 6pt optical breathing room
+            let textCardH = min(max(ceil(bounding.height) + 26, 62), 236)
+            // "识别文字" label (~15pt) + 9pt gap + textCardH
+            contentH += 15 + 9 + textCardH
+        }
+
+        let rawTotal = outerChrome + contentH
+        if hasQR && hasText {
+            return min(max(rawTotal, 248), 384)
+        } else if hasText {
+            return min(max(rawTotal, 196), 384)
+        } else {
+            return min(max(rawTotal, 162), 320)
         }
     }
 }
