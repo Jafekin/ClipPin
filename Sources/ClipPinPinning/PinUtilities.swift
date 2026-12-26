@@ -24,8 +24,8 @@ enum PinConstants {
     static let toolbarGap: CGFloat = 10.0
     static let toolbarShadowPadding: CGFloat = 14.0
     static let cascadeOffset: CGFloat = 24.0
-    static let snapThreshold: CGFloat = 7.0
-    static let screenSnapMargin: CGFloat = 8.0
+    static let snapThreshold: CGFloat = 5.0
+    static let screenSnapMargin: CGFloat = 12.0
     static let pinSnapGap: CGFloat = 8.0
 }
 
@@ -300,37 +300,36 @@ enum PinUtilities {
         let proposedMaxY = proposedOrigin.y + h
         let proposedMinX = proposedOrigin.x
         let proposedMaxX = proposedOrigin.x + w
+        let sameScreenBounds = screenVisibleFrame.insetBy(dx: -48, dy: -48)
 
-        for other in siblingFrames where other.width > 1 && other.height > 1 {
+        for other in siblingFrames where other.width > 1 && other.height > 1 && other.intersects(sameScreenBounds) {
             let verticalProximity = max(0, max(other.minY - proposedMaxY, proposedMinY - other.maxY))
             let horizontalProximity = max(0, max(other.minX - proposedMaxX, proposedMinX - other.maxX))
 
-            if verticalProximity <= 96 {
-                // Side-by-side adjacency (8pt gap & flush edge)
+            // Column edge & center alignment across the active screen
+            xCandidates.append(other.minX)
+            xCandidates.append(other.maxX - w)
+            xCandidates.append((other.midX - w * 0.5).rounded())
+
+            if verticalProximity <= 160 {
+                // Side-by-side adjacency (8pt comfortable gap & flush abutment)
                 xCandidates.append(other.maxX + gap)
                 xCandidates.append(other.minX - gap - w)
                 xCandidates.append(other.maxX)
                 xCandidates.append(other.minX - w)
             }
-            if verticalProximity <= 640 {
-                // Column alignment (left, right, center)
-                xCandidates.append(other.minX)
-                xCandidates.append(other.maxX - w)
-                xCandidates.append((other.midX - w * 0.5).rounded())
-            }
 
-            if horizontalProximity <= 96 {
-                // Stacked adjacency (8pt gap & flush edge)
+            // Row edge & center alignment across the active screen
+            yCandidates.append(other.maxY - h)
+            yCandidates.append(other.minY)
+            yCandidates.append((other.midY - h * 0.5).rounded())
+
+            if horizontalProximity <= 160 {
+                // Stacked adjacency (8pt comfortable gap & flush abutment)
                 yCandidates.append(other.maxY + gap)
                 yCandidates.append(other.minY - gap - h)
                 yCandidates.append(other.maxY)
                 yCandidates.append(other.minY - h)
-            }
-            if horizontalProximity <= 640 {
-                // Row alignment (top, bottom, center)
-                yCandidates.append(other.maxY - h)
-                yCandidates.append(other.minY)
-                yCandidates.append((other.midY - h * 0.5).rounded())
             }
         }
 

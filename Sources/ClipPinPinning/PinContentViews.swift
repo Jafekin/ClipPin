@@ -58,6 +58,7 @@ final class PinPanel: NSPanel {
     var onScrollEvent: ((NSEvent) -> Bool)?
     var onMagnifyEvent: ((NSEvent) -> Bool)?
     var onSmartMagnifyEvent: ((NSEvent) -> Bool)?
+    var onFlagsChangedEvent: ((NSEvent) -> Void)?
     var onDidMoveFrame: (() -> Void)?
 
     override init(
@@ -125,6 +126,11 @@ final class PinPanel: NSPanel {
         super.smartMagnify(with: event)
     }
 
+    override func flagsChanged(with event: NSEvent) {
+        super.flagsChanged(with: event)
+        onFlagsChangedEvent?(event)
+    }
+
     override func setFrameOrigin(_ point: NSPoint) {
         super.setFrameOrigin(point)
         onDidMoveFrame?()
@@ -145,8 +151,13 @@ final class PinPanel: NSPanel {
 final class PinSurfaceDragTracker {
     private var startMouseScreen: CGPoint?
     private var startWindowOrigin: CGPoint?
+    private var lastRawOrigin: CGPoint?
     private var pendingCommandDownEvent: NSEvent?
     private var didStartExternalDrag = false
+
+    var isActivelyDraggingWindow: Bool {
+        startWindowOrigin != nil && !didStartExternalDrag
+    }
 
     func beginMouseDown(with event: NSEvent, in view: NSView, onDoubleClick: (() -> Void)?) {
         view.window?.makeKeyAndOrderFront(nil)
@@ -163,10 +174,12 @@ final class PinSurfaceDragTracker {
             pendingCommandDownEvent = event
             startMouseScreen = NSEvent.mouseLocation
             startWindowOrigin = nil
+            lastRawOrigin = nil
         } else if let window = view.window {
             pendingCommandDownEvent = nil
             startMouseScreen = NSEvent.mouseLocation
             startWindowOrigin = window.frame.origin
+            lastRawOrigin = window.frame.origin
         }
     }
 
@@ -198,7 +211,22 @@ final class PinSurfaceDragTracker {
             x: startWindowOrigin.x + (currentMouse.x - startMouseScreen.x),
             y: startWindowOrigin.y + (currentMouse.y - startMouseScreen.y)
         )
+        lastRawOrigin = rawOrigin
         let finalOrigin = resolveSnappedOrigin?(rawOrigin, event.modifierFlags) ?? rawOrigin
+        window.setFrameOrigin(finalOrigin)
+    }
+
+    func updateModifiers(
+        _ flags: NSEvent.ModifierFlags,
+        in view: NSView,
+        resolveSnappedOrigin: ((CGPoint, NSEvent.ModifierFlags) -> CGPoint)?
+    ) {
+        guard isActivelyDraggingWindow,
+              let window = view.window,
+              let rawOrigin = lastRawOrigin else {
+            return
+        }
+        let finalOrigin = resolveSnappedOrigin?(rawOrigin, flags) ?? rawOrigin
         window.setFrameOrigin(finalOrigin)
     }
 
@@ -209,6 +237,7 @@ final class PinSurfaceDragTracker {
     func reset() {
         startMouseScreen = nil
         startWindowOrigin = nil
+        lastRawOrigin = nil
         pendingCommandDownEvent = nil
         didStartExternalDrag = false
     }
@@ -533,6 +562,10 @@ final class PinImageDisplayView: NSView {
 
     override func mouseUp(with event: NSEvent) {
         dragTracker.endMouseUp()
+    }
+
+    func handleDragModifiersChanged(_ flags: NSEvent.ModifierFlags) {
+        dragTracker.updateModifiers(flags, in: self, resolveSnappedOrigin: onResolveDragOrigin)
     }
 
     override func rightMouseDown(with event: NSEvent) {
@@ -983,6 +1016,10 @@ final class PinTextCardView: NSVisualEffectView {
 
     override func mouseUp(with event: NSEvent) {
         dragTracker.endMouseUp()
+    }
+
+    func handleDragModifiersChanged(_ flags: NSEvent.ModifierFlags) {
+        dragTracker.updateModifiers(flags, in: self, resolveSnappedOrigin: onResolveDragOrigin)
     }
 
     override func rightMouseDown(with event: NSEvent) {
