@@ -271,6 +271,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self?.updateStatusIconAppearance()
             }
             .store(in: &cancellables)
+
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            wsCenter.publisher(for: name)
+                .receive(on: RunLoop.main)
+                .sink { [weak self] note in
+                    guard let self else { return }
+                    let bid = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier
+                    if let bid, !HotkeyManager.monitoredConflictBundleIDs.contains(bid) {
+                        return
+                    }
+                    if self.isIsolatedMode {
+                        self.settingsController?.viewModel.demoStates = HotkeyPresentation.previewStates(for: AppSettings.shared)
+                    }
+                    self.updateStatusIconAppearance()
+                }
+                .store(in: &cancellables)
+        }
     }
 
     private var currentHasConflicts: Bool {
@@ -380,6 +398,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             enabled: pinCount > 0
         )
         statusMenu.addItem(closeAllItem)
+
+        statusMenu.addItem(.separator())
+
+        let unpinnedCount = isIsolatedMode ? 0 : ClipPinStorage.shared.unpinnedItemsCount()
+        let clearHistoryTitle = unpinnedCount > 0
+            ? "清空未固定剪贴板历史…（\(unpinnedCount)）"
+            : "清空未固定剪贴板历史…"
+        let clearHistoryItem = makeSimpleItem(
+            title: clearHistoryTitle,
+            symbol: "trash",
+            action: #selector(handleClearUnpinnedHistoryMenu),
+            enabled: unpinnedCount > 0
+        )
+        statusMenu.addItem(clearHistoryItem)
 
         statusMenu.addItem(.separator())
 
@@ -505,6 +537,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func handleCloseAllPins() {
         PinWindowManager.shared.closeAllPins()
+    }
+
+    @objc private func handleClearUnpinnedHistoryMenu() {
+        guard !isIsolatedMode else { return }
+        let count = ClipPinStorage.shared.unpinnedItemsCount()
+        guard count > 0 else { return }
+
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.icon = AppBrandIcon.appIcon
+        alert.messageText = "确定清空 \(count) 条未固定的剪贴板历史？"
+        alert.informativeText = "已固定的剪贴板条目以及最近关闭的贴图归档将被完整保留，此操作不可撤销。"
+        let clearButton = alert.addButton(withTitle: "清空历史")
+        clearButton.hasDestructiveAction = true
+        alert.addButton(withTitle: "取消")
+        alert.window.level = .floating
+
+        if alert.runModal() == .alertFirstButtonReturn {
+            ClipPinStorage.shared.clearUnpinnedHistory()
+            PasteboardService.shared.onItemsChanged?()
+            settingsController?.viewModel.refreshRuntimeMetrics()
+        }
     }
 
     @objc private func handleOpenHotkeyConflicts() {
