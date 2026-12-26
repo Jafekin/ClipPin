@@ -186,14 +186,22 @@ enum AppBrandIcon {
         return img
     }
 
-    /// Renders a razor-sharp `18×18pt` (`36×36px @2x`) macOS menu bar icon with true transparent
-    /// `.clear` knockouts around the top clasp and bottom-right crosshair / conflict indicator.
+    static let statusIconPointSize = NSSize(width: 18, height: 18)
+    static let conflictAccentCenterUnflipped = NSPoint(x: 13.5, y: 4.1)
+    static let conflictDotDiameter: CGFloat = 5.2
+    static var conflictDotRadius: CGFloat { conflictDotDiameter * 0.5 }
+
+    /// Renders a razor-sharp `18×18pt` (`36×36px @2x`) pure template (`isTemplate = true`) macOS menu bar icon
+    /// with true transparent `.clear` knockouts around the top clasp and bottom-right crosshair / conflict dot slot.
+    /// Keeping `isTemplate = true` even when `showConflictBadge == true` ensures macOS WindowServer tints the icon
+    /// white or black dynamically for every desktop wallpaper and menu-bar vibrancy state, while `StatusItemConflictDotView`
+    /// overlays the vivid `systemOrange` badge dot inside the knockout.
     static func renderStatusBarIcon(showConflictBadge: Bool) -> NSImage {
-        let size = NSSize(width: 18, height: 18)
+        let size = statusIconPointSize
         let image = NSImage(size: size, flipped: false) { _ in
             guard let cg = NSGraphicsContext.current?.cgContext else { return false }
 
-            let inkColor: NSColor = showConflictBadge ? .labelColor : .black
+            let inkColor: NSColor = .black
 
             // 1. Clipboard outer body
             let bodyRect = NSRect(x: 2.75, y: 2.25, width: 10.5, height: 12.25)
@@ -229,9 +237,9 @@ enum AppBrandIcon {
             inkColor.setFill()
             claspPath.fill()
 
-            // 4. Punch transparent knockout in bottom-right corner for crosshair or amber conflict dot
-            let accentCenter = NSPoint(x: 13.5, y: 4.1)
-            let knockoutRadius: CGFloat = showConflictBadge ? 3.55 : 3.45
+            // 4. Punch transparent knockout in bottom-right corner for crosshair or amber conflict dot overlay
+            let accentCenter = conflictAccentCenterUnflipped
+            let knockoutRadius: CGFloat = showConflictBadge ? 3.65 : 3.45
             cg.saveGState()
             cg.setBlendMode(.clear)
             let cornerKnockout = NSBezierPath(
@@ -245,17 +253,7 @@ enum AppBrandIcon {
             cornerKnockout.fill()
             cg.restoreGState()
 
-            if showConflictBadge {
-                let dotRadius: CGFloat = 2.55
-                let dotRect = NSRect(
-                    x: accentCenter.x - dotRadius,
-                    y: accentCenter.y - dotRadius,
-                    width: dotRadius * 2,
-                    height: dotRadius * 2
-                )
-                NSColor.systemOrange.setFill()
-                NSBezierPath(ovalIn: dotRect).fill()
-            } else {
+            if !showConflictBadge {
                 let arm: CGFloat = 2.2
                 let plus = NSBezierPath()
                 plus.move(to: NSPoint(x: accentCenter.x, y: accentCenter.y - arm))
@@ -270,7 +268,34 @@ enum AppBrandIcon {
 
             return true
         }
-        image.isTemplate = !showConflictBadge
+        image.isTemplate = true
         return image
+    }
+}
+
+/// Hit-transparent (`hitTest -> nil`) `5.2×5.2pt` `systemOrange` circular dot subview mounted on
+/// `NSStatusBarButton` when a hotkey conflict is detected, aligned concentrically inside the template icon's
+/// bottom-right `.clear` circular knockout regardless of `isFlipped` or menu bar height.
+final class StatusItemConflictDotView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    override func isAccessibilityElement() -> Bool {
+        false
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let iconSize = AppBrandIcon.statusIconPointSize
+        let originX = (bounds.width - iconSize.width) * 0.5
+        let originY = (bounds.height - iconSize.height) * 0.5
+        let cx = originX + AppBrandIcon.conflictAccentCenterUnflipped.x
+        let cy = isFlipped
+            ? (originY + (iconSize.height - AppBrandIcon.conflictAccentCenterUnflipped.y))
+            : (originY + AppBrandIcon.conflictAccentCenterUnflipped.y)
+        let r = AppBrandIcon.conflictDotRadius
+        let dotRect = NSRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2)
+        NSColor.systemOrange.setFill()
+        NSBezierPath(ovalIn: dotRect).fill()
     }
 }

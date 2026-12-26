@@ -470,9 +470,14 @@ enum DemoPreviewHelper {
                 }
             }
 
-            // 6. Annotation Two-Tier Toolbar (Light & Dark, activeTool = .arrow) + Full Vector Primitives Showcase
+            // 6. Annotation Two-Tier Toolbar (Light & Dark, activeTool = .arrow/.text/.autoMosaic/.watermark) + Full Vector Primitives Showcase
             autoreleasepool {
                 generatedFiles.append(contentsOf: renderAnnotationShowcasePNGs(into: outputDir))
+            }
+
+            // 7. macOS Menu Bar Status Icon Showcase (Light & Dark menu-bar vibrancy, normal + conflict template + SF Symbols)
+            autoreleasepool {
+                generatedFiles.append(contentsOf: renderMenuBarStatusShowcasePNGs(into: outputDir))
             }
 
             // Reset appearance and restore user's untouched AppSettings / UserDefaults before exit
@@ -1290,5 +1295,215 @@ enum DemoPreviewHelper {
         NSGraphicsContext.restoreGraphicsState()
 
         return ctx.makeImage()
+    }
+
+    // MARK: - Menu Bar Status Item Showcase (`menubar_status_light.png` & `menubar_status_dark.png`)
+
+    private static func renderMenuBarStatusShowcasePNGs(into outputDir: URL) -> [String] {
+        var written: [String] = []
+        let dpiScale: CGFloat = 2.0
+        let stripSize = NSSize(width: 484, height: 48)
+        let barHeight: CGFloat = 28
+
+        for (suffix, isDark) in [("light", false), ("dark", true)] {
+            let pxW = Int((stripSize.width * dpiScale).rounded())
+            let pxH = Int((stripSize.height * dpiScale).rounded())
+            guard let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: pxW,
+                pixelsHigh: pxH,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            ) else { continue }
+            rep.size = stripSize
+
+            let appearanceName: NSAppearance.Name = isDark ? .darkAqua : .aqua
+            let appearance = NSAppearance(named: appearanceName)
+
+            let hostView = NSView(frame: NSRect(origin: .zero, size: stripSize))
+            hostView.wantsLayer = true
+            hostView.appearance = appearance
+
+            // Custom backdrop view drawing realistic wallpaper sliver + translucent macOS Menu Bar
+            let backdrop = MenuBarShowcaseStripView(frame: NSRect(origin: .zero, size: stripSize), isDarkMenuBar: isDark, barHeight: barHeight)
+            hostView.addSubview(backdrop)
+
+            let barMinY = stripSize.height - barHeight
+            let inkColor: NSColor = isDark
+                ? NSColor(white: 1.0, alpha: 0.94)
+                : NSColor(white: 0.08, alpha: 0.92)
+
+            // 1. Normal template ClipPin status button (isTemplate = true tinted via contentTintColor)
+            let normalIcon = AppBrandIcon.renderStatusBarIcon(showConflictBadge: false)
+            let normalButton = makeMenuBarMockStatusButton(
+                frame: NSRect(x: 84, y: barMinY + 3, width: 26, height: 22),
+                templateImage: normalIcon,
+                tintColor: inkColor,
+                includeConflictDot: false
+            )
+            hostView.addSubview(normalButton)
+
+            // 2. Conflict-badged template ClipPin status button (isTemplate = true + hit-transparent systemOrange dot subview)
+            let conflictIcon = AppBrandIcon.renderStatusBarIcon(showConflictBadge: true)
+            let conflictButton = makeMenuBarMockStatusButton(
+                frame: NSRect(x: 194, y: barMinY + 3, width: 26, height: 22),
+                templateImage: conflictIcon,
+                tintColor: inkColor,
+                includeConflictDot: true
+            )
+            hostView.addSubview(conflictButton)
+
+            // 3. Neighboring standard macOS status bar SF Symbols (`wifi`, `magnifyingglass`, `battery.100`)
+            let systemSymbols: [(name: String, x: CGFloat, pointSize: CGFloat)] = [
+                ("wifi", 284, 13.5),
+                ("magnifyingglass", 320, 13.0),
+                ("battery.100", 356, 14.5)
+            ]
+            for sym in systemSymbols {
+                if let raw = NSImage(systemSymbolName: sym.name, accessibilityDescription: nil) {
+                    let cfg = NSImage.SymbolConfiguration(pointSize: sym.pointSize, weight: .medium)
+                    let img = raw.withSymbolConfiguration(cfg) ?? raw
+                    img.isTemplate = true
+                    let btn = makeMenuBarMockStatusButton(
+                        frame: NSRect(x: sym.x, y: barMinY + 3, width: 28, height: 22),
+                        templateImage: img,
+                        tintColor: inkColor,
+                        includeConflictDot: false
+                    )
+                    hostView.addSubview(btn)
+                }
+            }
+
+            invalidateViewHierarchy(hostView)
+
+            if let appearance {
+                appearance.performAsCurrentDrawingAppearance {
+                    hostView.cacheDisplay(in: hostView.bounds, to: rep)
+                }
+            } else {
+                hostView.cacheDisplay(in: hostView.bounds, to: rep)
+            }
+
+            let outURL = outputDir.appendingPathComponent("menubar_status_\(suffix).png")
+            if let cg = rep.cgImage,
+               let data = ImageCodec.encodePNGData(from: cg, dpiScale: dpiScale),
+               (try? data.write(to: outURL, options: .atomic)) != nil {
+                written.append(outURL.path)
+            }
+        }
+
+        return written
+    }
+
+    private static func makeMenuBarMockStatusButton(
+        frame: NSRect,
+        templateImage: NSImage,
+        tintColor: NSColor,
+        includeConflictDot: Bool
+    ) -> NSButton {
+        let button = NSButton(frame: frame)
+        button.isBordered = false
+        button.bezelStyle = .regularSquare
+        button.imagePosition = .imageOnly
+        button.imageScaling = .scaleNone
+        button.image = templateImage
+        button.contentTintColor = tintColor
+        if includeConflictDot {
+            let dotView = StatusItemConflictDotView(frame: button.bounds)
+            dotView.autoresizingMask = [.width, .height]
+            button.addSubview(dotView)
+        }
+        return button
+    }
+}
+
+private final class MenuBarShowcaseStripView: NSView {
+    let isDarkMenuBar: Bool
+    let barHeight: CGFloat
+
+    init(frame frameRect: NSRect, isDarkMenuBar: Bool, barHeight: CGFloat) {
+        self.isDarkMenuBar = isDarkMenuBar
+        self.barHeight = barHeight
+        super.init(frame: frameRect)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        // 1. Desktop wallpaper backdrop
+        let wallStart = isDarkMenuBar
+            ? NSColor(srgbRed: 0.08, green: 0.12, blue: 0.24, alpha: 1.0)
+            : NSColor(srgbRed: 0.78, green: 0.87, blue: 0.98, alpha: 1.0)
+        let wallEnd = isDarkMenuBar
+            ? NSColor(srgbRed: 0.12, green: 0.22, blue: 0.36, alpha: 1.0)
+            : NSColor(srgbRed: 0.88, green: 0.93, blue: 0.99, alpha: 1.0)
+        NSGradient(starting: wallStart, ending: wallEnd)?.draw(in: bounds, angle: 0)
+
+        // 2. Translucent macOS Menu Bar strip at top
+        let barRect = NSRect(x: 0, y: bounds.height - barHeight, width: bounds.width, height: barHeight)
+        let barFill = isDarkMenuBar
+            ? NSColor(srgbRed: 0.12, green: 0.14, blue: 0.20, alpha: 0.86)
+            : NSColor(srgbRed: 0.96, green: 0.97, blue: 0.99, alpha: 0.88)
+        barFill.setFill()
+        barRect.fill()
+
+        // Bottom menu bar hairline
+        let sepColor = isDarkMenuBar
+            ? NSColor(white: 1.0, alpha: 0.12)
+            : NSColor(white: 0.0, alpha: 0.10)
+        sepColor.setFill()
+        NSRect(x: 0, y: barRect.minY, width: bounds.width, height: 0.5).fill()
+
+        // Highlight pill behind the two ClipPin icon slots so their bounds are easy to read
+        let pillFill = isDarkMenuBar
+            ? NSColor(white: 1.0, alpha: 0.10)
+            : NSColor(white: 0.0, alpha: 0.055)
+        for slotX in [CGFloat(84), CGFloat(194)] {
+            let slotRect = NSRect(x: slotX - 2, y: barRect.minY + 3, width: 30, height: 22)
+            pillFill.setFill()
+            NSBezierPath(roundedRect: slotRect, xRadius: 5, yRadius: 5).fill()
+        }
+
+        let labelColor = isDarkMenuBar
+            ? NSColor(white: 1.0, alpha: 0.82)
+            : NSColor(white: 0.12, alpha: 0.78)
+        let captionAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 10.5, weight: .medium),
+            .foregroundColor: labelColor
+        ]
+        ("正常模板" as NSString).draw(at: NSPoint(x: 36, y: barRect.minY + 7.5), withAttributes: captionAttrs)
+        ("冲突角标" as NSString).draw(at: NSPoint(x: 146, y: barRect.minY + 7.5), withAttributes: captionAttrs)
+
+        // Subtle divider between ClipPin showcase and system status icons
+        let vDiv = isDarkMenuBar ? NSColor(white: 1.0, alpha: 0.16) : NSColor(white: 0.0, alpha: 0.14)
+        vDiv.setFill()
+        NSRect(x: 264, y: barRect.minY + 6, width: 1, height: 16).fill()
+
+        // Clock readout at right edge matching macOS Menu Bar
+        let clockColor = isDarkMenuBar
+            ? NSColor(white: 1.0, alpha: 0.94)
+            : NSColor(white: 0.08, alpha: 0.92)
+        let clockAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 12.0, weight: .medium),
+            .foregroundColor: clockColor
+        ]
+        ("周日 14:30" as NSString).draw(at: NSPoint(x: 398, y: barRect.minY + 6.5), withAttributes: clockAttrs)
+
+        // Bottom caption strip on wallpaper sliver
+        let subColor = isDarkMenuBar
+            ? NSColor(white: 1.0, alpha: 0.65)
+            : NSColor(white: 0.15, alpha: 0.68)
+        let subAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 9.5, weight: .medium),
+            .foregroundColor: subColor
+        ]
+        ("isTemplate = true 原生着色 · 镂空橙点零遮挡" as NSString).draw(at: NSPoint(x: 36, y: 4), withAttributes: subAttrs)
     }
 }

@@ -21,10 +21,16 @@ fi
 
 echo "==> Assembling $APP_DIR"
 rm -rf "$APP_DIR"
-mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
+mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources/zh-Hans.lproj" "$APP_DIR/Contents/Resources/zh_CN.lproj"
 
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/ClipPin"
 chmod +x "$APP_DIR/Contents/MacOS/ClipPin"
+
+cat > "$APP_DIR/Contents/Resources/zh-Hans.lproj/InfoPlist.strings" <<'STRINGS'
+"CFBundleDisplayName" = "ClipPin";
+"CFBundleName" = "ClipPin";
+STRINGS
+cp "$APP_DIR/Contents/Resources/zh-Hans.lproj/InfoPlist.strings" "$APP_DIR/Contents/Resources/zh_CN.lproj/InfoPlist.strings"
 
 echo "==> Generating AppIcon.icns"
 swift "$REPO_ROOT/scripts/generate_icon.swift" "$APP_DIR/Contents/Resources/AppIcon.icns"
@@ -35,7 +41,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key>
-    <string>zh_CN</string>
+    <string>zh-Hans</string>
     <key>CFBundleDisplayName</key>
     <string>ClipPin</string>
     <key>CFBundleExecutable</key>
@@ -46,6 +52,11 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
     <string>com.jafekin.ClipPin</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>zh-Hans</string>
+        <string>zh_CN</string>
+    </array>
     <key>CFBundleName</key>
     <string>ClipPin</string>
     <key>CFBundlePackageType</key>
@@ -60,10 +71,14 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
     <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright © 2026 ClipPin. Pure Native macOS.</string>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
     <key>NSScreenCaptureUsageDescription</key>
     <string>ClipPin 需要屏幕录制权限以进行区域截图、窗口吸附、取色与滚动长截图。</string>
+    <key>NSSupportsAutomaticGraphicsSwitching</key>
+    <true/>
 </dict>
 </plist>
 PLIST

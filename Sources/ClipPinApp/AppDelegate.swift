@@ -13,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let openSettingsNotification = Notification.Name("com.jafekin.ClipPin.openSettings")
 
     private var statusItem: NSStatusItem?
+    private var statusConflictDotView: StatusItemConflictDotView?
     private let statusMenu = NSMenu()
     private var settingsController: SettingsWindowController?
     private var cancellables: Set<AnyCancellable> = []
@@ -317,6 +318,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let hasConflicts = currentHasConflicts
         button.image = AppBrandIcon.renderStatusBarIcon(showConflictBadge: hasConflicts)
         button.imagePosition = .imageOnly
+
+        if hasConflicts {
+            let dotView: StatusItemConflictDotView
+            if let existing = statusConflictDotView {
+                dotView = existing
+            } else {
+                let created = StatusItemConflictDotView(frame: button.bounds)
+                created.autoresizingMask = [.width, .height]
+                button.addSubview(created)
+                statusConflictDotView = created
+                dotView = created
+            }
+            dotView.frame = button.bounds
+            dotView.isHidden = false
+            dotView.needsDisplay = true
+        } else {
+            statusConflictDotView?.isHidden = true
+        }
+
         button.toolTip = hasConflicts
             ? "ClipPin（检测到快捷键冲突，点击查看）"
             : "ClipPin — 剪贴板 · 截图 · 贴图"
