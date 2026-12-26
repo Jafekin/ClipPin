@@ -671,17 +671,12 @@ final class LongShotController: NSObject {
         panel.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 4)
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
 
-        let effect = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        let effect = ContinuousVisualEffectView(frame: NSRect(x: 0, y: 0, width: width, height: height), cornerRadius: 14)
         effect.material = .hudWindow
         effect.state = .active
         effect.blendingMode = .behindWindow
         effect.appearance = NSAppearance(named: .darkAqua)
-        effect.wantsLayer = true
-        effect.layer?.cornerRadius = 14
-        effect.layer?.cornerCurve = .continuous
-        effect.layer?.masksToBounds = true
-        effect.layer?.borderWidth = 0.75
-        effect.layer?.borderColor = NSColor.white.withAlphaComponent(0.20).cgColor
+        effect.fixedDarkBorderAlpha = 0.20
         panel.contentView = effect
 
         let veil = NSView()

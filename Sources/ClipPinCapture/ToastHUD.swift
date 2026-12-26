@@ -95,28 +95,23 @@ public final class ToastHUD {
     }
 
     static func makeToastView(message: String, symbolName: String? = nil) -> NSVisualEffectView {
-        let height: CGFloat = 38
-        let effect = NSVisualEffectView()
+        let height: CGFloat = 36
+        let effect = ContinuousVisualEffectView(cornerRadius: height * 0.5)
         effect.material = .hudWindow
         effect.state = .active
         effect.blendingMode = .behindWindow
         effect.appearance = NSAppearance(named: .darkAqua)
-        effect.wantsLayer = true
-        effect.layer?.cornerRadius = height * 0.5
-        effect.layer?.cornerCurve = .continuous
-        effect.layer?.masksToBounds = true
-        effect.layer?.borderWidth = 0.75
-        effect.layer?.borderColor = NSColor.white.withAlphaComponent(0.20).cgColor
+        effect.fixedDarkBorderAlpha = 0.20
 
         let veil = NSView()
         veil.wantsLayer = true
-        veil.layer?.backgroundColor = NSColor(srgbRed: 0.08, green: 0.09, blue: 0.12, alpha: 0.52).cgColor
+        veil.layer?.backgroundColor = NSColor(srgbRed: 0.08, green: 0.09, blue: 0.12, alpha: 0.56).cgColor
         veil.translatesAutoresizingMaskIntoConstraints = false
         effect.addSubview(veil)
 
         let resolved = resolveSymbolAndTint(for: message, overrideSymbol: symbolName)
         let iconView = NSImageView()
-        let config = NSImage.SymbolConfiguration(pointSize: 14.5, weight: .semibold)
+        let config = NSImage.SymbolConfiguration(pointSize: 15.0, weight: .semibold)
         iconView.image = NSImage(systemSymbolName: resolved.symbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(config)
         iconView.contentTintColor = resolved.tint
@@ -124,8 +119,8 @@ public final class ToastHUD {
         effect.addSubview(iconView)
 
         let label = NSTextField(labelWithString: message)
-        label.font = NSFont.systemFont(ofSize: 13.0, weight: .medium)
-        label.textColor = NSColor(white: 0.97, alpha: 1.0)
+        label.font = NSFont.systemFont(ofSize: 13.5, weight: .medium)
+        label.textColor = NSColor(white: 0.98, alpha: 1.0)
         label.lineBreakMode = .byTruncatingMiddle
         label.translatesAutoresizingMaskIntoConstraints = false
         effect.addSubview(label)
@@ -136,18 +131,18 @@ public final class ToastHUD {
             veil.leadingAnchor.constraint(equalTo: effect.leadingAnchor),
             veil.trailingAnchor.constraint(equalTo: effect.trailingAnchor),
 
-            iconView.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: 14),
+            iconView.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: 16),
             iconView.centerYAnchor.constraint(equalTo: effect.centerYAnchor),
-            iconView.widthAnchor.constraint(equalToConstant: 17),
-            iconView.heightAnchor.constraint(equalToConstant: 17),
+            iconView.widthAnchor.constraint(equalToConstant: 18),
+            iconView.heightAnchor.constraint(equalToConstant: 18),
 
-            label.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 8),
-            label.trailingAnchor.constraint(equalTo: effect.trailingAnchor, constant: -16),
+            label.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 8.5),
+            label.trailingAnchor.constraint(equalTo: effect.trailingAnchor, constant: -18),
             label.centerYAnchor.constraint(equalTo: effect.centerYAnchor)
         ])
 
         let textSize = label.intrinsicContentSize
-        let width = ceil(min(max(14 + 17 + 8 + textSize.width + 16, 128), 460))
+        let width = ceil(min(max(16 + 18 + 8.5 + textSize.width + 18, 136), 460))
         effect.frame = NSRect(x: 0, y: 0, width: width, height: height)
         effect.layoutSubtreeIfNeeded()
         return effect

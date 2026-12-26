@@ -130,6 +130,20 @@ enum ResizeHandle: CaseIterable {
         }
     }
 
+    /// Clamps handle centers slightly inside `containerBounds` so 8×8pt circular handles
+    /// never clip into semicircles when selection reaches full-screen edges.
+    func displayPoint(in rect: CGRect, clampedWithin containerBounds: CGRect, inset: CGFloat = 5.0) -> CGPoint {
+        let raw = anchorPoint(in: rect)
+        let minX = containerBounds.minX + inset
+        let maxX = max(minX, containerBounds.maxX - inset)
+        let minY = containerBounds.minY + inset
+        let maxY = max(minY, containerBounds.maxY - inset)
+        return CGPoint(
+            x: min(max(raw.x, minX), maxX),
+            y: min(max(raw.y, minY), maxY)
+        )
+    }
+
     func resizedRect(
         from startRect: CGRect,
         delta: CGPoint,
@@ -546,6 +560,22 @@ enum CaptureGeometry {
         return path
     }
 
+    /// Creates a crisp @2x continuous-corner alpha mask image for `NSVisualEffectView.maskImage`
+    /// so neither live WindowServer backdrops nor offscreen `cacheDisplay` ever leak corner bleed triangles.
+    static func makeContinuousMaskImage(size: NSSize, cornerRadius: CGFloat) -> NSImage? {
+        guard size.width >= 2, size.height >= 2 else { return nil }
+        let img = NSImage(size: size, flipped: false) { rect in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            ctx.clear(rect)
+            let path = continuousRoundedPath(in: rect, radius: cornerRadius)
+            ctx.addPath(path)
+            ctx.setFillColor(NSColor.black.cgColor)
+            ctx.fillPath()
+            return true
+        }
+        return img
+    }
+
     static func pixelRect(forLocalRect localRect: CGRect, screenFrame: CGRect, imageWidth: Int, imageHeight: Int) -> CGRect {
         let scaleX = CGFloat(imageWidth) / max(1, screenFrame.width)
         let scaleY = CGFloat(imageHeight) / max(1, screenFrame.height)
@@ -733,5 +763,87 @@ enum CaptureSavePanel {
             ToastHUD.show(message: "保存失败：\(error.localizedDescription)")
             completion?(false)
         }
+    }
+}
+
+/// `NSVisualEffectView` subclass that applies an exact continuous-squircle `maskImage` and synchronized
+/// `CAShapeLayer` hairline rim so corners never bleed outside rounded borders in live windows or PNG snapshots.
+final class ContinuousVisualEffectView: NSVisualEffectView {
+    var cornerRadius: CGFloat {
+        didSet {
+            guard cornerRadius != oldValue else { return }
+            updateMaskAndRim()
+        }
+    }
+    var fixedDarkBorderAlpha: CGFloat? {
+        didSet { updateBorderColor() }
+    }
+
+    private let rimLayer = CAShapeLayer()
+    private var lastMaskedSize: NSSize = .zero
+    private var lastMaskedRadius: CGFloat = -1
+
+    init(frame frameRect: NSRect = .zero, cornerRadius: CGFloat) {
+        self.cornerRadius = cornerRadius
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = cornerRadius
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+
+        rimLayer.fillColor = nil
+        rimLayer.lineWidth = 0.75
+        layer?.addSublayer(rimLayer)
+        updateBorderColor()
+        updateMaskAndRim()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layout() {
+        super.layout()
+        // Keep rimLayer above all subview layers
+        if let sublayers = layer?.sublayers, sublayers.last !== rimLayer {
+            rimLayer.removeFromSuperlayer()
+            layer?.addSublayer(rimLayer)
+        }
+        updateMaskAndRim()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateBorderColor()
+    }
+
+    private func updateMaskAndRim() {
+        layer?.cornerRadius = cornerRadius
+        guard bounds.width >= 2, bounds.height >= 2 else { return }
+
+        if bounds.size != lastMaskedSize || cornerRadius != lastMaskedRadius {
+            lastMaskedSize = bounds.size
+            lastMaskedRadius = cornerRadius
+            maskImage = CaptureGeometry.makeContinuousMaskImage(size: bounds.size, cornerRadius: cornerRadius)
+        }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        rimLayer.frame = bounds
+        let insetRect = bounds.insetBy(dx: 0.4, dy: 0.4)
+        rimLayer.path = CaptureGeometry.continuousRoundedPath(in: insetRect, radius: max(0, cornerRadius - 0.4))
+        CATransaction.commit()
+    }
+
+    private func updateBorderColor() {
+        if let fixedAlpha = fixedDarkBorderAlpha {
+            rimLayer.strokeColor = NSColor.white.withAlphaComponent(fixedAlpha).cgColor
+            return
+        }
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        rimLayer.strokeColor = (isDark
+            ? NSColor.white.withAlphaComponent(0.18)
+            : NSColor.black.withAlphaComponent(0.12)).cgColor
     }
 }

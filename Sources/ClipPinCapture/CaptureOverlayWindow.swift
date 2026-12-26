@@ -112,9 +112,17 @@ final class CaptureOverlayView: NSView {
         return true
     }
 
+    var safeVisibleBoundsOverride: CGRect?
+
     /// Safe display region in overlay-local coordinates (strictly clearing Menu Bar, MacBook Notch, and Dock).
     var safeVisibleBounds: CGRect {
-        CaptureGeometry.safeLocalBounds(
+        if let overrideRect = safeVisibleBoundsOverride {
+            let clamped = overrideRect.intersection(bounds)
+            if !clamped.isNull && clamped.width >= 80 && clamped.height >= 80 {
+                return clamped
+            }
+        }
+        return CaptureGeometry.safeLocalBounds(
             for: snapshot.screen,
             screenFrame: snapshot.frame,
             overlayBounds: bounds
@@ -261,6 +269,15 @@ final class CaptureOverlayView: NSView {
 
         magnifierView.isHidden = true
         needsDisplay = true
+        restoreCanvasFirstResponderIfAppropriate()
+    }
+
+    private func restoreCanvasFirstResponderIfAppropriate() {
+        guard phase == .editing, let panel = ownerPanel, let canvas = mountedCanvasView else { return }
+        if let responder = panel.firstResponder as? NSTextView, responder.isEditable {
+            return
+        }
+        panel.makeFirstResponder(canvas)
     }
 
     func unmountAnnotationViews() {
@@ -298,7 +315,9 @@ final class CaptureOverlayView: NSView {
         let maxW = max(160, safe.width - margin * 2)
         size.width = min(size.width, maxW)
 
-        var x = sel.maxX - size.width
+        // Center horizontally on selection midpoint (clamped within safeVisibleBounds),
+        // falling back to clean bottom-right safe inset on full-screen / tall selections.
+        var x = sel.midX - size.width * 0.5
         x = min(max(x, safe.minX + margin), safe.maxX - size.width - margin)
 
         let belowY = sel.minY - gap - size.height
@@ -579,6 +598,7 @@ final class CaptureOverlayView: NSView {
             if let sel = selectionLocalRect, let panel = ownerPanel {
                 delegate?.overlayDidCompleteSelection(sel, on: panel)
             }
+            restoreCanvasFirstResponderIfAppropriate()
 
         case .resizing:
             dragOp = .none
@@ -586,6 +606,7 @@ final class CaptureOverlayView: NSView {
                 applySelectionRect(sel, notifyFinished: true)
             }
             updateCursor(at: local, allowCanvasPassThrough: true)
+            restoreCanvasFirstResponderIfAppropriate()
 
         case .moving:
             dragOp = .none
@@ -593,6 +614,7 @@ final class CaptureOverlayView: NSView {
                 applySelectionRect(sel, notifyFinished: true)
             }
             updateCursor(at: local, allowCanvasPassThrough: true)
+            restoreCanvasFirstResponderIfAppropriate()
 
         case .none:
             break
@@ -643,7 +665,7 @@ final class CaptureOverlayView: NSView {
             (a.isCorner ? 0 : 1) < (b.isCorner ? 0 : 1)
         }
         for handle in orderedHandles where handle.isVisible(for: rect) {
-            let anchor = handle.anchorPoint(in: rect)
+            let anchor = handle.displayPoint(in: rect, clampedWithin: bounds, inset: 5.5)
             if hypot(point.x - anchor.x, point.y - anchor.y) <= hitRadius {
                 return handle
             }
@@ -823,20 +845,23 @@ final class CaptureOverlayView: NSView {
                 drawRuleOfThirds(in: cutout, ctx: ctx)
             }
 
-            // Crisp dual-contrast selection frame
+            // Crisp dual-contrast selection frame (inset slightly at screen boundary so full-screen border isn't half-clipped)
+            let frameRect = cutout.intersection(bounds.insetBy(dx: 0.8, dy: 0.8))
             ctx.saveGState()
-            ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.42).cgColor)
-            ctx.setLineWidth(2.6)
-            ctx.stroke(cutout)
+            if !frameRect.isNull && frameRect.width >= 2 && frameRect.height >= 2 {
+                ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.42).cgColor)
+                ctx.setLineWidth(2.6)
+                ctx.stroke(frameRect)
 
-            ctx.setStrokeColor(accent.cgColor)
-            ctx.setLineWidth(1.5)
-            ctx.stroke(cutout)
+                ctx.setStrokeColor(accent.cgColor)
+                ctx.setLineWidth(1.5)
+                ctx.stroke(frameRect)
 
-            if cutout.width >= 8 && cutout.height >= 8 {
-                ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.30).cgColor)
-                ctx.setLineWidth(0.6)
-                ctx.stroke(cutout.insetBy(dx: 0.9, dy: 0.9))
+                if frameRect.width >= 8 && frameRect.height >= 8 {
+                    ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.30).cgColor)
+                    ctx.setLineWidth(0.6)
+                    ctx.stroke(frameRect.insetBy(dx: 0.9, dy: 0.9))
+                }
             }
             ctx.restoreGState()
 
@@ -858,7 +883,7 @@ final class CaptureOverlayView: NSView {
                     color: NSColor.black.withAlphaComponent(0.36).cgColor
                 )
                 for handle in ResizeHandle.allCases where handle.isVisible(for: cutout) {
-                    let p = handle.anchorPoint(in: cutout)
+                    let p = handle.displayPoint(in: cutout, clampedWithin: bounds, inset: 5.5)
                     let handleRect = CGRect(x: p.x - 4.0, y: p.y - 4.0, width: 8.0, height: 8.0)
                     ctx.setFillColor(NSColor.white.cgColor)
                     ctx.fillEllipse(in: handleRect)
@@ -909,24 +934,23 @@ final class CaptureOverlayView: NSView {
         let textSize = (text as NSString).size(withAttributes: attrs)
         let pillW = ceil(textSize.width) + 16
         let pillH: CGFloat = 22
-        return placeTopLeftPill(size: CGSize(width: pillW, height: pillH), for: rect, safeBounds: safeBounds)
+        return placeTopLeftPill(size: CGSize(width: pillW, height: pillH), for: rect, safeBounds: safeBounds, gap: 8)
     }
 
-    private func placeTopLeftPill(size: CGSize, for rect: CGRect, safeBounds: CGRect) -> CGRect {
+    private func placeTopLeftPill(size: CGSize, for rect: CGRect, safeBounds: CGRect, gap: CGFloat = 8) -> CGRect {
         let margin: CGFloat = 8
-        let gap: CGFloat = 7
 
         let aboveY = rect.maxY + gap
         let fitsAbove = (aboveY + size.height <= safeBounds.maxY - 6)
 
-        let rawX = fitsAbove ? rect.minX : max(rect.minX + 8, safeBounds.minX + margin)
+        let rawX = fitsAbove ? rect.minX : max(rect.minX + 10, safeBounds.minX + margin)
         let x = min(max(rawX, safeBounds.minX + margin), max(safeBounds.minX + margin, safeBounds.maxX - size.width - margin))
 
         let y: CGFloat
         if fitsAbove {
             y = max(safeBounds.minY + margin, aboveY)
         } else {
-            let insideTopY = min(rect.maxY - 8 - size.height, safeBounds.maxY - margin - size.height)
+            let insideTopY = min(rect.maxY - 10 - size.height, safeBounds.maxY - margin - size.height)
             y = max(safeBounds.minY + margin, insideTopY)
         }
 
@@ -1031,7 +1055,7 @@ final class CaptureOverlayView: NSView {
         let titleDrawW = min(ceil(rawTitleSize.width), maxTitleW)
         let pillW = fixedChrome + titleDrawW
 
-        let pillRect = placeTopLeftPill(size: CGSize(width: pillW, height: pillH), for: rect, safeBounds: safeBounds)
+        let pillRect = placeTopLeftPill(size: CGSize(width: pillW, height: pillH), for: rect, safeBounds: safeBounds, gap: 9.5)
         drawFrostedPillBackground(rect: pillRect, radius: 8.0, in: ctx)
 
         var x = pillRect.minX + 9
@@ -1083,7 +1107,7 @@ final class CaptureOverlayView: NSView {
         let fixedChrome = 9 + iconLead + 16 + ceil(dimSize.width) + 9
         let titleDrawW = min(ceil(rawTitleSize.width), max(60, maxPillW - fixedChrome))
         let pillW = fixedChrome + titleDrawW
-        return placeTopLeftPill(size: CGSize(width: pillW, height: pillH), for: rect, safeBounds: safeBounds)
+        return placeTopLeftPill(size: CGSize(width: pillW, height: pillH), for: rect, safeBounds: safeBounds, gap: 9.5)
     }
 }
 

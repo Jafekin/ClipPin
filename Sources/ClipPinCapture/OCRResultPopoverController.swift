@@ -21,17 +21,15 @@ final class OCRResultPopoverController: NSObject {
         let trimmedText = result.fullText.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasText = !trimmedText.isEmpty
 
-        let width: CGFloat = 396
-        let height: CGFloat = hasQR && hasText ? 372 : (hasQR ? 216 : (hasText ? 312 : 156))
+        let width: CGFloat = 436
+        let height: CGFloat = hasQR && hasText ? 378 : (hasQR ? 218 : (hasText ? 314 : 156))
 
         let panel = NSPanel(
             contentRect: NSRect(x: 0, y: 0, width: width, height: height),
-            styleMask: [.titled, .closable, .fullSizeContentView, .nonactivatingPanel],
+            styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
-        panel.titleVisibility = .hidden
-        panel.titlebarAppearsTransparent = true
         panel.isMovableByWindowBackground = true
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -41,25 +39,16 @@ final class OCRResultPopoverController: NSObject {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
-        panel.standardWindowButton(.closeButton)?.isHidden = true
-        panel.standardWindowButton(.miniaturizeButton)?.isHidden = true
-        panel.standardWindowButton(.zoomButton)?.isHidden = true
 
-        let effect = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        let effect = ContinuousVisualEffectView(frame: NSRect(x: 0, y: 0, width: width, height: height), cornerRadius: 14)
         effect.material = .popover
         effect.state = .active
         effect.blendingMode = .behindWindow
-        effect.wantsLayer = true
-        effect.layer?.cornerRadius = 14
-        effect.layer?.cornerCurve = .continuous
-        effect.layer?.masksToBounds = true
-        effect.layer?.borderWidth = 0.75
-        effect.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.45).cgColor
         panel.contentView = effect
 
         let iconSymbol = hasQR && !hasText ? "qrcode.viewfinder" : "text.viewfinder"
         let headerIcon = NSImageView()
-        let symCfg = NSImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
+        let symCfg = NSImage.SymbolConfiguration(pointSize: 14.5, weight: .semibold)
         headerIcon.image = NSImage(systemSymbolName: iconSymbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(symCfg)
         headerIcon.contentTintColor = .controlAccentColor
@@ -98,7 +87,7 @@ final class OCRResultPopoverController: NSObject {
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 10
+        stack.spacing = 9
         stack.translatesAutoresizingMaskIntoConstraints = false
         effect.addSubview(stack)
 
@@ -109,32 +98,61 @@ final class OCRResultPopoverController: NSObject {
             stack.addArrangedSubview(qrHeader)
 
             for payload in result.qrPayloads {
-                let row = NSStackView()
-                row.orientation = .horizontal
-                row.alignment = .centerY
-                row.spacing = 8
-                row.translatesAutoresizingMaskIntoConstraints = false
+                let qrCard = AdaptiveOCRTextCardView(cornerRadius: 8)
+                qrCard.translatesAutoresizingMaskIntoConstraints = false
+
+                let qrIcon = NSImageView()
+                qrIcon.image = NSImage(systemSymbolName: "qrcode", accessibilityDescription: nil)?
+                    .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12.0, weight: .medium))
+                qrIcon.contentTintColor = .secondaryLabelColor
+                qrIcon.translatesAutoresizingMaskIntoConstraints = false
 
                 let field = NSTextField(string: payload)
                 field.isEditable = false
                 field.isSelectable = true
-                field.isBordered = true
-                field.isBezeled = true
-                field.bezelStyle = .roundedBezel
-                field.font = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
+                field.isBordered = false
+                field.isBezeled = false
+                field.drawsBackground = false
+                field.font = NSFont.monospacedSystemFont(ofSize: 11.0, weight: .regular)
+                field.textColor = .labelColor
                 field.lineBreakMode = .byTruncatingMiddle
                 field.setContentHuggingPriority(.defaultLow, for: .horizontal)
-                row.addArrangedSubview(field)
+                field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+                field.translatesAutoresizingMaskIntoConstraints = false
 
-                let copyQRBtn = CopyPayloadButton(title: "复制", payload: payload, toastMessage: "已复制二维码内容")
-                copyQRBtn.bezelStyle = .rounded
-                copyQRBtn.controlSize = .small
-                copyQRBtn.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-                copyQRBtn.setContentHuggingPriority(.required, for: .horizontal)
-                row.addArrangedSubview(copyQRBtn)
+                let copyQRBtn = OCRCapsuleButton(
+                    title: "复制",
+                    symbolName: "doc.on.doc",
+                    isPrimaryAccent: false,
+                    compact: true
+                ) {
+                    PasteboardService.shared.copyTextToClipboard(payload, recordInHistory: false)
+                    ToastHUD.show(message: "已复制二维码内容")
+                }
 
-                stack.addArrangedSubview(row)
-                row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+                qrCard.addSubview(qrIcon)
+                qrCard.addSubview(field)
+                qrCard.addSubview(copyQRBtn)
+
+                NSLayoutConstraint.activate([
+                    qrCard.heightAnchor.constraint(equalToConstant: 34),
+                    qrIcon.leadingAnchor.constraint(equalTo: qrCard.leadingAnchor, constant: 10),
+                    qrIcon.centerYAnchor.constraint(equalTo: qrCard.centerYAnchor),
+                    qrIcon.widthAnchor.constraint(equalToConstant: 14),
+                    qrIcon.heightAnchor.constraint(equalToConstant: 14),
+
+                    field.leadingAnchor.constraint(equalTo: qrIcon.trailingAnchor, constant: 7),
+                    field.centerYAnchor.constraint(equalTo: qrCard.centerYAnchor),
+                    field.trailingAnchor.constraint(equalTo: copyQRBtn.leadingAnchor, constant: -8),
+
+                    copyQRBtn.trailingAnchor.constraint(equalTo: qrCard.trailingAnchor, constant: -5),
+                    copyQRBtn.centerYAnchor.constraint(equalTo: qrCard.centerYAnchor),
+                    copyQRBtn.heightAnchor.constraint(equalToConstant: 24),
+                    copyQRBtn.widthAnchor.constraint(equalToConstant: 56)
+                ])
+
+                stack.addArrangedSubview(qrCard)
+                qrCard.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
             }
         }
 
@@ -144,7 +162,7 @@ final class OCRResultPopoverController: NSObject {
             textHeader.textColor = .secondaryLabelColor
             stack.addArrangedSubview(textHeader)
 
-            let textCard = AdaptiveOCRTextCardView()
+            let textCard = AdaptiveOCRTextCardView(cornerRadius: 9)
             textCard.translatesAutoresizingMaskIntoConstraints = false
 
             let scroll = NSScrollView()
@@ -161,7 +179,7 @@ final class OCRResultPopoverController: NSObject {
             textView.drawsBackground = false
             textView.font = NSFont.systemFont(ofSize: 13)
             textView.textColor = .labelColor
-            textView.textContainerInset = NSSize(width: 8, height: 8)
+            textView.textContainerInset = NSSize(width: 9, height: 9)
             textView.string = result.fullText
             textView.isVerticallyResizable = true
             textView.isHorizontallyResizable = false
@@ -197,22 +215,56 @@ final class OCRResultPopoverController: NSObject {
         footer.translatesAutoresizingMaskIntoConstraints = false
         effect.addSubview(footer)
 
-        let doneBtn = NSButton(title: "关闭 (ESC)", target: self, action: #selector(handleClose))
-        doneBtn.bezelStyle = .rounded
+        let doneBtn = OCRCapsuleButton(
+            title: "关闭 (ESC)",
+            symbolName: nil,
+            isPrimaryAccent: false,
+            compact: false
+        ) { [weak self] in
+            self?.close()
+        }
+        doneBtn.widthAnchor.constraint(equalToConstant: 92).isActive = true
+        doneBtn.heightAnchor.constraint(equalToConstant: 28).isActive = true
         footer.addArrangedSubview(doneBtn)
 
+        let primaryCopyAction: (() -> Void)?
         if hasText {
-            let copyAllBtn = CopyPayloadButton(title: "复制全部文字", payload: result.fullText, toastMessage: "已复制全部文字")
-            copyAllBtn.bezelStyle = .rounded
-            copyAllBtn.bezelColor = .controlAccentColor
-            copyAllBtn.keyEquivalent = "\r"
+            let fullText = result.fullText
+            let copyAllBtn = OCRCapsuleButton(
+                title: "复制全部文字",
+                symbolName: "doc.on.doc",
+                isPrimaryAccent: true,
+                compact: false
+            ) {
+                PasteboardService.shared.copyTextToClipboard(fullText, recordInHistory: false)
+                ToastHUD.show(message: "已复制全部文字")
+            }
+            copyAllBtn.widthAnchor.constraint(equalToConstant: 122).isActive = true
+            copyAllBtn.heightAnchor.constraint(equalToConstant: 28).isActive = true
             footer.addArrangedSubview(copyAllBtn)
+            primaryCopyAction = {
+                PasteboardService.shared.copyTextToClipboard(fullText, recordInHistory: false)
+                ToastHUD.show(message: "已复制全部文字")
+            }
         } else if let firstQR = result.qrPayloads.first {
-            let copyQRBtn = CopyPayloadButton(title: "复制二维码", payload: firstQR, toastMessage: "已复制二维码内容")
-            copyQRBtn.bezelStyle = .rounded
-            copyQRBtn.bezelColor = .controlAccentColor
-            copyQRBtn.keyEquivalent = "\r"
+            let copyQRBtn = OCRCapsuleButton(
+                title: "复制二维码",
+                symbolName: "doc.on.doc",
+                isPrimaryAccent: true,
+                compact: false
+            ) {
+                PasteboardService.shared.copyTextToClipboard(firstQR, recordInHistory: false)
+                ToastHUD.show(message: "已复制二维码内容")
+            }
+            copyQRBtn.widthAnchor.constraint(equalToConstant: 112).isActive = true
+            copyQRBtn.heightAnchor.constraint(equalToConstant: 28).isActive = true
             footer.addArrangedSubview(copyQRBtn)
+            primaryCopyAction = {
+                PasteboardService.shared.copyTextToClipboard(firstQR, recordInHistory: false)
+                ToastHUD.show(message: "已复制二维码内容")
+            }
+        } else {
+            primaryCopyAction = nil
         }
 
         NSLayoutConstraint.activate([
@@ -235,7 +287,7 @@ final class OCRResultPopoverController: NSObject {
             stack.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -12),
 
             footer.trailingAnchor.constraint(equalTo: effect.trailingAnchor, constant: -16),
-            footer.bottomAnchor.constraint(equalTo: effect.bottomAnchor, constant: -12)
+            footer.bottomAnchor.constraint(equalTo: effect.bottomAnchor, constant: -13)
         ])
 
         // Smart Notch/MenuBar/Dock-safe placement beside anchor selection without clipping off-screen.
@@ -259,6 +311,10 @@ final class OCRResultPopoverController: NSObject {
             guard let self, self.isVisible else { return event }
             if event.keyCode == 53 { // ESC
                 self.close()
+                return nil
+            }
+            if (event.keyCode == 36 || event.keyCode == 76), let primaryCopyAction {
+                primaryCopyAction()
                 return nil
             }
             return event
@@ -286,34 +342,14 @@ final class OCRResultPopoverController: NSObject {
     }
 }
 
-private final class CopyPayloadButton: NSButton {
-    private let payload: String
-    private let toastMessage: String
-
-    init(title: String, payload: String, toastMessage: String) {
-        self.payload = payload
-        self.toastMessage = toastMessage
-        super.init(frame: .zero)
-        self.title = title
-        self.target = self
-        self.action = #selector(copyAction)
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    @objc private func copyAction() {
-        PasteboardService.shared.copyTextToClipboard(payload, recordInHistory: false)
-        ToastHUD.show(message: toastMessage)
-    }
-}
-
 private final class AdaptiveOCRTextCardView: NSView {
-    override init(frame frameRect: NSRect) {
+    private let radius: CGFloat
+
+    init(frame frameRect: NSRect = .zero, cornerRadius: CGFloat = 8) {
+        self.radius = cornerRadius
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.cornerRadius = 8
+        layer?.cornerRadius = cornerRadius
         layer?.cornerCurve = .continuous
         layer?.borderWidth = 0.75
         updateColors()
@@ -332,11 +368,149 @@ private final class AdaptiveOCRTextCardView: NSView {
     private func updateColors() {
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         if isDark {
-            layer?.backgroundColor = NSColor(srgbRed: 0.09, green: 0.10, blue: 0.12, alpha: 0.82).cgColor
+            layer?.backgroundColor = NSColor(srgbRed: 0.09, green: 0.10, blue: 0.12, alpha: 0.84).cgColor
             layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
         } else {
-            layer?.backgroundColor = NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.90).cgColor
+            layer?.backgroundColor = NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.92).cgColor
+            layer?.borderColor = NSColor.black.withAlphaComponent(0.11).cgColor
+        }
+    }
+}
+
+private final class OCRCapsuleButton: NSControl {
+    private let isPrimaryAccent: Bool
+    private let compact: Bool
+    private let onClick: () -> Void
+    private let iconView = NSImageView()
+    private let titleField = NSTextField(labelWithString: "")
+    private var trackingRef: NSTrackingArea?
+    private var isHovered = false
+    private var isPressed = false
+
+    init(
+        title: String,
+        symbolName: String?,
+        isPrimaryAccent: Bool,
+        compact: Bool,
+        onClick: @escaping () -> Void
+    ) {
+        self.isPrimaryAccent = isPrimaryAccent
+        self.compact = compact
+        self.onClick = onClick
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = compact ? 6 : 7
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = compact ? 3.5 : 5
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+
+        if let symbolName {
+            let cfg = NSImage.SymbolConfiguration(pointSize: compact ? 10.5 : 11.5, weight: .semibold)
+            iconView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+                .withSymbolConfiguration(cfg)
+            iconView.translatesAutoresizingMaskIntoConstraints = false
+            row.addArrangedSubview(iconView)
+        }
+
+        titleField.stringValue = title
+        titleField.font = NSFont.systemFont(
+            ofSize: compact ? 11.0 : 12.0,
+            weight: isPrimaryAccent ? .semibold : .medium
+        )
+        titleField.translatesAutoresizingMaskIntoConstraints = false
+        row.addArrangedSubview(titleField)
+
+        NSLayoutConstraint.activate([
+            row.centerXAnchor.constraint(equalTo: centerXAnchor),
+            row.centerYAnchor.constraint(equalTo: centerYAnchor)
+        ])
+
+        updateAppearance()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingRef {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingRef = area
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        updateAppearance()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        isPressed = false
+        updateAppearance()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        isPressed = true
+        updateAppearance()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let inside = bounds.contains(convert(event.locationInWindow, from: nil))
+        isPressed = false
+        updateAppearance()
+        if inside {
+            onClick()
+        }
+    }
+
+    private func updateAppearance() {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        if isPrimaryAccent {
+            let alpha: CGFloat = isPressed ? 0.80 : (isHovered ? 0.90 : 1.0)
+            let accent = NSColor.controlAccentColor.usingColorSpace(.sRGB)
+                ?? NSColor(srgbRed: 0.04, green: 0.52, blue: 1.0, alpha: 1.0)
+            layer?.backgroundColor = accent.withAlphaComponent(alpha).cgColor
+            layer?.borderWidth = 0
+            titleField.textColor = .white
+            iconView.contentTintColor = .white
+        } else if isDark {
+            let alpha: CGFloat = isPressed ? 0.22 : (isHovered ? 0.16 : 0.10)
+            layer?.backgroundColor = NSColor.white.withAlphaComponent(alpha).cgColor
+            layer?.borderWidth = 0.5
+            layer?.borderColor = NSColor.white.withAlphaComponent(0.15).cgColor
+            let fg = NSColor(white: 0.92, alpha: 1.0)
+            titleField.textColor = fg
+            iconView.contentTintColor = fg
+        } else {
+            let alpha: CGFloat = isPressed ? 0.13 : (isHovered ? 0.09 : 0.055)
+            layer?.backgroundColor = NSColor.black.withAlphaComponent(alpha).cgColor
+            layer?.borderWidth = 0.5
             layer?.borderColor = NSColor.black.withAlphaComponent(0.12).cgColor
+            let fg = NSColor(white: 0.18, alpha: 1.0)
+            titleField.textColor = fg
+            iconView.contentTintColor = fg
         }
     }
 }

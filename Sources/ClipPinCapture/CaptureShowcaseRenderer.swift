@@ -12,7 +12,9 @@ public enum CaptureShowcaseRenderer {
         try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
 
         let screen = NSScreen.main ?? NSScreen.screens.first
-        let logicalSize = CGSize(width: 960, height: 600)
+        let logicalSize = CGSize(width: 1040, height: 680)
+        // Deterministic MacBook Pro Notch/MenuBar (top 38pt) + Dock (bottom 54pt) safe visible bounds
+        let deterministicSafeBounds = CGRect(x: 0, y: 54, width: logicalSize.width, height: logicalSize.height - 54 - 38)
         let dpiScale: CGFloat = 2.0
         guard let syntheticDesktop = makeSyntheticDesktopCGImage(logicalSize: logicalSize, scale: dpiScale) else {
             return
@@ -21,7 +23,7 @@ public enum CaptureShowcaseRenderer {
         // 1. MagnifierHUDView (HEX & RGB at max 6K coordinates)
         if let patch = CaptureImageHelper.samplePatch(
             from: syntheticDesktop,
-            atLocalPoint: CGPoint(x: 200, y: 410),
+            atLocalPoint: CGPoint(x: 240, y: 470),
             screenFrame: CGRect(origin: .zero, size: logicalSize),
             gridSize: MagnifierHUDView.gridSize
         ) {
@@ -46,8 +48,8 @@ public enum CaptureShowcaseRenderer {
             try writeViewPNG(magRGB, scale: dpiScale, to: outputDirectory.appendingPathComponent("capture_magnifier_rgb.png"))
         }
 
-        // 2. ToastHUD Capsule
-        let toastView = ToastHUD.makeToastView(message: "已复制截图 (1240×780)")
+        // 2. ToastHUD Capsule (36pt height, bleed-free continuous capsule)
+        let toastView = ToastHUD.makeToastView(message: "已复制截图 (1360×800)")
         try writeViewPNG(toastView, scale: dpiScale, to: outputDirectory.appendingPathComponent("capture_toast_hud.png"))
 
         guard let targetScreen = screen else { return }
@@ -59,24 +61,26 @@ public enum CaptureShowcaseRenderer {
             image: syntheticDesktop
         )
 
-        // 3. Window Hover Snapping Overlay + Frosted Header Pill + Magnifier
+        let mockWindowFrame = CGRect(x: 150, y: 176, width: 740, height: 400)
+
+        // 3. Window Hover Snapping Overlay + Real Safari Icon + 7pt Frosted Header Pill Gap + Magnifier
         let hoverOverlay = CaptureOverlayView(
             frame: NSRect(origin: .zero, size: logicalSize),
             snapshot: snap,
             mode: .edit
         )
-        let safariIcon = NSWorkspace.shared.icon(for: .application)
-        safariIcon.size = NSSize(width: 16, height: 16)
+        hoverOverlay.safeVisibleBoundsOverride = deterministicSafeBounds
+        let safariIcon = resolveRealSafariIcon()
         let mockWin = WindowSnapshot(
             windowID: 101,
             ownerPID: 99999,
             ownerName: "Safari 浏览器",
             title: "ScreenCaptureKit — Apple Developer",
             appIcon: safariIcon,
-            appKitFrame: CGRect(x: 110, y: 110, width: 620, height: 390)
+            appKitFrame: mockWindowFrame
         )
         hoverOverlay.setWindowSnapshots([mockWin])
-        hoverOverlay.seedHover(atLocalPoint: CGPoint(x: 360, y: 310))
+        hoverOverlay.seedHover(atLocalPoint: CGPoint(x: 420, y: 360))
         try writeViewPNG(hoverOverlay, scale: dpiScale, to: outputDirectory.appendingPathComponent("capture_window_snap.png"))
         hoverOverlay.teardown()
 
@@ -86,17 +90,19 @@ public enum CaptureShowcaseRenderer {
             snapshot: snap,
             mode: .edit
         )
-        dragOverlay.applySelectionForShowcase(CGRect(x: 110, y: 150, width: 520, height: 340), asActiveDrag: true)
+        dragOverlay.safeVisibleBoundsOverride = deterministicSafeBounds
+        dragOverlay.applySelectionForShowcase(CGRect(x: 150, y: 200, width: 560, height: 360), asActiveDrag: true)
         try writeViewPNG(dragOverlay, scale: dpiScale, to: outputDirectory.appendingPathComponent("capture_dragging_thirds.png"))
         dragOverlay.teardown()
 
-        // 5. Editing Selection Overlay + 8×8 Handles + Dimensions Pill + Mounted Annotation Toolbar
+        // 5. Editing Selection Overlay + 8×8 Handles + Dimensions Pill + Centered Below-Selection Floating Toolbar
         let editOverlay = CaptureOverlayView(
             frame: NSRect(origin: .zero, size: logicalSize),
             snapshot: snap,
             mode: .edit
         )
-        let selRect = CGRect(x: 110, y: 130, width: 620, height: 380)
+        editOverlay.safeVisibleBoundsOverride = deterministicSafeBounds
+        let selRect = mockWindowFrame
         if let cropped = CaptureImageHelper.crop(image: syntheticDesktop, localRect: selRect, screenFrame: snap.frame) {
             editOverlay.applySelectionForShowcase(selRect, asActiveDrag: false)
             let session = AnnotationSessionController(
@@ -110,12 +116,13 @@ public enum CaptureShowcaseRenderer {
         }
         editOverlay.teardown()
 
-        // 6. Full-Screen Selection Overlay verifying Notch/MenuBar & Dock Safe Inset Layout
+        // 6. Full-Screen Selection Overlay verifying Unclipped 8×8 Edge Handles + Notch/Dock Safe Inset Layout
         let fullOverlay = CaptureOverlayView(
             frame: NSRect(origin: .zero, size: logicalSize),
             snapshot: snap,
             mode: .edit
         )
+        fullOverlay.safeVisibleBoundsOverride = deterministicSafeBounds
         let fullRect = CGRect(origin: .zero, size: logicalSize)
         if let croppedFull = CaptureImageHelper.crop(image: syntheticDesktop, localRect: fullRect, screenFrame: snap.frame) {
             fullOverlay.applySelectionForShowcase(fullRect, asActiveDrag: false)
@@ -130,7 +137,7 @@ public enum CaptureShowcaseRenderer {
         }
         fullOverlay.teardown()
 
-        // 7. LongShotController Control Capsule
+        // 7. LongShotController Control Capsule (with ContinuousVisualEffectView maskImage)
         if let cropped = CaptureImageHelper.crop(image: syntheticDesktop, localRect: selRect, screenFrame: snap.frame) {
             let ls = LongShotController()
             ls.start(
@@ -145,7 +152,7 @@ public enum CaptureShowcaseRenderer {
             ls.stopAndCleanup()
         }
 
-        // 8. OCRResultPopoverController (Light & Dark)
+        // 8. OCRResultPopoverController (Light & Dark, bleed-free continuous corners & vibrant blue CTA)
         let ocr = OCRResultPopoverController()
         let demoOCR = OCRAnalysisResult(
             blocks: [],
@@ -155,11 +162,34 @@ public enum CaptureShowcaseRenderer {
         ocr.show(result: demoOCR, anchorRect: CGRect(x: 200, y: 200, width: 320, height: 240), onScreen: targetScreen)
         if let ocrView = ocr.window?.contentView {
             ocrView.appearance = NSAppearance(named: .aqua)
+            ocrView.layoutSubtreeIfNeeded()
             try writeViewPNG(ocrView, scale: dpiScale, to: outputDirectory.appendingPathComponent("capture_ocr_popover.png"))
+            try writeViewPNG(ocrView, scale: dpiScale, to: outputDirectory.appendingPathComponent("capture_ocr_popover_light.png"))
             ocrView.appearance = NSAppearance(named: .darkAqua)
+            ocrView.layoutSubtreeIfNeeded()
             try writeViewPNG(ocrView, scale: dpiScale, to: outputDirectory.appendingPathComponent("capture_ocr_popover_dark.png"))
         }
         ocr.close()
+    }
+
+    private static func resolveRealSafariIcon() -> NSImage {
+        let rawIcon: NSImage
+        if let safariURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Safari") {
+            rawIcon = NSWorkspace.shared.icon(forFile: safariURL.path)
+        } else if let finderURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder") {
+            rawIcon = NSWorkspace.shared.icon(forFile: finderURL.path)
+        } else if let sym = NSImage(systemSymbolName: "safari.fill", accessibilityDescription: nil) {
+            rawIcon = sym
+        } else {
+            rawIcon = NSWorkspace.shared.icon(for: .application)
+        }
+
+        let small = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { rect in
+            NSGraphicsContext.current?.imageInterpolation = .high
+            rawIcon.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1.0)
+            return true
+        }
+        return small
     }
 
     @MainActor
@@ -169,7 +199,7 @@ public enum CaptureShowcaseRenderer {
         guard size.width >= 1, size.height >= 1 else { return }
         let pxW = Int(round(size.width * scale))
         let pxH = Int(round(size.height * scale))
-        guard let rep = NSBitmapImageRep(
+        guard let rawRep = NSBitmapImageRep(
             bitmapDataPlanes: nil,
             pixelsWide: pxW,
             pixelsHigh: pxH,
@@ -181,9 +211,47 @@ public enum CaptureShowcaseRenderer {
             bytesPerRow: 0,
             bitsPerPixel: 0
         ) else { return }
-        rep.size = size
-        view.cacheDisplay(in: view.bounds, to: rep)
-        if let data = rep.representation(using: .png, properties: [:]) {
+        rawRep.size = size
+        view.cacheDisplay(in: view.bounds, to: rawRep)
+
+        // Apply exact continuous-corner alpha mask when snapshotting standalone rounded HUD cards
+        // (since `NSView.cacheDisplay` bypasses WindowServer's `NSVisualEffectView.maskImage` compositor).
+        let clipRadius: CGFloat
+        if let continuousEffect = view as? ContinuousVisualEffectView {
+            clipRadius = continuousEffect.cornerRadius
+        } else if view is MagnifierHUDView {
+            clipRadius = 12.0
+        } else {
+            clipRadius = 0
+        }
+
+        if clipRadius > 0, let rawCG = rawRep.cgImage {
+            let cs = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+            if let ctx = CGContext(
+                data: nil,
+                width: pxW,
+                height: pxH,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: cs,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) {
+                ctx.clear(CGRect(x: 0, y: 0, width: pxW, height: pxH))
+                ctx.saveGState()
+                ctx.scaleBy(x: scale, y: scale)
+                ctx.addPath(CaptureGeometry.continuousRoundedPath(in: CGRect(origin: .zero, size: size), radius: clipRadius))
+                ctx.clip()
+                ctx.draw(rawCG, in: CGRect(origin: .zero, size: size))
+                ctx.restoreGState()
+                if let maskedCG = ctx.makeImage(),
+                   let pngData = CaptureImageHelper.encodePNG(maskedCG, dpiScale: scale) {
+                    try pngData.write(to: url, options: .atomic)
+                    return
+                }
+            }
+        }
+
+        if let data = rawRep.representation(using: .png, properties: [:]) {
             try data.write(to: url, options: .atomic)
         }
     }
@@ -207,8 +275,8 @@ public enum CaptureShowcaseRenderer {
 
         // Wallpaper gradient
         let colors = [
-            CGColor(srgbRed: 0.11, green: 0.16, blue: 0.28, alpha: 1.0),
-            CGColor(srgbRed: 0.07, green: 0.24, blue: 0.36, alpha: 1.0)
+            CGColor(srgbRed: 0.10, green: 0.15, blue: 0.27, alpha: 1.0),
+            CGColor(srgbRed: 0.06, green: 0.22, blue: 0.34, alpha: 1.0)
         ] as CFArray
         if let grad = CGGradient(colorsSpace: cs, colors: colors, locations: [0.0, 1.0]) {
             ctx.drawLinearGradient(
@@ -219,8 +287,24 @@ public enum CaptureShowcaseRenderer {
             )
         }
 
-        // Simulated Safari window card at (110, 110, 620, 390)
-        let winRect = CGRect(x: 110, y: 110, width: 620, height: 390)
+        // Subtle simulated macOS Menu Bar (top 38pt) + MacBook camera Notch + bottom Dock bar
+        let menuBarH: CGFloat = 38
+        ctx.setFillColor(CGColor(srgbRed: 0.05, green: 0.07, blue: 0.12, alpha: 0.55))
+        ctx.fill(CGRect(x: 0, y: logicalSize.height - menuBarH, width: logicalSize.width, height: menuBarH))
+        let notchW: CGFloat = 164
+        let notchRect = CGRect(x: (logicalSize.width - notchW) * 0.5, y: logicalSize.height - 32, width: notchW, height: 32)
+        ctx.addPath(CaptureGeometry.continuousRoundedPath(in: notchRect, radius: 9))
+        ctx.setFillColor(CGColor(srgbRed: 0.01, green: 0.01, blue: 0.02, alpha: 0.96))
+        ctx.fillPath()
+
+        let dockW: CGFloat = 360
+        let dockRect = CGRect(x: (logicalSize.width - dockW) * 0.5, y: 6, width: dockW, height: 42)
+        ctx.addPath(CaptureGeometry.continuousRoundedPath(in: dockRect, radius: 13))
+        ctx.setFillColor(CGColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.12))
+        ctx.fillPath()
+
+        // Simulated Safari window card at (150, 176, 740, 400)
+        let winRect = CGRect(x: 150, y: 176, width: 740, height: 400)
         let winPath = CaptureGeometry.continuousRoundedPath(in: winRect, radius: 11)
         ctx.saveGState()
         ctx.addPath(winPath)
@@ -242,14 +326,14 @@ public enum CaptureShowcaseRenderer {
 
         // Accent hero banner inside window
         ctx.setFillColor(CGColor(srgbRed: 0.04, green: 0.52, blue: 1.0, alpha: 1.0))
-        ctx.fill(CGRect(x: winRect.minX + 28, y: winRect.maxY - 140, width: 260, height: 72))
+        ctx.fill(CGRect(x: winRect.minX + 28, y: winRect.maxY - 140, width: 280, height: 74))
 
         // Mock content bars
         ctx.setFillColor(CGColor(srgbRed: 0.20, green: 0.24, blue: 0.30, alpha: 0.85))
-        ctx.fill(CGRect(x: winRect.minX + 28, y: winRect.maxY - 180, width: 420, height: 14))
+        ctx.fill(CGRect(x: winRect.minX + 28, y: winRect.maxY - 182, width: 460, height: 14))
         ctx.setFillColor(CGColor(srgbRed: 0.45, green: 0.50, blue: 0.58, alpha: 0.55))
-        ctx.fill(CGRect(x: winRect.minX + 28, y: winRect.maxY - 208, width: 520, height: 10))
-        ctx.fill(CGRect(x: winRect.minX + 28, y: winRect.maxY - 228, width: 470, height: 10))
+        ctx.fill(CGRect(x: winRect.minX + 28, y: winRect.maxY - 210, width: 580, height: 10))
+        ctx.fill(CGRect(x: winRect.minX + 28, y: winRect.maxY - 230, width: 520, height: 10))
         ctx.restoreGState()
 
         return ctx.makeImage()
