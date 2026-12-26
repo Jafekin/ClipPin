@@ -58,6 +58,38 @@ private enum ToolbarDrawing {
         return img
     }
 
+    /// Locale-invariant geometric `"Aa"` template icon (`isTemplate = true`) so `CFBundleDevelopmentRegion = zh_CN`
+    /// never auto-substitutes SF Symbol `"textformat"` with squeezed Chinese `"格式"` text.
+    static let textAaTemplateImage: NSImage = {
+        let size = NSSize(width: 20, height: 18)
+        let img = NSImage(size: size, flipped: false) { rect in
+            guard let cg = NSGraphicsContext.current?.cgContext else { return false }
+            let baseFont = NSFont.systemFont(ofSize: 14.2, weight: .medium)
+            let font: NSFont
+            if let desc = baseFont.fontDescriptor.withDesign(.rounded),
+               let rounded = NSFont(descriptor: desc, size: 14.2) {
+                font = rounded
+            } else {
+                font = baseFont
+            }
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: NSColor.black,
+                .kern: -0.2
+            ]
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: "Aa", attributes: attrs))
+            let ink = CTLineGetBoundsWithOptions(line, [.useGlyphPathBounds])
+            cg.textPosition = CGPoint(
+                x: rect.midX - ink.midX,
+                y: rect.midY - ink.midY
+            )
+            CTLineDraw(line, cg)
+            return true
+        }
+        img.isTemplate = true
+        return img
+    }()
+
     /// Draws `text` optically dead-centered inside `rect` (in a flipped or unflipped `CGContext`)
     /// using CoreText glyph ink bounds anchored to `"H中2x"` vertical reference so CJK & Latin baselines align cleanly.
     static func drawCenteredLabel(
@@ -283,7 +315,7 @@ private final class ToolbarIconButton: NSButton {
         if !isEnabled {
             layer?.backgroundColor = NSColor.clear.cgColor
             layer?.borderWidth = 0
-            contentTintColor = NSColor.labelColor.withAlphaComponent(isDark ? 0.30 : 0.26)
+            contentTintColor = NSColor.labelColor.withAlphaComponent(isDark ? 0.36 : 0.28)
             return
         }
         if isSelectedTool {
@@ -883,9 +915,18 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
             }
         }
 
+        func iconImage(activeTool: AnnotationToolKind, style: AnnotationToolStyle, symbolConfig: NSImage.SymbolConfiguration) -> NSImage? {
+            if self == .text && activeTool != .watermark {
+                return ToolbarDrawing.textAaTemplateImage
+            }
+            let sym = symbolName(activeTool: activeTool, style: style)
+            return NSImage(systemSymbolName: sym, accessibilityDescription: tooltip)?
+                .withSymbolConfiguration(symbolConfig)
+        }
+
         var tooltip: String {
             switch self {
-            case .select: return "选择与移动 (V)"
+            case .select: return "选择与移动 (V) · 点击选中标注 · 双击文字重编辑 · ⌘D 复制 · ⌫ 删除"
             case .shape: return "矩形 (R) / 椭圆 (O) · 按住 ⇧ 正方/正圆"
             case .spotlight: return "聚光灯 / 高亮 (S)"
             case .arrow: return "箭头 (A) / 直线 (L) / 折线 (⇧L) · 按住 ⇧ 45° 吸附"
@@ -943,9 +984,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
         for group in PrimaryGroup.allCases {
             guard let btn = primaryButtons[group.rawValue] else { continue }
             let isSelected = group.contains(active)
-            let sym = group.symbolName(activeTool: active, style: style)
-            btn.image = NSImage(systemSymbolName: sym, accessibilityDescription: group.tooltip)?
-                .withSymbolConfiguration(symConfig)
+            btn.image = group.iconImage(activeTool: active, style: style, symbolConfig: symConfig)
             stylePrimaryButton(btn, selected: isSelected)
         }
 
@@ -996,6 +1035,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
         let active = delegate.activeTool
         let style = delegate.currentStyle
 
+        let symConfig = NSImage.SymbolConfiguration(pointSize: 14.0, weight: .medium)
         for group in PrimaryGroup.allCases {
             let btn = makeIconButton(
                 symbol: group.symbolName(activeTool: active, style: style),
@@ -1004,6 +1044,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
                 target: self,
                 action: #selector(handlePrimaryToolClick(_:))
             )
+            btn.image = group.iconImage(activeTool: active, style: style, symbolConfig: symConfig)
             btn.identifier = NSUserInterfaceItemIdentifier(group.rawValue)
             stylePrimaryButton(btn, selected: group.contains(active))
             host.addSubview(btn)
@@ -1301,15 +1342,9 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
         switch tool {
         case .select:
             guard let sel = selectedItem else {
-                let hint = NSTextField(labelWithString: "点击选中标注 · 双击文字重编辑 · ⌘D 复制 · ⌫ 删除")
-                hint.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
-                hint.textColor = .secondaryLabelColor
-                hint.sizeToFit()
-                hint.frame.origin = CGPoint(x: x + 3, y: round((secondaryHeight - hint.frame.height) * 0.5))
-                host.addSubview(hint)
-                x += hint.frame.width + 14
-                secondaryCapsule.isHidden = false
-                secondaryCapsule.frame = CGRect(x: 0, y: 0, width: x, height: secondaryHeight)
+                // Keep screenshot unobstructed in idle .select mode (CleanShot X / PixPin style)
+                secondaryCapsule.isHidden = true
+                secondaryCapsule.frame = .zero
                 return
             }
             addColors()

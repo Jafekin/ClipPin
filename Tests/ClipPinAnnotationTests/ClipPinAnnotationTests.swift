@@ -360,7 +360,7 @@ struct ClipPinAnnotationTests {
         #expect(topDark > bottomDark, "Expected upright 'TTT' topDark (\(topDark)) > bottomDark (\(bottomDark))")
     }
 
-    @Test("Pin-mode toolbar omits capture-only actions")
+    @Test("Pin-mode toolbar omits capture-only actions and hides secondary bar in idle select mode")
     func pinModeToolbarOmitsLongShotAndPinActions() {
         let base = makeTestImage(width: 200, height: 150)
         let pinController = AnnotationSessionController(
@@ -369,8 +369,14 @@ struct ClipPinAnnotationTests {
             showCaptureActions: false,
             callbacks: AnnotationToolbarActionCallbacks(onFinishCopy: {}, onSaveToFile: {}, onTriggerOCR: {})
         )
+        // Idle .select with no selected item keeps secondaryCapsule hidden (single-tier ~50pt height)
         #expect(pinController.toolbarView.intrinsicContentSize.width > 200)
-        #expect(pinController.toolbarView.intrinsicContentSize.height > 60)
+        #expect(pinController.toolbarView.intrinsicContentSize.height >= 42)
+        #expect(pinController.toolbarView.intrinsicContentSize.height < 60)
+
+        // Switching to a drawing tool expands the secondary style bar (>80pt two-tier height)
+        pinController.activeTool = .arrow
+        #expect(pinController.toolbarView.intrinsicContentSize.height > 80)
 
         let captureController = AnnotationSessionController(
             baseImage: base,
