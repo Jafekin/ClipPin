@@ -81,6 +81,7 @@ public enum CaptureShowcaseRenderer {
         )
         hoverOverlay.setWindowSnapshots([mockWin])
         hoverOverlay.seedHover(atLocalPoint: CGPoint(x: 420, y: 360))
+        hoverOverlay.refreshMagnifier(useRGBFormat: false)
         try writeViewPNG(hoverOverlay, scale: dpiScale, to: outputDirectory.appendingPathComponent("capture_window_snap.png"))
         hoverOverlay.teardown()
 
@@ -92,6 +93,7 @@ public enum CaptureShowcaseRenderer {
         )
         dragOverlay.safeVisibleBoundsOverride = deterministicSafeBounds
         dragOverlay.applySelectionForShowcase(CGRect(x: 150, y: 200, width: 560, height: 360), asActiveDrag: true)
+        dragOverlay.refreshMagnifier(useRGBFormat: false)
         try writeViewPNG(dragOverlay, scale: dpiScale, to: outputDirectory.appendingPathComponent("capture_dragging_thirds.png"))
         dragOverlay.teardown()
 
@@ -152,7 +154,8 @@ public enum CaptureShowcaseRenderer {
             ls.stopAndCleanup()
         }
 
-        // 8. OCRResultPopoverController (Light & Dark, bleed-free continuous corners & vibrant blue CTA)
+        // 8. OCRResultPopoverController (Light & Dark, dynamic compact height & bleed-free continuous corners)
+        try? FileManager.default.removeItem(at: outputDirectory.appendingPathComponent("capture_ocr_popover.png"))
         let ocr = OCRResultPopoverController()
         let demoOCR = OCRAnalysisResult(
             blocks: [],
@@ -163,7 +166,6 @@ public enum CaptureShowcaseRenderer {
         if let ocrView = ocr.window?.contentView {
             ocrView.appearance = NSAppearance(named: .aqua)
             ocrView.layoutSubtreeIfNeeded()
-            try writeViewPNG(ocrView, scale: dpiScale, to: outputDirectory.appendingPathComponent("capture_ocr_popover.png"))
             try writeViewPNG(ocrView, scale: dpiScale, to: outputDirectory.appendingPathComponent("capture_ocr_popover_light.png"))
             ocrView.appearance = NSAppearance(named: .darkAqua)
             ocrView.layoutSubtreeIfNeeded()
@@ -287,21 +289,103 @@ public enum CaptureShowcaseRenderer {
             )
         }
 
-        // Subtle simulated macOS Menu Bar (top 38pt) + MacBook camera Notch + bottom Dock bar
+        // Simulated macOS Menu Bar (top 38pt) + MacBook camera Notch + subtle menu status pills
         let menuBarH: CGFloat = 38
-        ctx.setFillColor(CGColor(srgbRed: 0.05, green: 0.07, blue: 0.12, alpha: 0.55))
+        ctx.setFillColor(CGColor(srgbRed: 0.05, green: 0.07, blue: 0.12, alpha: 0.62))
         ctx.fill(CGRect(x: 0, y: logicalSize.height - menuBarH, width: logicalSize.width, height: menuBarH))
+        ctx.setFillColor(CGColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.10))
+        ctx.fill(CGRect(x: 0, y: logicalSize.height - menuBarH, width: logicalSize.width, height: 0.5))
+
+        // Left & right menu bar hint capsules so top bar reads clearly as macOS Menu Bar
+        let menuItemY = logicalSize.height - 23
+        for (mx, mw) in [(18.0, 14.0), (44.0, 42.0), (96.0, 28.0), (134.0, 32.0), (176.0, 28.0)] {
+            ctx.addPath(CaptureGeometry.continuousRoundedPath(in: CGRect(x: mx, y: menuItemY, width: mw, height: 8), radius: 4))
+            ctx.setFillColor(CGColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: mx < 25 ? 0.52 : 0.34))
+            ctx.fillPath()
+        }
+        for (mx, mw) in [(logicalSize.width - 94, 76.0), (logicalSize.width - 132, 26.0), (logicalSize.width - 166, 22.0)] {
+            ctx.addPath(CaptureGeometry.continuousRoundedPath(in: CGRect(x: mx, y: menuItemY, width: mw, height: 8), radius: 4))
+            ctx.setFillColor(CGColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.36))
+            ctx.fillPath()
+        }
+
         let notchW: CGFloat = 164
         let notchRect = CGRect(x: (logicalSize.width - notchW) * 0.5, y: logicalSize.height - 32, width: notchW, height: 32)
         ctx.addPath(CaptureGeometry.continuousRoundedPath(in: notchRect, radius: 9))
-        ctx.setFillColor(CGColor(srgbRed: 0.01, green: 0.01, blue: 0.02, alpha: 0.96))
+        ctx.setFillColor(CGColor(srgbRed: 0.01, green: 0.01, blue: 0.02, alpha: 0.98))
         ctx.fillPath()
 
-        let dockW: CGFloat = 360
-        let dockRect = CGRect(x: (logicalSize.width - dockW) * 0.5, y: 6, width: dockW, height: 42)
-        ctx.addPath(CaptureGeometry.continuousRoundedPath(in: dockRect, radius: 13))
-        ctx.setFillColor(CGColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.12))
+        // Realistic macOS Dock shelf with 6 colorful continuous-squircle app tiles + vertical Dock divider
+        let tileSize: CGFloat = 30
+        let tileGap: CGFloat = 7
+        let leftCount = 5
+        let dockPadX: CGFloat = 10
+        let divSpace: CGFloat = 9
+        let dockW = dockPadX
+            + CGFloat(leftCount) * tileSize
+            + CGFloat(leftCount - 1) * tileGap
+            + divSpace + 1 + divSpace
+            + tileSize
+            + dockPadX
+        let dockH: CGFloat = 44
+        let dockRect = CGRect(x: round((logicalSize.width - dockW) * 0.5), y: 5, width: dockW, height: dockH)
+        let dockPath = CaptureGeometry.continuousRoundedPath(in: dockRect, radius: 13)
+        ctx.saveGState()
+        ctx.addPath(dockPath)
+        ctx.setFillColor(CGColor(srgbRed: 0.88, green: 0.93, blue: 1.0, alpha: 0.16))
         ctx.fillPath()
+        ctx.addPath(dockPath)
+        ctx.setStrokeColor(CGColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.24))
+        ctx.setLineWidth(0.75)
+        ctx.strokePath()
+
+        let tilePalette: [(r: CGFloat, g: CGFloat, b: CGFloat, active: Bool)] = [
+            (0.14, 0.62, 1.00, true),  // Finder blue
+            (0.04, 0.52, 1.00, true),  // Safari azure
+            (1.00, 0.64, 0.08, false), // Notes amber
+            (0.18, 0.82, 0.36, true),  // Messages emerald
+            (0.40, 0.38, 0.92, false), // System/Xcode indigo
+            (0.44, 0.76, 0.96, false)  // Downloads folder sky
+        ]
+
+        var tileX = dockRect.minX + dockPadX
+        let tileY = dockRect.minY + 8
+        for (idx, spec) in tilePalette.enumerated() {
+            if idx == leftCount {
+                let divX = round(tileX - tileGap + divSpace) + 0.5
+                ctx.setStrokeColor(CGColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.26))
+                ctx.setLineWidth(1.0)
+                ctx.move(to: CGPoint(x: divX, y: dockRect.minY + 9))
+                ctx.addLine(to: CGPoint(x: divX, y: dockRect.maxY - 9))
+                ctx.strokePath()
+                tileX = floor(divX) + 1 + divSpace
+            }
+
+            let tRect = CGRect(x: tileX, y: tileY, width: tileSize, height: tileSize)
+            let tPath = CaptureGeometry.continuousRoundedPath(in: tRect, radius: 7.5)
+            ctx.addPath(tPath)
+            ctx.setFillColor(CGColor(srgbRed: spec.r, green: spec.g, blue: spec.b, alpha: 0.92))
+            ctx.fillPath()
+
+            // Subtle inner glass highlight glyph + specular border so each Dock tile reads like a real app icon
+            let glyphRect = tRect.insetBy(dx: 7.5, dy: 7.5)
+            ctx.addPath(CaptureGeometry.continuousRoundedPath(in: glyphRect, radius: 4))
+            ctx.setFillColor(CGColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.32))
+            ctx.fillPath()
+
+            ctx.addPath(tPath)
+            ctx.setStrokeColor(CGColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.30))
+            ctx.setLineWidth(0.6)
+            ctx.strokePath()
+
+            if spec.active {
+                ctx.setFillColor(CGColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.78))
+                ctx.fillEllipse(in: CGRect(x: tRect.midX - 1.5, y: dockRect.minY + 2.5, width: 3.0, height: 3.0))
+            }
+
+            tileX += tileSize + tileGap
+        }
+        ctx.restoreGState()
 
         // Simulated Safari window card at (150, 176, 740, 400)
         let winRect = CGRect(x: 150, y: 176, width: 740, height: 400)
