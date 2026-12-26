@@ -1670,10 +1670,12 @@ final class ClipboardFooterBarView: NSView {
     private let topHairline = ClipboardHairlineView()
     private let countLabel = NSTextField(labelWithString: "0 项")
     private let hintsStack = NSStackView()
+    private let saveHintView = ClipboardFooterHintItemView(keys: "⌘S", title: "另存")
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
+        self.toolTip = "快捷键：↵ 粘贴 · ⌥↵ 纯文本 · ⌘C 仅复制 · ⌘S 另存为… · ⌥D 贴图 · ⌥P 固定 · ⌘1–5 筛选 · ⌘, 设置"
 
         topHairline.translatesAutoresizingMaskIntoConstraints = false
         addSubview(topHairline)
@@ -1686,22 +1688,21 @@ final class ClipboardFooterBarView: NSView {
         countLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(countLabel)
 
-        let hintSpecs: [(String, String)] = [
-            ("↵", "粘贴"),
-            ("⌥↵", "纯文本"),
-            ("⌥D", "贴图"),
-            ("⌥P", "固定"),
-            ("⌘\\", "预览"),
+        saveHintView.isHidden = true
+        let hintViews: [NSView] = [
+            ClipboardFooterHintItemView(keys: "↵", title: "粘贴"),
+            ClipboardFooterHintItemView(keys: "⌥↵", title: "纯文本"),
+            ClipboardFooterHintItemView(keys: "⌥D", title: "贴图"),
+            ClipboardFooterHintItemView(keys: "⌥P", title: "固定"),
+            saveHintView,
+            ClipboardFooterHintItemView(keys: "⌘\\", title: "预览"),
         ]
-        var hintViews: [NSView] = []
-        for (keys, actionTitle) in hintSpecs {
-            hintViews.append(ClipboardFooterHintItemView(keys: keys, title: actionTitle))
-        }
 
         hintsStack.setViews(hintViews, in: .leading)
         hintsStack.orientation = .horizontal
         hintsStack.alignment = .centerY
         hintsStack.spacing = 8
+        hintsStack.detachesHiddenViews = true
         hintsStack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(hintsStack)
 
@@ -1734,6 +1735,10 @@ final class ClipboardFooterBarView: NSView {
         } else {
             countLabel.stringValue = "\(displayed) 项"
         }
+    }
+
+    func setExpandedMode(_ expanded: Bool) {
+        saveHintView.isHidden = !expanded
     }
 
     override func viewDidChangeEffectiveAppearance() {

@@ -1,6 +1,24 @@
 import AppKit
 import ClipPinCore
 import Foundation
+import UniformTypeIdentifiers
+
+struct ClipboardExportError: Error {
+    let message: String
+}
+
+struct ClipboardExportSpec {
+    enum Payload {
+        case data(Data)
+        case copyExistingFile(URL)
+    }
+
+    let defaultFileName: String
+    let allowedContentTypes: [UTType]
+    let allowsOtherFileTypes: Bool
+    let panelTitle: String
+    let payload: Payload
+}
 
 public final class ClipboardPanelController: NSObject {
     public static let shared = ClipboardPanelController()
@@ -111,6 +129,7 @@ public final class ClipboardPanelController: NSObject {
         previewToggleButton?.isActiveAccent = previewExpanded
         previewPane?.isHidden = !previewExpanded
         rightPaneBottomConstraint?.isActive = previewExpanded
+        footerBarView?.setExpandedMode(previewExpanded)
 
         reloadRecords(keepingSelectionIndex: 0, adjustWindowHeight: false)
         positionPanelOnActiveScreen(panel)
@@ -548,6 +567,7 @@ public final class ClipboardPanelController: NSObject {
         previewToggleButton?.isActiveAccent = previewExpanded
         previewPane?.isHidden = !previewExpanded
         rightPaneBottomConstraint?.isActive = previewExpanded
+        footerBarView?.setExpandedMode(previewExpanded)
         updatePanelFrame(animated: animated)
     }
 
@@ -870,6 +890,319 @@ public final class ClipboardPanelController: NSObject {
         copyRecordWithoutPasting(record, plainTextOnly: plainTextOnly)
     }
 
+    private func saveSelectedRecordAs() {
+        guard let record = selectedRecord else { return }
+        saveRecordAs(record)
+    }
+
+    // MARK: - ⌘S Direct Save-As Export
+
+    func prepareExportSpec(
+        for record: ClipboardItemRecord,
+        exportDate: Date = Date()
+    ) -> Result<ClipboardExportSpec, ClipboardExportError> {
+        let semantic = semanticContent(for: record)
+        let stamp = Self.exportTimestampString(for: exportDate)
+
+        switch record.contentType {
+        case .image:
+            let cgImage: CGImage? = ClipPinStorage.shared.loadCGImage(for: record) ?? {
+                if let url = resolvedImageFileURL(for: record.imageRelPath),
+                   FileManager.default.fileExists(atPath: url.path),
+                   let cg = ImageCodec.loadCGImage(at: url) {
+                    return cg
+                }
+                return thumbnail(for: record)?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            }()
+            guard let cgImage,
+                  let pngData = ImageCodec.encodePNGData(
+                    from: cgImage,
+                    dpiScale: CGFloat(max(1.0, record.dpiScale))
+                  ) else {
+                return .failure(ClipboardExportError(message: "无法读取原图数据"))
+            }
+            return .success(
+                ClipboardExportSpec(
+                    defaultFileName: "ClipPin_\(stamp).png",
+                    allowedContentTypes: [.png],
+                    allowsOtherFileTypes: false,
+                    panelTitle: "另存为 PNG 图片",
+                    payload: .data(pngData)
+                )
+            )
+
+        case .file:
+            guard case .file(let summary) = semantic,
+                  let sourceEntry = summary.primaryEntry.exists
+                    ? summary.primaryEntry
+                    : summary.entries.first(where: \.exists) else {
+                return .failure(ClipboardExportError(message: "源文件已移动或不存在，无法另存为"))
+            }
+            return .success(Self.makeFileCopyExportSpec(for: sourceEntry))
+
+        case .text:
+            if case .file(let summary) = semantic,
+               let sourceEntry = summary.primaryEntry.exists
+                ? summary.primaryEntry
+                : summary.entries.first(where: \.exists) {
+                return .success(Self.makeFileCopyExportSpec(for: sourceEntry))
+            }
+
+            let rawText = record.textContent ?? ""
+            let ext = Self.inferTextExportExtension(rawText: rawText, semantic: semantic)
+            let utType = Self.utType(forExtension: ext)
+            return .success(
+                ClipboardExportSpec(
+                    defaultFileName: "ClipPin_Snippet_\(stamp).\(ext)",
+                    allowedContentTypes: [utType],
+                    allowsOtherFileTypes: true,
+                    panelTitle: "另存为文本片段",
+                    payload: .data(Data(rawText.utf8))
+                )
+            )
+        }
+    }
+
+    private static func makeFileCopyExportSpec(for entry: ClipboardFileEntry) -> ClipboardExportSpec {
+        var allowed: [UTType] = []
+        if !entry.isDirectory {
+            let ext = (entry.fileName as NSString).pathExtension
+            if !ext.isEmpty, let ut = UTType(filenameExtension: ext) {
+                allowed = [ut]
+            }
+        }
+        return ClipboardExportSpec(
+            defaultFileName: entry.fileName,
+            allowedContentTypes: allowed,
+            allowsOtherFileTypes: true,
+            panelTitle: "另存为文件副本",
+            payload: .copyExistingFile(entry.fileURL)
+        )
+    }
+
+    static func inferTextExportExtension(
+        rawText: String,
+        semantic: ClipboardSemanticContent
+    ) -> String {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        switch semantic {
+        case .text(let flavor, _, _):
+            switch flavor {
+            case .code(let badge):
+                switch badge {
+                case "JSON":
+                    return "json"
+                case "终端命令":
+                    return "sh"
+                case "HTML / XML":
+                    return "html"
+                case "Swift · 代码":
+                    return isLikelyPythonCode(trimmed) ? "py" : "swift"
+                case "SQL":
+                    return "sql"
+                default:
+                    if isLikelyPythonCode(trimmed) { return "py" }
+                    if isLikelyShellScript(trimmed) { return "sh" }
+                    if isLikelyHTML(trimmed) { return "html" }
+                    if isLikelySwiftCode(trimmed) { return "swift" }
+                    if isLikelyMarkdown(trimmed) { return "md" }
+                    return "txt"
+                }
+
+            case .prose:
+                if isLikelyPythonCode(trimmed) { return "py" }
+                if isLikelyMarkdown(trimmed) { return "md" }
+                if isLikelyHTML(trimmed) { return "html" }
+                return "txt"
+            }
+
+        case .url, .color:
+            return "txt"
+
+        case .image:
+            return "png"
+
+        case .file(let summary):
+            let ext = (summary.primaryEntry.fileName as NSString).pathExtension.lowercased()
+            return ext.isEmpty ? "txt" : ext
+        }
+    }
+
+    private static func isLikelyPythonCode(_ trimmed: String) -> Bool {
+        if trimmed.hasPrefix("#!/usr/bin/env python") || trimmed.hasPrefix("#!/usr/bin/python") {
+            return true
+        }
+        if trimmed.contains("if __name__ ==") {
+            return true
+        }
+        let lines = trimmed.components(separatedBy: .newlines)
+        for rawLine in lines.prefix(25) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if (line.hasPrefix("def ") && line.hasSuffix(":"))
+                || (line.hasPrefix("elif ") && line.hasSuffix(":"))
+                || (line.hasPrefix("class ") && line.hasSuffix(":"))
+                || (line.hasPrefix("from ") && line.contains(" import ")) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func isLikelyShellScript(_ trimmed: String) -> Bool {
+        let shebangs = [
+            "#!/bin/sh", "#!/bin/bash", "#!/bin/zsh",
+            "#!/usr/bin/env bash", "#!/usr/bin/env zsh", "#!/usr/bin/env sh",
+        ]
+        return shebangs.contains(where: { trimmed.hasPrefix($0) })
+    }
+
+    private static func isLikelyHTML(_ trimmed: String) -> Bool {
+        let lower = String(trimmed.prefix(32)).lowercased()
+        return lower.hasPrefix("<!doctype html") || lower.hasPrefix("<html")
+    }
+
+    private static func isLikelySwiftCode(_ trimmed: String) -> Bool {
+        trimmed.contains("import AppKit")
+            || trimmed.contains("import SwiftUI")
+            || trimmed.contains("import Foundation")
+            || trimmed.contains("guard let ")
+            || trimmed.contains("@MainActor")
+    }
+
+    private static func isLikelyMarkdown(_ trimmed: String) -> Bool {
+        if trimmed.hasPrefix("# ") || trimmed.hasPrefix("## ") || trimmed.hasPrefix("### ") {
+            return true
+        }
+        if trimmed.contains("```")
+            || trimmed.contains("\n## ")
+            || trimmed.contains("\n### ")
+            || trimmed.contains("- [ ] ")
+            || trimmed.contains("- [x] ")
+            || (trimmed.contains("[") && trimmed.contains("](http")) {
+            return true
+        }
+        return false
+    }
+
+    private static func utType(forExtension ext: String) -> UTType {
+        switch ext {
+        case "swift":
+            return .swiftSource
+        case "py":
+            return .pythonScript
+        case "json":
+            return .json
+        case "sh":
+            return .shellScript
+        case "html":
+            return .html
+        default:
+            return UTType(filenameExtension: ext) ?? .plainText
+        }
+    }
+
+    private static func exportTimestampString(for date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
+        return formatter.string(from: date)
+    }
+
+    static func writeExportPayload(
+        _ payload: ClipboardExportSpec.Payload,
+        to destinationURL: URL
+    ) throws {
+        switch payload {
+        case .data(let data):
+            try data.write(to: destinationURL, options: .atomic)
+
+        case .copyExistingFile(let sourceURL):
+            if sourceURL.standardizedFileURL.path == destinationURL.standardizedFileURL.path {
+                return
+            }
+            let fm = FileManager.default
+            let parentDir = destinationURL.deletingLastPathComponent()
+            if !fm.fileExists(atPath: parentDir.path) {
+                try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+            }
+            let stagingURL = parentDir.appendingPathComponent(
+                ".clippin-export-\(UUID().uuidString)-\(destinationURL.lastPathComponent)"
+            )
+            do {
+                try fm.copyItem(at: sourceURL, to: stagingURL)
+                if fm.fileExists(atPath: destinationURL.path) {
+                    _ = try fm.replaceItemAt(destinationURL, withItemAt: stagingURL)
+                } else {
+                    try fm.moveItem(at: stagingURL, to: destinationURL)
+                }
+            } catch {
+                try? fm.removeItem(at: stagingURL)
+                throw error
+            }
+        }
+    }
+
+    private func saveRecordAs(_ record: ClipboardItemRecord) {
+        let anchorScreen = panel?.screen ?? NSScreen.main
+        let deferForMenuClose = isContextMenuOpen
+
+        let spec: ClipboardExportSpec
+        switch prepareExportSpec(for: record) {
+        case .success(let prepared):
+            spec = prepared
+        case .failure(let exportError):
+            toastView?.show(
+                message: exportError.message,
+                symbolName: "exclamationmark.triangle.fill",
+                duration: 1.5
+            )
+            return
+        }
+
+        closePanel()
+
+        let presentBlock = {
+            let savePanel = NSSavePanel()
+            savePanel.title = spec.panelTitle
+            savePanel.canCreateDirectories = true
+            savePanel.isExtensionHidden = false
+            savePanel.allowsOtherFileTypes = spec.allowsOtherFileTypes
+            if !spec.allowedContentTypes.isEmpty {
+                savePanel.allowedContentTypes = spec.allowedContentTypes
+            }
+            savePanel.nameFieldStringValue = spec.defaultFileName
+            savePanel.level = .floating
+
+            NSApp.activate(ignoringOtherApps: true)
+            savePanel.begin { response in
+                guard response == .OK, let destinationURL = savePanel.url else {
+                    return
+                }
+                do {
+                    try Self.writeExportPayload(spec.payload, to: destinationURL)
+                    ClipboardFloatingToastHUD.shared.show(
+                        message: "已保存：\(destinationURL.lastPathComponent)",
+                        anchorScreen: anchorScreen,
+                        duration: 1.7
+                    )
+                } catch {
+                    ClipboardFloatingToastHUD.shared.show(
+                        message: "保存失败：\(error.localizedDescription)",
+                        anchorScreen: anchorScreen,
+                        duration: 2.0
+                    )
+                }
+            }
+        }
+
+        if deferForMenuClose {
+            DispatchQueue.main.async(execute: presentBlock)
+        } else {
+            presentBlock()
+        }
+    }
+
     private func copyRecordWithoutPasting(_ record: ClipboardItemRecord, plainTextOnly: Bool) {
         let anchorScreen = panel?.screen ?? NSScreen.main
         let autoGeneratedType = NSPasteboard.PasteboardType("org.nspasteboard.AutoGeneratedType")
@@ -1163,6 +1496,17 @@ public final class ClipboardPanelController: NSObject {
             keyEquivalent: "c",
             modifiers: [.command]
         ))
+        let saveAsItem = makeContextMenuItem(
+            title: "另存为…",
+            symbolName: "square.and.arrow.down",
+            action: #selector(handleContextMenuSaveAs),
+            keyEquivalent: "s",
+            modifiers: [.command]
+        )
+        if case .file(let summary) = semantic, !summary.anyExists {
+            saveAsItem.isEnabled = false
+        }
+        menu.addItem(saveAsItem)
         menu.addItem(makeContextMenuItem(
             title: "贴到桌面",
             symbolName: "rectangle.on.rectangle",
@@ -1283,6 +1627,11 @@ public final class ClipboardPanelController: NSObject {
     @objc private func handleContextMenuCopyOnly() {
         guard let record = contextMenuRecord else { return }
         copyRecordWithoutPasting(record, plainTextOnly: false)
+    }
+
+    @objc private func handleContextMenuSaveAs() {
+        guard let record = contextMenuRecord else { return }
+        saveRecordAs(record)
     }
 
     @objc private func handleContextMenuPinDesktop() {
@@ -1488,6 +1837,12 @@ public final class ClipboardPanelController: NSObject {
         if flags == .command && event.keyCode == 3 {
             refocusSearchField()
             searchBarView?.textField.selectText(nil)
+            return true
+        }
+
+        // ⌘S exports selected record directly via NSSavePanel ("另存为…")
+        if flags == .command && event.keyCode == 1 {
+            saveSelectedRecordAs()
             return true
         }
 
