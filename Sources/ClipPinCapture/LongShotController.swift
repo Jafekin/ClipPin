@@ -542,6 +542,7 @@ final class LongShotController: NSObject {
     private var cachedFilter: SCContentFilter?
     private var isCaptureInFlight = false
     private var isStitching = false
+    private var isSavePanelOpen = false
     private let stitcher = VerticalStripStitcher()
 
     var onRequestCreatePin: ((CapturedPinPayload) -> Void)?
@@ -592,7 +593,7 @@ final class LongShotController: NSObject {
     private func installKeyMonitors() {
         removeKeyMonitors()
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, self.isActive else { return event }
+            guard let self, self.isActive, !self.isSavePanelOpen else { return event }
             if event.keyCode == 53 { // ESC
                 self.handleCancel()
                 return nil
@@ -604,10 +605,11 @@ final class LongShotController: NSObject {
             return event
         }
         globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, self.isActive else { return }
+            guard let self, self.isActive, !self.isSavePanelOpen else { return }
             if event.keyCode == 53 { // ESC while scrolling an underlying app
                 DispatchQueue.main.async { [weak self] in
-                    self?.handleCancel()
+                    guard let self, !self.isSavePanelOpen else { return }
+                    self.handleCancel()
                 }
             }
         }
@@ -1054,14 +1056,17 @@ final class LongShotController: NSObject {
         pauseStitchLoop()
         guard let final = stitcher.makeStitchedImage() else { return }
         let overlays = [borderPanel, controlPanel].compactMap { $0 as NSWindow? }
+        isSavePanelOpen = true
         CaptureSavePanel.saveWithPanel(
             image: final,
             dpiScale: dpiScale,
             parentWindow: controlPanel,
             overlayWindows: overlays
         ) { [weak self] saved in
+            guard let self else { return }
+            self.isSavePanelOpen = false
             if saved {
-                self?.stopAndCleanup()
+                self.stopAndCleanup()
             }
         }
     }
@@ -1076,6 +1081,7 @@ final class LongShotController: NSObject {
         captureTimer = nil
         isStitching = false
         isCaptureInFlight = false
+        isSavePanelOpen = false
         cachedFilter = nil
 
         autoreleasepool {

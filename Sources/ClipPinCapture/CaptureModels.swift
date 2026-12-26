@@ -720,7 +720,8 @@ enum CaptureSavePanel {
         panel.nameFieldStringValue = defaultFilename()
         panel.allowedContentTypes = [.png]
         panel.canCreateDirectories = true
-        panel.level = .modalPanel
+        panel.isExtensionHidden = false
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 12)
         if let dir = defaultDirectoryURL() {
             panel.directoryURL = dir
         }
