@@ -183,6 +183,58 @@ public enum PinShowcaseRenderer {
             ctrl.close(pushToClosedStack: false)
         }
 
+        // 9. 90° Clockwise Rotated Vector-Annotated Image Pin (`⌘R` real pipeline: swapped portrait 220×360, co-rotated box/arrow/serial, upright unclipped text callout & HUD)
+        do {
+            var rotationDoc = AnnotationDocument()
+            rotationDoc.items = [
+                AnnotationItem(payload: .shape(
+                    kind: .rectangle,
+                    rect: NormalizedRect(x: 0.055, y: 0.57, width: 0.525, height: 0.32),
+                    color: .red,
+                    lineWidth: 2.5,
+                    isFilled: false,
+                    isRounded: true
+                )),
+                AnnotationItem(payload: .arrow(
+                    start: NormalizedPoint(x: 0.60, y: 0.73),
+                    end: NormalizedPoint(x: 0.755, y: 0.73),
+                    color: .red,
+                    lineWidth: 3.0,
+                    hasArrowhead: true
+                )),
+                AnnotationItem(payload: .serial(
+                    center: NormalizedPoint(x: 0.82, y: 0.73),
+                    number: 1,
+                    radiusPoints: 14.0,
+                    color: .red,
+                    isFilled: true
+                )),
+                AnnotationItem(payload: .text(
+                    origin: NormalizedPoint(x: 0.675, y: 0.175),
+                    text: "矢量旋转",
+                    fontSize: 12.5,
+                    isBold: true,
+                    color: .red,
+                    hasPillBackground: true
+                ))
+            ]
+            rotationDoc.serialNextNumber = 2
+
+            let ctrl = makeIsolatedController(
+                payload: .image(baseImage: baseCard, dpiScale: dpiScale, document: rotationDoc, storedImageRelPath: nil),
+                frame: CGRect(x: 160, y: 160, width: 360, height: 220)
+            )
+            _ = ctrl.rotateImage90(clockwise: true, showFeedback: false)
+            ctrl.setShowcaseHUDMessage("已顺时针旋转 90°")
+
+            for theme in themes {
+                let url = outputDirectory.appendingPathComponent("pin_rotated_90_\(theme.suffix).png")
+                try exportPanelPNG(ctrl.panel, appearanceName: theme.appearanceName, scale: dpiScale, to: url)
+                exportedURLs.append(url)
+            }
+            ctrl.close(pushToClosedStack: false)
+        }
+
         return exportedURLs
     }
 

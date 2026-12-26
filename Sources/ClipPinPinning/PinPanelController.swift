@@ -474,6 +474,11 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
         rootView.layoutSubtreeIfNeeded()
     }
 
+    func setShowcaseHUDMessage(_ message: String) {
+        hudView.showImmediate(message: message)
+        rootView.layoutSubtreeIfNeeded()
+    }
+
     private func showHUD(_ text: String) {
         guard !isCollapsed else { return }
         hudView.show(message: text)
@@ -1189,9 +1194,11 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
         let savePanel = NSSavePanel()
         savePanel.allowedContentTypes = [.png]
         savePanel.canCreateDirectories = true
+        savePanel.isExtensionHidden = false
         savePanel.nameFieldStringValue = PinUtilities.defaultPNGFileName()
         savePanel.title = "另存为 PNG"
         savePanel.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 2)
+        NSApp.activate(ignoringOtherApps: true)
         if savePanel.runModal() == .OK, let url = savePanel.url {
             if let data = PinUtilities.pngData(from: cgImage, dpiScale: dpiScale) {
                 do {
@@ -1203,6 +1210,10 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
             } else {
                 showHUD("导出失败")
             }
+        }
+        panel.makeKeyAndOrderFront(nil)
+        if isAnnotating {
+            focusAnnotationCanvasIfPossible()
         }
     }
 
