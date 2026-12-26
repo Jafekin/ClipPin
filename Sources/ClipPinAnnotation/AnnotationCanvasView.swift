@@ -21,6 +21,7 @@ protocol AnnotationCanvasDelegate: AnyObject {
     func canvasDidBeginUndoGroup()
     func canvasDidUpdateDocumentWithoutUndo(_ newDocument: AnnotationDocument)
     func canvasDidCancelEmptyUndoGroup()
+    func canvasDidFinishUndoGroup()
     func canvasDidTriggerUndo()
     func canvasDidTriggerRedo()
     func canvasDidPressEscape()
@@ -35,15 +36,35 @@ protocol AnnotationCanvasDelegate: AnyObject {
     func canvasDidDuplicateSelectedItem() -> Bool
     func canvasDidNudgeSelectedItem(dxPixels: CGFloat, dyPixels: CGFloat) -> Bool
     func canvasDidMoveSelectedItemZOrder(_ move: AnnotationZOrderMove) -> Bool
+    func canvasDidCycleSelection(reverse: Bool) -> Bool
 }
 
 /// Custom inline `NSTextView` tracking IME marked-text transitions across `keyDown`
 /// so Chinese Pinyin candidate confirmation (`Return`) or cancellation (`ESC`) never
-/// prematurely commits or aborts the text annotation.
+/// prematurely commits or aborts the text annotation, while `⌘Return` commits immediately.
 private final class AnnotationInlineTextView: NSTextView {
     private(set) var hadMarkedTextAtKeyDown = false
+    var onCommandReturnCommit: (() -> Void)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if !hasMarkedText() {
+            let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            if flags == .command && (event.keyCode == 36 || event.keyCode == 76) {
+                onCommandReturnCommit?()
+                return true
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 
     override func keyDown(with event: NSEvent) {
+        if !hasMarkedText() {
+            let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            if flags == .command && (event.keyCode == 36 || event.keyCode == 76) {
+                onCommandReturnCommit?()
+                return
+            }
+        }
         hadMarkedTextAtKeyDown = hasMarkedText()
         super.keyDown(with: event)
         hadMarkedTextAtKeyDown = false
@@ -68,6 +89,14 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         case none
         case creating(startNorm: NormalizedPoint)
         case movingItem(itemIndex: Int, originalDoc: AnnotationDocument, startNorm: NormalizedPoint, didMove: Bool)
+        case optionDuplicatingItem(
+            sourceItemIndex: Int,
+            preDuplicateDoc: AnnotationDocument,
+            cloneTemplate: AnnotationItem,
+            cloneIndex: Int,
+            startNorm: NormalizedPoint,
+            didMove: Bool
+        )
         case resizingItem(itemIndex: Int, handle: AnnotationHandleKind, originalDoc: AnnotationDocument, didMove: Bool)
         case erasing(didEraseAny: Bool, beganUndo: Bool)
         case sweepingAutoMosaic(visitedIDs: Set<String>)
@@ -81,6 +110,7 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
     private var cursorNormalizedPoint: NormalizedPoint?
     private var lastDragNormalizedPoint: NormalizedPoint?
     private var isShiftConstraintActive = false
+    private var isOptionModifierActive = false
     private var hoveredAutoMosaicID: String?
     private var trackingArea: NSTrackingArea?
 
@@ -298,6 +328,7 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
     override func mouseDown(with event: NSEvent) {
         guard let delegate else { return }
         isShiftConstraintActive = event.modifierFlags.contains(.shift)
+        isOptionModifierActive = event.modifierFlags.contains(.option)
 
         let viewPt = convert(event.locationInWindow, from: nil)
         let rawNormPt = NormalizedPoint(cgPoint: viewPt, in: bounds.size)
@@ -334,7 +365,7 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
 
         switch delegate.activeTool {
         case .select:
-            handleSelectMouseDown(imgPt: imgPt, normPt: normPt)
+            handleSelectMouseDown(imgPt: imgPt, normPt: normPt, optionHeld: isOptionModifierActive)
         case .polyline:
             if inProgressPolylinePoints.isEmpty {
                 inProgressPolylinePoints = [normPt]
@@ -429,13 +460,20 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let delegate else { return }
+        guard delegate != nil else { return }
         isShiftConstraintActive = event.modifierFlags.contains(.shift)
+        isOptionModifierActive = event.modifierFlags.contains(.option)
         let viewPt = convert(event.locationInWindow, from: nil)
         let rawNormPt = NormalizedPoint(cgPoint: viewPt, in: bounds.size)
+        updateActiveDrag(rawNormPt: rawNormPt, shiftHeld: isShiftConstraintActive)
+    }
+
+    func updateActiveDrag(rawNormPt: NormalizedPoint, shiftHeld: Bool) {
+        guard let delegate else { return }
+        isShiftConstraintActive = shiftHeld
         let normPt = rawNormPt.clamped()
         let imgPt = normPt.cgPoint(in: delegate.imagePointSize)
-        lastDragNormalizedPoint = isShiftConstraintActive ? rawNormPt : normPt
+        lastDragNormalizedPoint = shiftHeld ? rawNormPt : normPt
 
         switch dragMode {
         case .none:
@@ -444,17 +482,52 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
             guard originalDoc.items.indices.contains(itemIndex) else { return }
             var dx = normPt.x - startNorm.x
             var dy = normPt.y - startNorm.y
-            if isShiftConstraintActive {
+            if shiftHeld {
                 let pxDX = abs(dx) * Double(delegate.imagePointSize.width)
                 let pxDY = abs(dy) * Double(delegate.imagePointSize.height)
                 if pxDX >= pxDY { dy = 0 } else { dx = 0 }
             }
-            let moved = hypot(dx, dy) > 0.0005
+            let distPts = hypot(
+                CGFloat(dx) * delegate.imagePointSize.width,
+                CGFloat(dy) * delegate.imagePointSize.height
+            )
+            let moved = distPts >= 0.5
             var doc = originalDoc
             doc.items[itemIndex] = AnnotationGeometry.moving(originalDoc.items[itemIndex], by: NormalizedPoint(x: dx, y: dy))
             delegate.canvasDidUpdateDocumentWithoutUndo(doc)
             dragMode = .movingItem(itemIndex: itemIndex, originalDoc: originalDoc, startNorm: startNorm, didMove: moved)
             NSCursor.closedHand.set()
+            needsDisplay = true
+        case let .optionDuplicatingItem(sourceIdx, preDuplicateDoc, cloneTemplate, cloneIndex, startNorm, prevMoved):
+            var dx = normPt.x - startNorm.x
+            var dy = normPt.y - startNorm.y
+            if shiftHeld {
+                let pxDX = abs(dx) * Double(delegate.imagePointSize.width)
+                let pxDY = abs(dy) * Double(delegate.imagePointSize.height)
+                if pxDX >= pxDY { dy = 0 } else { dx = 0 }
+            }
+            let distPts = hypot(
+                CGFloat(dx) * delegate.imagePointSize.width,
+                CGFloat(dy) * delegate.imagePointSize.height
+            )
+            let moved = prevMoved || (distPts >= 1.0)
+            var workingDoc = preDuplicateDoc
+            let movedClone = AnnotationGeometry.moving(cloneTemplate, by: NormalizedPoint(x: dx, y: dy))
+            if workingDoc.items.indices.contains(cloneIndex) {
+                workingDoc.items[cloneIndex] = movedClone
+            } else {
+                workingDoc.items.append(movedClone)
+            }
+            delegate.canvasDidUpdateDocumentWithoutUndo(workingDoc)
+            dragMode = .optionDuplicatingItem(
+                sourceItemIndex: sourceIdx,
+                preDuplicateDoc: preDuplicateDoc,
+                cloneTemplate: cloneTemplate,
+                cloneIndex: workingDoc.items.count - 1,
+                startNorm: startNorm,
+                didMove: moved
+            )
+            NSCursor.dragCopy.set()
             needsDisplay = true
         case let .resizingItem(itemIndex, handle, originalDoc, _):
             guard originalDoc.items.indices.contains(itemIndex) else { return }
@@ -462,9 +535,9 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
             doc.items[itemIndex] = AnnotationGeometry.resizing(
                 originalDoc.items[itemIndex],
                 handle: handle,
-                to: isShiftConstraintActive ? rawNormPt : normPt,
+                to: shiftHeld ? rawNormPt : normPt,
                 imagePointSize: delegate.imagePointSize,
-                constrainAspect: isShiftConstraintActive
+                constrainAspect: shiftHeld
             )
             delegate.canvasDidUpdateDocumentWithoutUndo(doc)
             dragMode = .resizingItem(itemIndex: itemIndex, handle: handle, originalDoc: originalDoc, didMove: true)
@@ -510,16 +583,22 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
                     freehandPoints = [normPt]
                 }
             }
-            updateCreationPreview(from: startNorm, to: isShiftConstraintActive ? rawNormPt : normPt, shiftHeld: isShiftConstraintActive)
+            updateCreationPreview(from: startNorm, to: shiftHeld ? rawNormPt : normPt, shiftHeld: shiftHeld)
             needsDisplay = true
         }
     }
 
     override func mouseUp(with event: NSEvent) {
-        guard let delegate else { return }
+        guard delegate != nil else { return }
         isShiftConstraintActive = event.modifierFlags.contains(.shift)
+        isOptionModifierActive = event.modifierFlags.contains(.option)
         let viewPt = convert(event.locationInWindow, from: nil)
         let rawNormPt = NormalizedPoint(cgPoint: viewPt, in: bounds.size)
+        endActiveDrag(rawNormPt: rawNormPt, shiftHeld: isShiftConstraintActive)
+    }
+
+    func endActiveDrag(rawNormPt: NormalizedPoint, shiftHeld: Bool) {
+        guard let delegate else { return }
         let normPt = rawNormPt.clamped()
 
         defer {
@@ -535,15 +614,48 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         case .none:
             break
         case let .movingItem(_, _, _, didMove):
-            if !didMove { delegate.canvasDidCancelEmptyUndoGroup() }
+            if !didMove {
+                delegate.canvasDidCancelEmptyUndoGroup()
+            } else {
+                delegate.canvasDidFinishUndoGroup()
+            }
+        case let .optionDuplicatingItem(sourceIdx, preDuplicateDoc, _, _, startNorm, didMove):
+            let finalDistPts = hypot(
+                CGFloat(normPt.x - startNorm.x) * delegate.imagePointSize.width,
+                CGFloat(normPt.y - startNorm.y) * delegate.imagePointSize.height
+            )
+            if !didMove && finalDistPts < 1.0 {
+                // Discard unmoved (< 1pt) Option-click duplicate so accidental Option-clicks never stack hidden clones!
+                delegate.canvasDidUpdateDocumentWithoutUndo(preDuplicateDoc)
+                if preDuplicateDoc.items.indices.contains(sourceIdx) {
+                    delegate.canvasDidSelectItem(preDuplicateDoc.items[sourceIdx].id)
+                } else {
+                    delegate.canvasDidSelectItem(nil)
+                }
+                delegate.canvasDidCancelEmptyUndoGroup()
+            } else {
+                delegate.canvasDidFinishUndoGroup()
+            }
         case let .resizingItem(_, _, _, didMove):
-            if !didMove { delegate.canvasDidCancelEmptyUndoGroup() }
+            if !didMove {
+                delegate.canvasDidCancelEmptyUndoGroup()
+            } else {
+                delegate.canvasDidFinishUndoGroup()
+            }
         case let .erasing(didErase, beganUndo):
-            if beganUndo && !didErase { delegate.canvasDidCancelEmptyUndoGroup() }
+            if beganUndo && !didErase {
+                delegate.canvasDidCancelEmptyUndoGroup()
+            } else if beganUndo {
+                delegate.canvasDidFinishUndoGroup()
+            }
         case let .sweepingAutoMosaic(visited):
-            if visited.isEmpty { delegate.canvasDidCancelEmptyUndoGroup() }
+            if visited.isEmpty {
+                delegate.canvasDidCancelEmptyUndoGroup()
+            } else {
+                delegate.canvasDidFinishUndoGroup()
+            }
         case let .creating(startNorm):
-            if let finalItem = makeFinalItem(from: startNorm, to: isShiftConstraintActive ? rawNormPt : normPt, shiftHeld: isShiftConstraintActive) {
+            if let finalItem = makeFinalItem(from: startNorm, to: shiftHeld ? rawNormPt : normPt, shiftHeld: shiftHeld) {
                 var doc = delegate.document
                 doc.items.append(finalItem)
                 delegate.canvasDidRequestCommitDocument(doc)
@@ -557,8 +669,10 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
     override func mouseMoved(with event: NSEvent) {
         guard let delegate else { return }
         isShiftConstraintActive = event.modifierFlags.contains(.shift)
+        isOptionModifierActive = event.modifierFlags.contains(.option)
         let viewPt = convert(event.locationInWindow, from: nil)
         let normPt = NormalizedPoint(cgPoint: viewPt, in: bounds.size).clamped()
+        rawCursorNormalizedPoint = normPt
 
         if !inProgressPolylinePoints.isEmpty {
             rawCursorNormalizedPoint = normPt
@@ -583,6 +697,13 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
     override func flagsChanged(with event: NSEvent) {
         super.flagsChanged(with: event)
         let shiftNow = event.modifierFlags.contains(.shift)
+        let optionNow = event.modifierFlags.contains(.option)
+        if optionNow != isOptionModifierActive {
+            isOptionModifierActive = optionNow
+            if case .none = dragMode, let hoverPt = rawCursorNormalizedPoint {
+                updateCursor(at: hoverPt)
+            }
+        }
         guard shiftNow != isShiftConstraintActive else { return }
         isShiftConstraintActive = shiftNow
         guard let delegate else { return }
@@ -716,6 +837,13 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
             return
         }
 
+        // Tab / Shift+Tab cycles selection through document.items (when not editing text or drawing polyline)
+        if nonShiftMods.isEmpty && keyCode == 48 && inProgressPolylinePoints.isEmpty {
+            if handleTabSelectionCycle(reverse: flags.contains(.shift)) {
+                return
+            }
+        }
+
         // Arrow-key 1px / Shift+Arrow 10px selected item nudging
         if nonShiftMods.isEmpty, delegate.selectedItemID != nil {
             let step: CGFloat = flags.contains(.shift) ? 10.0 : 1.0
@@ -834,6 +962,18 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         return true
     }
 
+    @discardableResult
+    func handleTabSelectionCycle(reverse: Bool) -> Bool {
+        guard let delegate, !isEditingText, inProgressPolylinePoints.isEmpty, !delegate.document.items.isEmpty else {
+            return false
+        }
+        let didSelect = delegate.canvasDidCycleSelection(reverse: reverse)
+        if didSelect {
+            needsDisplay = true
+        }
+        return didSelect
+    }
+
     // MARK: - Private Helpers
 
     private func hitTestableTextItem(at imgPt: CGPoint) -> AnnotationItem? {
@@ -868,7 +1008,14 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         )
     }
 
-    private func handleSelectMouseDown(imgPt: CGPoint, normPt: NormalizedPoint) {
+    func beginSelectInteraction(at normPt: NormalizedPoint, optionHeld: Bool) {
+        guard let delegate else { return }
+        let clampedNorm = normPt.clamped()
+        let imgPt = clampedNorm.cgPoint(in: delegate.imagePointSize)
+        handleSelectMouseDown(imgPt: imgPt, normPt: clampedNorm, optionHeld: optionHeld)
+    }
+
+    private func handleSelectMouseDown(imgPt: CGPoint, normPt: NormalizedPoint, optionHeld: Bool) {
         guard let delegate else { return }
 
         if let selectedID = delegate.selectedItemID,
@@ -899,6 +1046,34 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
             tolerance: max(8.0, 8.0 / max(currentUnitScale(), 0.25))
         ) {
             let item = delegate.document.items[hitIdx]
+            if optionHeld {
+                // Option-Drag (⌥+Drag): duplicate item in place with fresh UUID, select duplicate, and drag smoothly!
+                let preDuplicateDoc = delegate.document
+                delegate.canvasDidBeginUndoGroup()
+                var clone = item
+                clone.id = UUID()
+                if case let .mosaicRect(rect, mode, strength, _) = clone.payload {
+                    clone.payload = .mosaicRect(rect: rect, mode: mode, strength: strength, autoRedactionID: nil)
+                }
+                var workingDoc = preDuplicateDoc
+                workingDoc.items.append(clone)
+                let cloneIndex = workingDoc.items.count - 1
+                delegate.canvasDidUpdateDocumentWithoutUndo(workingDoc)
+                delegate.canvasDidSelectItem(clone.id)
+                dragMode = .optionDuplicatingItem(
+                    sourceItemIndex: hitIdx,
+                    preDuplicateDoc: preDuplicateDoc,
+                    cloneTemplate: clone,
+                    cloneIndex: cloneIndex,
+                    startNorm: normPt,
+                    didMove: false
+                )
+                NSCursor.dragCopy.set()
+                delegate.canvasDidRequestRefreshToolbar()
+                needsDisplay = true
+                return
+            }
+
             delegate.canvasDidSelectItem(item.id)
             delegate.canvasDidBeginUndoGroup()
             dragMode = .movingItem(
@@ -1112,14 +1287,14 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
                     return
                 }
             }
-            if let hitIdx = AnnotationGeometry.hitTestItemIndex(
+            if AnnotationGeometry.hitTestItemIndex(
                 in: delegate.document.items,
                 at: imgPt,
                 imagePointSize: delegate.imagePointSize,
                 tolerance: max(8.0, 8.0 / max(currentUnitScale(), 0.25))
-            ) {
-                if case .text = delegate.document.items[hitIdx].payload {
-                    NSCursor.openHand.set()
+            ) != nil {
+                if isOptionModifierActive {
+                    NSCursor.dragCopy.set()
                 } else {
                     NSCursor.openHand.set()
                 }
@@ -1257,6 +1432,9 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         tv.typingAttributes = attrs
         tv.string = initialText
         tv.delegate = self
+        tv.onCommandReturnCommit = { [weak self] in
+            self?.commitTextEditor()
+        }
 
         container.addSubview(tv)
         addSubview(container)

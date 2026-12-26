@@ -300,6 +300,33 @@ public final class AnnotationSessionController: NSObject {
         return true
     }
 
+    /// Cycles selection forward (`Tab`, `reverse == false`, starting from first) or backward (`⇧Tab`,
+    /// `reverse == true`, starting from last) through `document.items`, wrapping around cleanly.
+    @discardableResult
+    public func selectAdjacentItem(reverse: Bool) -> UUID? {
+        guard !internalCanvasView.isEditingText,
+              !internalCanvasView.isDrawingPolyline,
+              !document.items.isEmpty else {
+            return nil
+        }
+        if activeTool != .select {
+            activeTool = .select
+        }
+        let count = document.items.count
+        let nextIndex: Int
+        if let selID = selectedItemID,
+           let curIdx = document.items.firstIndex(where: { $0.id == selID }) {
+            nextIndex = reverse ? ((curIdx - 1 + count) % count) : ((curIdx + 1) % count)
+        } else {
+            nextIndex = reverse ? (count - 1) : 0
+        }
+        let targetID = document.items[nextIndex].id
+        selectedItemID = targetID
+        internalCanvasView.needsDisplay = true
+        internalToolbarView.updateState()
+        return targetID
+    }
+
     /// Adjusts active stroke width, font size, serial badge radius, or mosaic strength via `[` / `]`.
     public func adjustActiveSize(deltaSteps: Int) {
         guard deltaSteps != 0 else { return }
@@ -675,6 +702,11 @@ extension AnnotationSessionController: AnnotationCanvasDelegate {
         }
     }
 
+    func canvasDidFinishUndoGroup() {
+        isDraggingUndoGroup = false
+        internalToolbarView.updateState()
+    }
+
     func canvasDidTriggerUndo() { undo() }
     func canvasDidTriggerRedo() { redo() }
     func canvasDidPressEscape() { _ = deselectOrStepBack() }
@@ -769,6 +801,10 @@ extension AnnotationSessionController: AnnotationCanvasDelegate {
 
     func canvasDidMoveSelectedItemZOrder(_ move: AnnotationZOrderMove) -> Bool {
         moveSelectedItemZOrder(move)
+    }
+
+    func canvasDidCycleSelection(reverse: Bool) -> Bool {
+        selectAdjacentItem(reverse: reverse) != nil
     }
 }
 
