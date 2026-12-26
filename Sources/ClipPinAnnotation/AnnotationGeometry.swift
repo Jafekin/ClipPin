@@ -1069,6 +1069,77 @@ public enum AnnotationGeometry {
 
     // MARK: - Math Helpers
 
+    /// Computes the exact area fraction (`0.0 ... 1.0`) of `target` covered by the 2D union of `coveringRects`.
+    /// Used by idempotent Auto-Mosaic (`>= 0.85` threshold) so manual or existing `.mosaicRect` items
+    /// never double-stack blur/pixelation layers on repeated `"全部打码"` clicks.
+    public static func rectCoverageRatio(
+        of target: NormalizedRect,
+        by coveringRects: [NormalizedRect]
+    ) -> Double {
+        let t = target.standardized
+        let targetArea = t.width * t.height
+        guard targetArea > 1e-12 else { return 1.0 }
+
+        var clipped: [(x0: Double, x1: Double, y0: Double, y1: Double)] = []
+        clipped.reserveCapacity(coveringRects.count)
+        for rect in coveringRects {
+            let s = rect.standardized
+            let x0 = max(t.minX, s.minX)
+            let x1 = min(t.maxX, s.maxX)
+            let y0 = max(t.minY, s.minY)
+            let y1 = min(t.maxY, s.maxY)
+            if x1 > x0 + 1e-12 && y1 > y0 + 1e-12 {
+                clipped.append((x0, x1, y0, y1))
+            }
+        }
+        guard !clipped.isEmpty else { return 0.0 }
+        if clipped.count == 1 {
+            let only = clipped[0]
+            return min(1.0, max(0.0, ((only.x1 - only.x0) * (only.y1 - only.y0)) / targetArea))
+        }
+
+        var xs: [Double] = []
+        xs.reserveCapacity(clipped.count * 2)
+        for c in clipped {
+            xs.append(c.x0)
+            xs.append(c.x1)
+        }
+        xs.sort()
+
+        var unionArea = 0.0
+        for i in 0..<(xs.count - 1) {
+            let xa = xs[i]
+            let xb = xs[i + 1]
+            let dx = xb - xa
+            guard dx > 1e-12 else { continue }
+            let xMid = (xa + xb) * 0.5
+
+            var ySegs: [(Double, Double)] = []
+            for c in clipped where c.x0 <= xMid && c.x1 >= xMid {
+                ySegs.append((c.y0, c.y1))
+            }
+            guard !ySegs.isEmpty else { continue }
+            ySegs.sort { $0.0 < $1.0 }
+
+            var curStart = ySegs[0].0
+            var curEnd = ySegs[0].1
+            var yLen = 0.0
+            for seg in ySegs.dropFirst() {
+                if seg.0 <= curEnd + 1e-12 {
+                    curEnd = max(curEnd, seg.1)
+                } else {
+                    yLen += max(0.0, curEnd - curStart)
+                    curStart = seg.0
+                    curEnd = seg.1
+                }
+            }
+            yLen += max(0.0, curEnd - curStart)
+            unionArea += dx * yLen
+        }
+
+        return min(1.0, max(0.0, unionArea / targetArea))
+    }
+
     private static func resizedRect(
         _ rect: NormalizedRect,
         handle: AnnotationHandleKind,

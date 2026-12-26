@@ -126,6 +126,7 @@ enum ToolbarDrawing {
 /// Dynamic Light/Dark vertical hairline divider that resolves color at draw time (never freezing a stale `CGColor`).
 private final class ToolbarHairlineDividerView: NSView {
     override var isFlipped: Bool { true }
+    override func isAccessibilityElement() -> Bool { false }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -153,13 +154,24 @@ private final class ToolbarHairlineDividerView: NSView {
     }
 }
 
+/// Single-line watermark `NSTextField` exposing view-level VoiceOver `.textField` metadata directly.
+final class WatermarkInputTextField: NSTextField {
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .textField }
+    override func accessibilityLabel() -> String? { "水印文字输入框" }
+    override func accessibilityValue() -> String? {
+        stringValue.isEmpty ? (placeholderString ?? "水印文字") : stringValue
+    }
+}
+
 /// Appearance-reactive rounded input slot for `.watermark` text editing, updating Light/Dark fill & border
 /// dynamically on `viewDidChangeEffectiveAppearance()` and optically centering its single-line `NSTextField`.
 final class WatermarkInputContainerView: NSView {
     let textField: NSTextField
+    override func isAccessibilityElement() -> Bool { false }
 
     init(frame frameRect: NSRect, text: String, delegate: NSTextFieldDelegate?) {
-        let tf = NSTextField(frame: .zero)
+        let tf = WatermarkInputTextField(frame: .zero)
         self.textField = tf
         super.init(frame: frameRect)
         wantsLayer = true
@@ -359,7 +371,7 @@ private final class ToolbarCapsuleView: NSView {
 
 // MARK: - Custom Continuous Controls
 
-private final class ToolbarIconButton: NSButton {
+final class ToolbarIconButton: NSButton {
     private var trackingAreaRef: NSTrackingArea?
     private var isHovered = false
     var isSelectedTool = false {
@@ -380,6 +392,10 @@ private final class ToolbarIconButton: NSButton {
             return isSelectedTool ? "\(base)（已选中）" : base
         }
         return "工具栏按钮"
+    }
+    override func accessibilityValue() -> Any? {
+        if isSelectedTool { return "已选中" }
+        return isEnabled ? "可用" : "不可用"
     }
 
     override init(frame frameRect: NSRect) {
@@ -684,8 +700,10 @@ final class ToolbarPillSegmentedControl: NSControl {
     }
 }
 
+typealias ToolbarSegmentControl = ToolbarPillSegmentedControl
+
 /// Custom continuous pill toggle / action button matching `ToolbarPillSegmentedControl` aesthetics.
-private final class ToolbarPillButton: NSButton {
+final class ToolbarPillButton: NSButton {
     var isToggleMode = false
     var pillLabel: String = "" {
         didSet { needsDisplay = true }
@@ -703,6 +721,12 @@ private final class ToolbarPillButton: NSButton {
             return "\(base)（\(state == .on ? "已开启" : "未开启")）"
         }
         return base
+    }
+    override func accessibilityValue() -> Any? {
+        if isToggleMode {
+            return state == .on ? "已开启" : "未开启"
+        }
+        return isEnabled ? pillLabel : "\(pillLabel)（不可用）"
     }
     override func accessibilityPerformPress() -> Bool {
         guard isEnabled else { return false }
@@ -831,6 +855,9 @@ final class ColorSwatchButton: NSButton {
     override func accessibilityLabel() -> String? {
         isActiveSwatch ? "颜色：\(swatchName)（已选中）" : "颜色：\(swatchName)"
     }
+    override func accessibilityValue() -> Any? {
+        isActiveSwatch ? "\(swatchName)（已选中）" : swatchName
+    }
     override func accessibilityPerformPress() -> Bool {
         guard isEnabled else { return false }
         performClick(nil)
@@ -934,6 +961,7 @@ final class StrokeWidthDotButton: NSButton {
     var dotDiameter: CGFloat = 5.0 {
         didSet { needsDisplay = true }
     }
+    var strokeWidthPt: Double = 4.0
     var presetAccessibilityLabel: String?
     var isActivePreset: Bool = false {
         didSet { needsDisplay = true }
@@ -946,6 +974,12 @@ final class StrokeWidthDotButton: NSButton {
     override func accessibilityLabel() -> String? {
         let base = presetAccessibilityLabel ?? toolTip ?? "线条粗细"
         return isActivePreset ? "\(base)（已选中）" : base
+    }
+    override func accessibilityValue() -> Any? {
+        let ptText = strokeWidthPt.truncatingRemainder(dividingBy: 1) == 0
+            ? "\(Int(strokeWidthPt))pt"
+            : String(format: "%.1fpt", strokeWidthPt)
+        return isActivePreset ? "\(ptText)（已选中）" : ptText
     }
     override func accessibilityPerformPress() -> Bool {
         guard isEnabled else { return false }
@@ -1023,6 +1057,27 @@ final class StrokeWidthDotButton: NSButton {
         ctx.setFillColor(dotColor.cgColor)
         ctx.fillEllipse(in: dotRect)
         ctx.restoreGState()
+    }
+}
+
+/// Continuous secondary-toolbar parameter slider with complete macOS VoiceOver label, role, and formatted value.
+final class ToolbarContinuousSlider: NSSlider {
+    var parameterTitle: String = ""
+    var valueFormatter: ((Double) -> String)?
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .slider }
+    override func accessibilityLabel() -> String? {
+        parameterTitle.isEmpty ? "参数调节滑块" : "\(parameterTitle)调节滑块"
+    }
+    override func accessibilityValue() -> Any? {
+        if let valueFormatter {
+            return valueFormatter(doubleValue)
+        }
+        if maxValue <= 1.0 {
+            return "\(Int((doubleValue * 100.0).rounded()))%"
+        }
+        return "\(Int(doubleValue.rounded()))"
     }
 }
 
@@ -1502,6 +1557,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
                     height: 24
                 ))
                 btn.dotDiameter = dotDiameters.indices.contains(i) ? dotDiameters[i] : 6.0
+                btn.strokeWidthPt = presets[i]
                 btn.isActivePreset = (i == closestIdx)
                 let labelName = labels.indices.contains(i) ? labels[i] : "粗细"
                 btn.presetAccessibilityLabel = "线条粗细：\(labelName) \(Int(presets[i]))pt"
@@ -1566,15 +1622,26 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
             let lbl = NSTextField(labelWithString: label)
             lbl.font = NSFont.systemFont(ofSize: 11, weight: .medium)
             lbl.textColor = .secondaryLabelColor
+            lbl.setAccessibilityElement(false)
             lbl.sizeToFit()
             lbl.frame.origin = CGPoint(x: x, y: round((secondaryHeight - lbl.frame.height) * 0.5))
             host.addSubview(lbl)
             x += lbl.frame.width + 4
 
-            let slider = NSSlider(value: value, minValue: min, maxValue: max, target: self, action: action)
+            let slider = ToolbarContinuousSlider(value: value, minValue: min, maxValue: max, target: self, action: action)
+            slider.parameterTitle = label
+            slider.valueFormatter = { val in
+                if label == "浓度" || label == "透明" {
+                    return "\(Int((val * 100.0).rounded()))%"
+                } else if label == "角度" {
+                    return "\(Int(val.rounded()))°"
+                } else if label == "字号" || label == "大小" {
+                    return "\(Int(val.rounded()))pt"
+                }
+                return "\(Int(val.rounded()))"
+            }
             slider.controlSize = .small
             slider.isContinuous = true
-            slider.setAccessibilityLabel("\(label)调节滑块")
             let sliderH = Swift.max(18.0, ceil(slider.fittingSize.height))
             slider.frame = CGRect(x: x, y: round((secondaryHeight - sliderH) * 0.5), width: width, height: sliderH)
             host.addSubview(slider)
@@ -1745,6 +1812,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
             addActionPill(title: "−", tooltip: "减小下一序号", width: 24, action: #selector(handleSerialDec))
             let numLbl = NSTextField(labelWithString: "#\(delegate.document.serialNextNumber)")
             numLbl.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+            numLbl.setAccessibilityLabel("下一序号 #\(delegate.document.serialNextNumber)")
             numLbl.sizeToFit()
             numLbl.frame.origin = CGPoint(x: x, y: round((secondaryHeight - numLbl.frame.height) * 0.5))
             host.addSubview(numLbl)
@@ -1764,6 +1832,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
                 let statusLbl = NSTextField(labelWithString: delegate.autoMosaicStatusText)
                 statusLbl.font = NSFont.systemFont(ofSize: 11, weight: .medium)
                 statusLbl.textColor = .secondaryLabelColor
+                statusLbl.setAccessibilityLabel("文字识别状态：\(delegate.autoMosaicStatusText)")
                 statusLbl.sizeToFit()
                 statusLbl.frame.origin = CGPoint(x: x, y: round((secondaryHeight - statusLbl.frame.height) * 0.5))
                 host.addSubview(statusLbl)
@@ -1782,6 +1851,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
             let hint = NSTextField(labelWithString: "点击或划过标注即可擦除 · ⌘Z 撤销")
             hint.font = NSFont.systemFont(ofSize: 11.5)
             hint.textColor = .secondaryLabelColor
+            hint.setAccessibilityLabel("橡皮擦提示：点击或划过标注即可擦除，⌘Z 撤销")
             hint.sizeToFit()
             hint.frame.origin = CGPoint(x: x + 3, y: round((secondaryHeight - hint.frame.height) * 0.5))
             host.addSubview(hint)

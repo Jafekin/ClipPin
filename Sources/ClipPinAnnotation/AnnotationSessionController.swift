@@ -269,6 +269,56 @@ public final class AnnotationSessionController: NSObject {
         return duplicated
     }
 
+    /// Batch-applies Auto-Mosaic redaction to all detected OCR text boxes not yet `>= 85%` covered
+    /// by an existing `.mosaicRect` item, committing all newly added boxes in a single `⌘Z` undo step.
+    /// Returns the number of newly added `.mosaicRect` items (`0` on repeated idempotent calls).
+    @discardableResult
+    public func applyAutoMosaicAll(coverageThreshold: Double = 0.85) -> Int {
+        guard !autoMosaicBoxes.isEmpty else { return 0 }
+        let style = styleStore.style(for: .autoMosaic)
+        var doc = document
+        var explicitIDs = Set<String>()
+        var activeMosaicRects: [NormalizedRect] = []
+        for item in doc.items {
+            if case let .mosaicRect(rect, _, _, autoID) = item.payload {
+                activeMosaicRects.append(rect.standardized)
+                if let autoID {
+                    explicitIDs.insert(autoID)
+                }
+            }
+        }
+
+        var addedCount = 0
+        for box in autoMosaicBoxes {
+            if explicitIDs.contains(box.id) {
+                continue
+            }
+            if AnnotationGeometry.rectCoverageRatio(of: box.rect, by: activeMosaicRects) >= coverageThreshold {
+                continue
+            }
+            let expanded = NormalizedRect(
+                x: box.rect.x - 0.004,
+                y: box.rect.y - 0.003,
+                width: box.rect.width + 0.008,
+                height: box.rect.height + 0.006
+            ).clampedToUnit()
+            doc.items.append(AnnotationItem(payload: .mosaicRect(
+                rect: expanded,
+                mode: style.mosaicMode,
+                strength: style.mosaicStrength,
+                autoRedactionID: box.id
+            )))
+            explicitIDs.insert(box.id)
+            activeMosaicRects.append(expanded)
+            addedCount += 1
+        }
+
+        if addedCount > 0 {
+            commitDocument(doc)
+        }
+        return addedCount
+    }
+
     /// Nudges the currently selected annotation item by exact native pixel deltas (`1px` or `10px`),
     /// coalescing consecutive rapid arrow nudges of the same item within ~`0.4s` into a single `⌘Z` undo step.
     @discardableResult
@@ -426,9 +476,20 @@ public final class AnnotationSessionController: NSObject {
 
     var autoMosaicRedactedIDs: Set<String> {
         var ids = Set<String>()
+        var mosaicRects: [NormalizedRect] = []
         for item in document.items {
-            if case let .mosaicRect(_, _, _, autoID) = item.payload, let autoID {
-                ids.insert(autoID)
+            if case let .mosaicRect(rect, _, _, autoID) = item.payload {
+                mosaicRects.append(rect.standardized)
+                if let autoID {
+                    ids.insert(autoID)
+                }
+            }
+        }
+        if !mosaicRects.isEmpty {
+            for box in autoMosaicBoxes where !ids.contains(box.id) {
+                if AnnotationGeometry.rectCoverageRatio(of: box.rect, by: mosaicRects) >= 0.85 {
+                    ids.insert(box.id)
+                }
             }
         }
         return ids
@@ -708,6 +769,13 @@ extension AnnotationSessionController: AnnotationCanvasDelegate {
             }
             return
         }
+        let existingRects: [NormalizedRect] = doc.items.compactMap {
+            if case let .mosaicRect(r, _, _, _) = $0.payload { return r.standardized }
+            return nil
+        }
+        if forceAdd && AnnotationGeometry.rectCoverageRatio(of: box.rect, by: existingRects) >= 0.85 {
+            return
+        }
         let expanded = NormalizedRect(
             x: box.rect.x - 0.004,
             y: box.rect.y - 0.003,
@@ -896,29 +964,7 @@ extension AnnotationSessionController: AnnotationToolbarDelegate {
     }
 
     func toolbarDidClickAutoMosaicAll() {
-        guard !autoMosaicBoxes.isEmpty else { return }
-        let style = styleStore.style(for: .autoMosaic)
-        let existingIDs = autoMosaicRedactedIDs
-        var doc = document
-        var addedAny = false
-        for box in autoMosaicBoxes where !existingIDs.contains(box.id) {
-            let expanded = NormalizedRect(
-                x: box.rect.x - 0.004,
-                y: box.rect.y - 0.003,
-                width: box.rect.width + 0.008,
-                height: box.rect.height + 0.006
-            ).clampedToUnit()
-            doc.items.append(AnnotationItem(payload: .mosaicRect(
-                rect: expanded,
-                mode: style.mosaicMode,
-                strength: style.mosaicStrength,
-                autoRedactionID: box.id
-            )))
-            addedAny = true
-        }
-        if addedAny {
-            commitDocument(doc)
-        }
+        _ = applyAutoMosaicAll()
         internalCanvasView.focusCanvasIfAppropriate()
     }
 
