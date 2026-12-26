@@ -716,6 +716,82 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
         applyZoomPreset(1.0)
     }
 
+    var currentBaseImageForTesting: CGImage? {
+        baseImage
+    }
+
+    var currentDocumentForTesting: AnnotationDocument {
+        document
+    }
+
+    /// Losslessly rotates an Image Pin by 90° CW (`⌘R`) or CCW (`⇧⌘R`), transforming vector
+    /// `AnnotationDocument` items in place without flattening and swapping `expandedFrame` dimensions
+    /// around the pin's current center (clamped to `screen.visibleFrame`).
+    @discardableResult
+    func rotateImage90(clockwise: Bool, showFeedback: Bool = true) -> Bool {
+        guard isImagePin, !isAnnotating, !isClickThroughLocked, !isAnimatingCollapse,
+              let currentBase = baseImage else {
+            return false
+        }
+        if isCollapsed {
+            toggleCollapse(animated: false)
+        }
+        if hasActiveOCRResults || ocrPopover?.isShown == true {
+            tearDownOCR()
+        }
+
+        let oldImagePointSize = CGSize(
+            width: CGFloat(currentBase.width) / max(dpiScale, 1.0),
+            height: CGFloat(currentBase.height) / max(dpiScale, 1.0)
+        )
+        guard let rotatedBase = PinUtilities.rotateCGImage90(currentBase, clockwise: clockwise) else {
+            return false
+        }
+
+        baseImage = rotatedBase
+        document = PinUtilities.rotateAnnotationDocument90(
+            document,
+            clockwise: clockwise,
+            oldImagePointSize: oldImagePointSize
+        )
+        // Clear cached pre-rotation disk path so archiving a rotated pin persists the rotated bitmap
+        storedImageRelPath = nil
+        rebuildRenderedImage()
+
+        let currentFrame = panel.frame
+        let swappedSize = CGSize(
+            width: max(PinConstants.minPinDimension, currentFrame.height.rounded()),
+            height: max(PinConstants.minPinDimension, currentFrame.width.rounded())
+        )
+        let rawOrigin = CGPoint(
+            x: (currentFrame.midX - swappedSize.width * 0.5).rounded(),
+            y: (currentFrame.midY - swappedSize.height * 0.5).rounded()
+        )
+        let screen = PinUtilities.bestScreen(for: CGRect(origin: rawOrigin, size: swappedSize))
+        let clampedOrigin = PinUtilities.clampedOrigin(
+            rawOrigin,
+            size: swappedSize,
+            within: screen.visibleFrame,
+            margin: 6
+        )
+        let nextFrame = CGRect(origin: clampedOrigin, size: swappedSize)
+        expandedFrame = nextFrame
+        panel.setFrame(nextFrame, display: true)
+        panel.invalidateShadow()
+
+        if let img = renderedImage ?? baseImage {
+            imageView?.updateImage(img, zoomScale: zoomScale)
+        }
+        rimOverlayView.needsDisplay = true
+        refreshActionStripVisibility(animated: false)
+
+        if showFeedback {
+            showHUD(clockwise ? "已顺时针旋转 90°" : "已逆时针旋转 90°")
+        }
+        onStateChanged()
+        return true
+    }
+
     func setOpacity(_ value: CGFloat, showFeedback: Bool) {
         opacity = PinUtilities.clamp(value, min: PinConstants.minOpacity, max: PinConstants.maxOpacity)
         panel.alphaValue = opacity
@@ -976,7 +1052,21 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
             return true
         }
 
+        // ⇧⌘R -> Rotate Image Pin 90° Counter-Clockwise
+        if flags == [.command, .shift] && (code == kVK_ANSI_R || key == "r") {
+            if isImagePin && !isAnnotating && !isClickThroughLocked {
+                return rotateImage90(clockwise: false)
+            }
+            return false
+        }
+
         if flags == .command {
+            if code == kVK_ANSI_R || key == "r" {
+                if isImagePin && !isAnnotating && !isClickThroughLocked {
+                    return rotateImage90(clockwise: true)
+                }
+                return false
+            }
             if code == kVK_ANSI_C || key == "c" {
                 if isAnnotating {
                     commitAnnotationAndExit(copyResult: true)
@@ -1402,7 +1492,7 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
 
     // MARK: - Rich Context Menu
 
-    private func presentContextMenu(for event: NSEvent) {
+    func buildContextMenu() -> NSMenu {
         let menu = NSMenu(title: "贴图操作")
         menu.autoenablesItems = false
         let symbolConfig = NSImage.SymbolConfiguration(pointSize: 13.0, weight: .regular)
@@ -1440,6 +1530,31 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
                 state: hasActiveOCRResults ? .on : .off
             ) { [weak self] in
                 self?.toggleOrTriggerOCR()
+            }
+            let canRotate = !isAnnotating && !isClickThroughLocked
+            addMenuItem(
+                to: menu,
+                title: "顺时针旋转 90°",
+                key: "r",
+                modifiers: [.command],
+                symbol: "rotate.right",
+                fallbackSymbol: "arrow.clockwise",
+                symbolConfig: symbolConfig,
+                isEnabled: canRotate
+            ) { [weak self] in
+                self?.rotateImage90(clockwise: true)
+            }
+            addMenuItem(
+                to: menu,
+                title: "逆时针旋转 90°",
+                key: "r",
+                modifiers: [.command, .shift],
+                symbol: "rotate.left",
+                fallbackSymbol: "arrow.counterclockwise",
+                symbolConfig: symbolConfig,
+                isEnabled: canRotate
+            ) { [weak self] in
+                self?.rotateImage90(clockwise: false)
             }
             addMenuItem(
                 to: menu,
@@ -1563,6 +1678,11 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
             self?.close(pushToClosedStack: true)
         }
 
+        return menu
+    }
+
+    private func presentContextMenu(for event: NSEvent) {
+        let menu = buildContextMenu()
         NSMenu.popUpContextMenu(menu, with: event, for: rootView)
     }
 
@@ -1594,16 +1714,20 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
         key: String,
         modifiers: NSEvent.ModifierFlags,
         symbol: String,
+        fallbackSymbol: String? = nil,
         symbolConfig: NSImage.SymbolConfiguration,
         state: NSControl.StateValue = .off,
+        isEnabled: Bool = true,
         action: @escaping () -> Void
     ) {
         let item = NSMenuItem(title: title, action: #selector(handleMenuAction(_:)), keyEquivalent: key)
         item.target = self
         item.keyEquivalentModifierMask = key.isEmpty ? [] : modifiers
         item.state = state
-        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)?
-            .withSymbolConfiguration(symbolConfig)
+        item.isEnabled = isEnabled
+        let resolvedImage = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
+            ?? fallbackSymbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: title) }
+        item.image = resolvedImage?.withSymbolConfiguration(symbolConfig)
         item.representedObject = MenuClosureBox(action)
         menu.addItem(item)
     }
