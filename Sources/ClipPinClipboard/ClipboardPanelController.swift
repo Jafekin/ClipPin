@@ -11,33 +11,58 @@ public final class ClipboardPanelController: NSObject {
         panel?.isVisible ?? false
     }
 
-    private static let collapsedWidth: CGFloat = 416
-    private static let expandedWidth: CGFloat = 856
-    private static let minCollapsedHeight: CGFloat = 148
-    private static let minExpandedHeight: CGFloat = 440
-    private static let maxPanelHeight: CGFloat = 590
-    private static let headerChromeHeight: CGFloat = 46
-    private static let listVerticalPadding: CGFloat = 12
+    private static let collapsedWidth: CGFloat = 440
+    private static let expandedWidth: CGFloat = 908
+    private static let minCollapsedHeight: CGFloat = 204
+    private static let minExpandedHeight: CGFloat = 472
+    private static let defaultMaxPanelHeight: CGFloat = 588
+    private static let topChromeHeight: CGFloat = 78
+    private static let footerChromeHeight: CGFloat = 26
+    private static let listVerticalPadding: CGFloat = 10
+    private static let screenEdgeMargin: CGFloat = 14
 
     private var panel: ClipboardFloatingPanel?
     private var searchBarView: ClipboardSearchBarView?
+    private var filterBarView: ClipboardFilterBarView?
     private var previewToggleButton: ClipboardIconButton?
     private var tableView: ClipboardHoverTableView?
     private var previewPane: ClipboardPreviewPaneView?
+    private var footerBarView: ClipboardFooterBarView?
     private var toastView: ClipboardInlineToastView?
+    private var emptyListStack: NSStackView?
+    private var emptyListIconView: NSImageView?
     private var emptyListLabel: NSTextField?
 
     private var records: [ClipboardItemRecord] = []
+    private var totalMatchingSearchCount: Int = 0
+    private var activeFilter: ClipboardFilterCategory = .all
     private var demoRecordsOverride: [ClipboardItemRecord]?
     private var previewExpanded: Bool = false
     private var previousFrontmostApp: NSRunningApplication?
+
+    // Spotlight top-edge lock state
+    private var pinnedTopY: CGFloat?
+    private var isUpdatingFrameInternally = false
+
+    // Event monitors & dismissal guards
     private var keyMonitor: Any?
+    private var globalMouseMonitor: Any?
+    private var localMouseMonitor: Any?
+    private var appActivateObserver: NSObjectProtocol?
+    private var isContextMenuOpen = false
+    private var isDraggingSessionActive = false
+    private var lastKeyDownHadMarkedText = false
+    private var contextMenuTargetRow: Int?
 
     // Ephemeral caches cleared completely whenever closePanel() runs.
     private var thumbnailCache: [Int64: NSImage] = [:]
     private var appIconCache: [String: NSImage] = [:]
+    private var fileIconCache: [String: NSImage] = [:]
+    private var classificationCache: [Int64: ClipboardSemanticContent] = [:]
     private var lastLoadedPreviewItemID: Int64?
     private var lastLoadedPreviewImage: NSImage?
+    private var lastLoadedFilePreviewPath: String?
+    private var lastLoadedFilePreviewImage: NSImage?
 
     private override init() {
         super.init()
@@ -66,48 +91,73 @@ public final class ClipboardPanelController: NSObject {
 
         demoRecordsOverride = recordsOverride
         previewExpanded = forcePreviewExpanded ?? AppSettings.shared.clipboardPreviewExpanded
+        activeFilter = .all
+        isContextMenuOpen = false
+        isDraggingSessionActive = false
+        lastKeyDownHadMarkedText = false
 
         ensurePanelBuilt()
         guard let panel else { return }
 
         searchBarView?.textField.stringValue = ""
         searchBarView?.updateClearVisibility()
+        filterBarView?.selectedCategory = .all
         toastView?.hideImmediately()
+        tableView?.resetHoverState()
         previewToggleButton?.isActiveAccent = previewExpanded
         previewPane?.isHidden = !previewExpanded
 
         reloadRecords(keepingSelectionIndex: 0, adjustWindowHeight: false)
         positionPanelOnActiveScreen(panel)
-        installKeyMonitor()
+        installEventMonitors()
 
-        panel.alphaValue = 0
-        panel.makeKeyAndOrderFront(nil)
-        if let searchField = searchBarView?.textField {
-            panel.makeFirstResponder(searchField)
-        }
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.09
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            panel.animator().alphaValue = 1
+        if recordsOverride != nil {
+            // Deterministic synchronous opacity for demo & snapshot suites.
+            panel.alphaValue = 1
+            panel.makeKeyAndOrderFront(nil)
+            if let searchField = searchBarView?.textField {
+                panel.makeFirstResponder(searchField)
+            }
+        } else {
+            panel.alphaValue = 0
+            panel.makeKeyAndOrderFront(nil)
+            if let searchField = searchBarView?.textField {
+                panel.makeFirstResponder(searchField)
+            }
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.08
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                panel.animator().alphaValue = 1
+            }
         }
     }
 
     public func closePanel() {
-        removeKeyMonitor()
+        removeEventMonitors()
         toastView?.hideImmediately()
+        isContextMenuOpen = false
+        isDraggingSessionActive = false
+        contextMenuTargetRow = nil
+        pinnedTopY = nil
 
         if let panel, panel.isVisible {
             panel.orderOut(nil)
         }
 
-        // Strict idle memory hygiene: release full-res preview, row thumbnails, icons, and records.
+        // Strict idle memory hygiene: release full-res preview, row thumbnails, icons, classifications, and records.
         lastLoadedPreviewItemID = nil
         lastLoadedPreviewImage = nil
+        lastLoadedFilePreviewPath = nil
+        lastLoadedFilePreviewImage = nil
         thumbnailCache.removeAll(keepingCapacity: false)
         appIconCache.removeAll(keepingCapacity: false)
+        fileIconCache.removeAll(keepingCapacity: false)
+        classificationCache.removeAll(keepingCapacity: false)
         previewPane?.clearForIdle()
         records.removeAll(keepingCapacity: false)
+        totalMatchingSearchCount = 0
         demoRecordsOverride = nil
+        tableView?.resetHoverState()
         tableView?.reloadData()
 
         ClipPinStorage.shared.purgeThumbnailMemoryCache()
@@ -115,6 +165,7 @@ public final class ClipboardPanelController: NSObject {
 
     public func refreshIfVisible() {
         guard isVisible else { return }
+        classificationCache.removeAll(keepingCapacity: true)
         let previousSelectedID = selectedRecord?.id
         reloadRecords(keepingSelectionID: previousSelectedID, adjustWindowHeight: true)
     }
@@ -145,7 +196,12 @@ public final class ClipboardPanelController: NSObject {
         let vibrancy = ClipboardVibrancyRootView(frame: contentRect)
         newPanel.contentView = vibrancy
 
-        // Left pane
+        // Bottom full-width status & shortcut hint bar (26pt)
+        let footerBar = ClipboardFooterBarView()
+        footerBar.translatesAutoresizingMaskIntoConstraints = false
+        vibrancy.addSubview(footerBar)
+
+        // Left list pane
         let leftPane = NSView()
         leftPane.translatesAutoresizingMaskIntoConstraints = false
         vibrancy.addSubview(leftPane)
@@ -158,9 +214,7 @@ public final class ClipboardPanelController: NSObject {
             self.searchBarView?.textField.stringValue = ""
             self.searchBarView?.updateClearVisibility()
             self.reloadRecords(keepingSelectionIndex: 0, adjustWindowHeight: true)
-            if let field = self.searchBarView?.textField {
-                self.panel?.makeFirstResponder(field)
-            }
+            self.refocusSearchField()
         }
         leftPane.addSubview(searchBar)
 
@@ -173,6 +227,13 @@ public final class ClipboardPanelController: NSObject {
         )
         toggleBtn.translatesAutoresizingMaskIntoConstraints = false
         leftPane.addSubview(toggleBtn)
+
+        let filterBar = ClipboardFilterBarView()
+        filterBar.translatesAutoresizingMaskIntoConstraints = false
+        filterBar.onSelectCategory = { [weak self] category in
+            self?.selectFilterCategory(category)
+        }
+        leftPane.addSubview(filterBar)
 
         let scrollView = NSScrollView()
         scrollView.hasVerticalScroller = true
@@ -188,24 +249,24 @@ public final class ClipboardPanelController: NSObject {
         table.style = .plain
         table.headerView = nil
         table.backgroundColor = .clear
-        table.intercellSpacing = NSSize(width: 0, height: 1)
+        table.intercellSpacing = NSSize(width: 0, height: 2)
         table.rowSizeStyle = .custom
-        table.selectionHighlightStyle = .regular
+        table.selectionHighlightStyle = .none
         table.allowsEmptySelection = true
         table.allowsMultipleSelection = false
         table.focusRingType = .none
         table.refusesFirstResponder = true
         table.usesAutomaticRowHeights = false
+        table.verticalMotionCanBeginDrag = true
+        table.setDraggingSourceOperationMask(.copy, forLocal: false)
         table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         table.target = self
         table.action = #selector(handleTableSingleClick)
         table.doubleAction = #selector(handleTableDoubleClick)
         table.dataSource = self
         table.delegate = self
-        table.onHoverRowChanged = { [weak self] hoveredRow in
-            guard let self, let tv = self.tableView, hoveredRow != tv.selectedRow else { return }
-            tv.selectRowIndexes(IndexSet(integer: hoveredRow), byExtendingSelection: false)
-            self.refreshPreviewPane()
+        table.onBuildContextMenu = { [weak self] row in
+            self?.buildContextMenu(forRow: row)
         }
 
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("ClipboardColumn"))
@@ -216,13 +277,26 @@ public final class ClipboardPanelController: NSObject {
         scrollView.documentView = table
         leftPane.addSubview(scrollView)
 
+        let emptyIcon = NSImageView()
+        let emptyCfg = NSImage.SymbolConfiguration(pointSize: 22, weight: .light)
+        emptyIcon.image = NSImage(systemSymbolName: "tray", accessibilityDescription: nil)?
+            .withSymbolConfiguration(emptyCfg)
+        emptyIcon.contentTintColor = .tertiaryLabelColor
+        emptyIcon.translatesAutoresizingMaskIntoConstraints = false
+
         let emptyLabel = NSTextField(labelWithString: "复制内容后将自动显示在这里")
-        emptyLabel.font = NSFont.systemFont(ofSize: 13, weight: .regular)
+        emptyLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .regular)
         emptyLabel.textColor = .tertiaryLabelColor
         emptyLabel.alignment = .center
-        emptyLabel.isHidden = true
         emptyLabel.translatesAutoresizingMaskIntoConstraints = false
-        leftPane.addSubview(emptyLabel)
+
+        let emptyStack = NSStackView(views: [emptyIcon, emptyLabel])
+        emptyStack.orientation = .vertical
+        emptyStack.alignment = .centerX
+        emptyStack.spacing = 6
+        emptyStack.isHidden = true
+        emptyStack.translatesAutoresizingMaskIntoConstraints = false
+        leftPane.addSubview(emptyStack)
 
         // Right preview pane
         let rightPane = ClipboardPreviewPaneView()
@@ -232,6 +306,9 @@ public final class ClipboardPanelController: NSObject {
         rightPane.onPaste = { [weak self] in self?.pasteSelectedRecord(plainTextOnly: false) }
         rightPane.onDelete = { [weak self] in self?.deleteSelectedRecord() }
         rightPane.onCopyOCRText = { [weak self] in self?.copySelectedOCRText() }
+        rightPane.onRevealInFinder = { [weak self] summary in self?.revealFilesInFinder(summary) }
+        rightPane.onOpenURL = { [weak self] url in self?.openURLInBrowser(url) }
+        rightPane.onCopyColorValue = { [weak self] value in self?.copyLiteralValueToClipboard(value) }
         vibrancy.addSubview(rightPane)
 
         // Inline toast overlay
@@ -240,51 +317,76 @@ public final class ClipboardPanelController: NSObject {
         vibrancy.addSubview(toast)
 
         NSLayoutConstraint.activate([
+            footerBar.leadingAnchor.constraint(equalTo: vibrancy.leadingAnchor),
+            footerBar.trailingAnchor.constraint(equalTo: vibrancy.trailingAnchor),
+            footerBar.bottomAnchor.constraint(equalTo: vibrancy.bottomAnchor),
+
             leftPane.leadingAnchor.constraint(equalTo: vibrancy.leadingAnchor),
             leftPane.topAnchor.constraint(equalTo: vibrancy.topAnchor),
-            leftPane.bottomAnchor.constraint(equalTo: vibrancy.bottomAnchor),
+            leftPane.bottomAnchor.constraint(equalTo: footerBar.topAnchor),
             leftPane.widthAnchor.constraint(equalToConstant: Self.collapsedWidth),
 
             searchBar.leadingAnchor.constraint(equalTo: leftPane.leadingAnchor, constant: 10),
             searchBar.topAnchor.constraint(equalTo: leftPane.topAnchor, constant: 10),
-            searchBar.heightAnchor.constraint(equalToConstant: 30),
+            searchBar.heightAnchor.constraint(equalToConstant: 32),
             searchBar.trailingAnchor.constraint(equalTo: toggleBtn.leadingAnchor, constant: -6),
 
-            toggleBtn.trailingAnchor.constraint(equalTo: leftPane.trailingAnchor, constant: -9),
+            toggleBtn.trailingAnchor.constraint(equalTo: leftPane.trailingAnchor, constant: -10),
             toggleBtn.centerYAnchor.constraint(equalTo: searchBar.centerYAnchor),
-            toggleBtn.widthAnchor.constraint(equalToConstant: 28),
-            toggleBtn.heightAnchor.constraint(equalToConstant: 28),
+            toggleBtn.widthAnchor.constraint(equalToConstant: 32),
+            toggleBtn.heightAnchor.constraint(equalToConstant: 32),
+
+            filterBar.leadingAnchor.constraint(equalTo: leftPane.leadingAnchor, constant: 10),
+            filterBar.trailingAnchor.constraint(equalTo: leftPane.trailingAnchor, constant: -10),
+            filterBar.topAnchor.constraint(equalTo: searchBar.bottomAnchor, constant: 7),
+            filterBar.heightAnchor.constraint(equalToConstant: 24),
 
             scrollView.leadingAnchor.constraint(equalTo: leftPane.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: leftPane.trailingAnchor),
-            scrollView.topAnchor.constraint(equalTo: searchBar.bottomAnchor, constant: 6),
+            scrollView.topAnchor.constraint(equalTo: filterBar.bottomAnchor, constant: 4),
             scrollView.bottomAnchor.constraint(equalTo: leftPane.bottomAnchor),
 
-            emptyLabel.centerXAnchor.constraint(equalTo: scrollView.centerXAnchor),
-            emptyLabel.centerYAnchor.constraint(equalTo: scrollView.centerYAnchor, constant: -6),
+            emptyStack.centerXAnchor.constraint(equalTo: scrollView.centerXAnchor),
+            emptyStack.centerYAnchor.constraint(equalTo: scrollView.centerYAnchor, constant: -4),
 
             rightPane.leadingAnchor.constraint(equalTo: leftPane.trailingAnchor),
             rightPane.widthAnchor.constraint(equalToConstant: Self.expandedWidth - Self.collapsedWidth),
             rightPane.topAnchor.constraint(equalTo: vibrancy.topAnchor),
-            rightPane.bottomAnchor.constraint(equalTo: vibrancy.bottomAnchor),
+            rightPane.bottomAnchor.constraint(equalTo: footerBar.topAnchor),
 
             toast.centerXAnchor.constraint(equalTo: vibrancy.centerXAnchor),
-            toast.bottomAnchor.constraint(equalTo: vibrancy.bottomAnchor, constant: -14),
+            toast.bottomAnchor.constraint(equalTo: footerBar.topAnchor, constant: -10),
         ])
 
         panel = newPanel
         searchBarView = searchBar
+        filterBarView = filterBar
         previewToggleButton = toggleBtn
         tableView = table
         previewPane = rightPane
+        footerBarView = footerBar
         toastView = toast
+        emptyListStack = emptyStack
+        emptyListIconView = emptyIcon
         emptyListLabel = emptyLabel
     }
 
-    // MARK: - Dynamic Sizing & Placement
+    // MARK: - Dynamic Sizing & Spotlight-Grade Screen Placement
 
-    private func desiredPanelHeight() -> CGFloat {
-        let minHeight = previewExpanded ? Self.minExpandedHeight : Self.minCollapsedHeight
+    private func effectiveMaxPanelHeight(for screen: NSScreen?) -> CGFloat {
+        guard let visible = screen?.visibleFrame else {
+            return Self.defaultMaxPanelHeight
+        }
+        return min(Self.defaultMaxPanelHeight, max(360, visible.height - Self.screenEdgeMargin * 2))
+    }
+
+    private func desiredPanelHeight(for screen: NSScreen?) -> CGFloat {
+        let maxHeight = effectiveMaxPanelHeight(for: screen)
+        let minHeight = min(
+            maxHeight,
+            previewExpanded ? Self.minExpandedHeight : Self.minCollapsedHeight
+        )
+        let fixedChrome = Self.topChromeHeight + Self.listVerticalPadding + Self.footerChromeHeight
         if records.isEmpty {
             return minHeight
         }
@@ -297,77 +399,103 @@ public final class ClipboardPanelController: NSObject {
                 thumbnail: thumb,
                 maxWidth: ClipboardRowCellView.imageMaxWidth,
                 maxHeight: ClipboardRowCellView.imageMaxHeight
-            ) + 1
-            if rowsHeight + Self.headerChromeHeight + Self.listVerticalPadding >= Self.maxPanelHeight {
-                return Self.maxPanelHeight
+            ) + 2
+            if rowsHeight + fixedChrome >= maxHeight {
+                return maxHeight
             }
         }
-        let natural = Self.headerChromeHeight + rowsHeight + Self.listVerticalPadding
-        return round(max(minHeight, min(natural, Self.maxPanelHeight)))
+        let natural = fixedChrome + rowsHeight
+        return round(max(minHeight, min(natural, maxHeight)))
+    }
+
+    private func resolveActiveScreen() -> NSScreen? {
+        let mouseLocation = NSEvent.mouseLocation
+        return NSScreen.screens.first(where: { NSMouseInRect(mouseLocation, $0.frame, false) })
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
     }
 
     private func positionPanelOnActiveScreen(_ panel: NSPanel) {
-        let mouseLocation = NSEvent.mouseLocation
-        let activeScreen = NSScreen.screens.first(where: { NSMouseInRect(mouseLocation, $0.frame, false) })
-            ?? NSScreen.main
-            ?? NSScreen.screens.first
-
+        let activeScreen = resolveActiveScreen()
         let targetWidth = previewExpanded ? Self.expandedWidth : Self.collapsedWidth
-        let targetHeight = desiredPanelHeight()
+        let targetHeight = desiredPanelHeight(for: activeScreen)
         let size = NSSize(width: targetWidth, height: targetHeight)
 
         guard let visible = activeScreen?.visibleFrame else {
+            isUpdatingFrameInternally = true
             panel.setContentSize(size)
             panel.center()
+            isUpdatingFrameInternally = false
+            pinnedTopY = panel.frame.maxY
             return
         }
 
-        let x = round(visible.midX - size.width / 2)
-        // Anchor the top edge cleanly around upper-third like Spotlight / Maccy so resizing stays steady.
-        let topAnchor = round(visible.maxY - visible.height * 0.14)
-        let idealY = topAnchor - size.height
-        let clampedY = max(visible.minY + 16, min(idealY, visible.maxY - size.height - 16))
-        let clampedX = max(visible.minX + 12, min(x, visible.maxX - size.width - 12))
-        panel.setFrame(NSRect(origin: NSPoint(x: clampedX, y: clampedY), size: size), display: true)
+        let margin = Self.screenEdgeMargin
+        let centeredX = round(visible.midX - size.width / 2)
+        let clampedX = max(visible.minX + margin, min(centeredX, visible.maxX - size.width - margin))
+
+        // Spotlight-grade upper-center anchor (~78-82% of visibleFrame height, strictly inside visibleFrame).
+        let idealTopY = round(visible.minY + visible.height * 0.82)
+        let safeTopY = min(idealTopY, visible.maxY - margin)
+        let idealOriginY = safeTopY - size.height
+        let clampedY = max(visible.minY + margin, min(idealOriginY, visible.maxY - size.height - margin))
+
+        let finalFrame = NSRect(origin: NSPoint(x: clampedX, y: clampedY), size: size)
+        pinnedTopY = finalFrame.maxY
+
+        isUpdatingFrameInternally = true
+        panel.setFrame(finalFrame, display: true)
+        isUpdatingFrameInternally = false
         panel.invalidateShadow()
     }
 
     private func updatePanelFrame(animated: Bool) {
         guard let panel else { return }
+        let screen = panel.screen ?? resolveActiveScreen()
         let targetWidth = previewExpanded ? Self.expandedWidth : Self.collapsedWidth
-        let targetHeight = desiredPanelHeight()
+        let targetHeight = desiredPanelHeight(for: screen)
         var frame = panel.frame
 
         guard abs(frame.width - targetWidth) > 0.5 || abs(frame.height - targetHeight) > 0.5 else {
             return
         }
 
-        // Keep the top-left corner pinned so the search bar never bounces vertically while typing!
-        let pinnedMaxY = frame.maxY
+        // Lock the top edge smoothly so the search bar & filter pills stay motionless during search.
+        let anchorTopY = pinnedTopY ?? frame.maxY
         frame.size.width = targetWidth
         frame.size.height = targetHeight
-        frame.origin.y = round(pinnedMaxY - targetHeight)
+        frame.origin.y = round(anchorTopY - targetHeight)
 
-        if let screen = panel.screen ?? NSScreen.main {
-            let visible = screen.visibleFrame
-            if frame.maxX > visible.maxX - 12 {
-                frame.origin.x = max(visible.minX + 12, visible.maxX - targetWidth - 12)
+        if let visible = screen?.visibleFrame {
+            let margin = Self.screenEdgeMargin
+            if frame.maxX > visible.maxX - margin {
+                frame.origin.x = max(visible.minX + margin, round(visible.maxX - targetWidth - margin))
             }
-            if frame.minY < visible.minY + 12 {
-                frame.origin.y = visible.minY + 12
+            if frame.minX < visible.minX + margin {
+                frame.origin.x = visible.minX + margin
+            }
+            if frame.maxY > visible.maxY - margin {
+                frame.origin.y = round(visible.maxY - margin - targetHeight)
+            }
+            if frame.minY < visible.minY + margin {
+                frame.origin.y = visible.minY + margin
             }
         }
 
         if animated {
+            isUpdatingFrameInternally = true
             NSAnimationContext.runAnimationGroup({ ctx in
                 ctx.duration = 0.14
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 panel.animator().setFrame(frame, display: true)
-            }, completionHandler: { [weak panel] in
+            }, completionHandler: { [weak self, weak panel] in
+                self?.isUpdatingFrameInternally = false
                 panel?.invalidateShadow()
             })
         } else {
+            isUpdatingFrameInternally = true
             panel.setFrame(frame, display: true)
+            isUpdatingFrameInternally = false
             panel.invalidateShadow()
         }
     }
@@ -378,7 +506,7 @@ public final class ClipboardPanelController: NSObject {
         updatePanelFrame(animated: animated)
     }
 
-    // MARK: - Data Loading
+    // MARK: - Data Loading, Filtering & Classification
 
     private var selectedRecord: ClipboardItemRecord? {
         guard let row = tableView?.selectedRow, row >= 0, row < records.count else {
@@ -391,29 +519,83 @@ public final class ClipboardPanelController: NSObject {
         searchBarView?.textField.stringValue ?? ""
     }
 
+    private func semanticContent(for record: ClipboardItemRecord) -> ClipboardSemanticContent {
+        if let cached = classificationCache[record.id] {
+            return cached
+        }
+        let classified = ClipboardContentClassifier.classify(record)
+        classificationCache[record.id] = classified
+        return classified
+    }
+
+    private func selectFilterCategory(_ category: ClipboardFilterCategory) {
+        guard activeFilter != category else {
+            refocusSearchField()
+            return
+        }
+        activeFilter = category
+        filterBarView?.selectedCategory = category
+        let keepID = selectedRecord?.id
+        reloadRecords(keepingSelectionIndex: 0, keepingSelectionID: keepID, adjustWindowHeight: true)
+        refocusSearchField()
+    }
+
+    private func cycleFilterCategory(delta: Int) {
+        let all = ClipboardFilterCategory.allCases
+        guard let currentIndex = all.firstIndex(of: activeFilter) else { return }
+        let nextIndex = (currentIndex + delta + all.count) % all.count
+        selectFilterCategory(all[nextIndex])
+    }
+
     private func reloadRecords(
         keepingSelectionIndex preferredIndex: Int? = nil,
         keepingSelectionID: Int64? = nil,
         adjustWindowHeight: Bool = true
     ) {
         let query = currentQuery
-        let fetched: [ClipboardItemRecord]
+        let hasQuery = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+        let searchMatched: [ClipboardItemRecord]
         if let override = demoRecordsOverride {
-            fetched = override.filter { ClipboardFormatting.matchesQuery($0, query: query) }
+            searchMatched = override.filter { ClipboardFormatting.matchesQuery($0, query: query) }
         } else {
             let limit = max(AppSettings.shared.maxHistoryItems, 200)
-            fetched = ClipPinStorage.shared.fetchItems(query: query, limit: limit)
+            searchMatched = ClipPinStorage.shared.fetchItems(query: query, limit: limit)
         }
 
-        records = fetched
-        let activeIDs = Set(fetched.map(\.id))
-        thumbnailCache = thumbnailCache.filter { activeIDs.contains($0.key) }
+        totalMatchingSearchCount = searchMatched.count
 
-        emptyListLabel?.isHidden = !records.isEmpty
-        emptyListLabel?.stringValue = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "复制内容后将自动显示在这里"
-            : "没有匹配项"
+        let filtered: [ClipboardItemRecord]
+        if activeFilter == .all {
+            filtered = searchMatched
+        } else {
+            filtered = searchMatched.filter { item in
+                activeFilter.matches(record: item, semantic: semanticContent(for: item))
+            }
+        }
 
+        records = filtered
+        let retainedIDs = Set(searchMatched.map(\.id))
+        thumbnailCache = thumbnailCache.filter { retainedIDs.contains($0.key) }
+        classificationCache = classificationCache.filter { retainedIDs.contains($0.key) }
+
+        let emptyMsg = activeFilter.emptyStateMessage(hasSearchQuery: hasQuery)
+        emptyListStack?.isHidden = !records.isEmpty
+        emptyListLabel?.stringValue = emptyMsg
+        if let emptyListIconView {
+            let cfg = NSImage.SymbolConfiguration(pointSize: 22, weight: .light)
+            let sym = hasQuery ? "magnifyingglass" : activeFilter.symbolName
+            emptyListIconView.image = NSImage(systemSymbolName: sym, accessibilityDescription: nil)?
+                .withSymbolConfiguration(cfg)
+        }
+
+        footerBarView?.updateCount(
+            displayed: records.count,
+            totalBeforeFilter: totalMatchingSearchCount,
+            isFiltered: activeFilter != .all
+        )
+
+        tableView?.resetHoverState()
         tableView?.reloadData()
 
         if !records.isEmpty {
@@ -438,6 +620,16 @@ public final class ClipboardPanelController: NSObject {
         refreshPreviewPane()
     }
 
+    // MARK: - Image & Icon Resolution (Supports Storage Relative Paths & Absolute Demo Paths)
+
+    private func resolvedImageFileURL(for relativeOrAbsolutePath: String?) -> URL? {
+        guard let rawPath = relativeOrAbsolutePath, !rawPath.isEmpty else { return nil }
+        if rawPath.hasPrefix("/") {
+            return URL(fileURLWithPath: rawPath)
+        }
+        return ClipPinStorage.shared.baseDirectoryURL.appendingPathComponent(rawPath)
+    }
+
     private func thumbnail(for record: ClipboardItemRecord) -> NSImage? {
         guard record.contentType == .image else { return nil }
         if let cached = thumbnailCache[record.id] {
@@ -447,7 +639,60 @@ public final class ClipboardPanelController: NSObject {
             thumbnailCache[record.id] = loaded
             return loaded
         }
+        // Fallback for absolute temporary image paths used in isolated snapshot/demo suites.
+        for candidatePath in [record.thumbRelPath, record.imageRelPath] {
+            if let url = resolvedImageFileURL(for: candidatePath),
+               FileManager.default.fileExists(atPath: url.path),
+               let cg = ImageCodec.loadCGImage(at: url) {
+                let scale = (candidatePath == record.imageRelPath) ? CGFloat(max(1.0, record.dpiScale)) : 1.0
+                let img = ImageCodec.makeNSImage(from: cg, dpiScale: scale)
+                thumbnailCache[record.id] = img
+                return img
+            }
+        }
         return nil
+    }
+
+    private func loadFullPreviewImage(for record: ClipboardItemRecord) -> NSImage? {
+        guard record.contentType == .image else { return nil }
+        if lastLoadedPreviewItemID == record.id, let cached = lastLoadedPreviewImage {
+            return cached
+        }
+        if let loaded = ClipPinStorage.shared.loadFullImage(for: record) {
+            lastLoadedPreviewItemID = record.id
+            lastLoadedPreviewImage = loaded
+            return loaded
+        }
+        if let url = resolvedImageFileURL(for: record.imageRelPath),
+           FileManager.default.fileExists(atPath: url.path),
+           let cg = ImageCodec.loadCGImage(at: url) {
+            let img = ImageCodec.makeNSImage(from: cg, dpiScale: CGFloat(max(1.0, record.dpiScale)))
+            lastLoadedPreviewItemID = record.id
+            lastLoadedPreviewImage = img
+            return img
+        }
+        let fallback = thumbnail(for: record)
+        lastLoadedPreviewItemID = record.id
+        lastLoadedPreviewImage = fallback
+        return fallback
+    }
+
+    private func loadFilePreviewImage(for summary: ClipboardFileSummary) -> NSImage? {
+        guard let imgURL = summary.previewImageURL else {
+            lastLoadedFilePreviewPath = nil
+            lastLoadedFilePreviewImage = nil
+            return nil
+        }
+        if lastLoadedFilePreviewPath == imgURL.path, let cached = lastLoadedFilePreviewImage {
+            return cached
+        }
+        guard let cg = ImageCodec.loadCGImage(at: imgURL) else {
+            return nil
+        }
+        let img = ImageCodec.makeNSImage(from: cg, dpiScale: 1.0)
+        lastLoadedFilePreviewPath = imgURL.path
+        lastLoadedFilePreviewImage = img
+        return img
     }
 
     private func appIcon(for bundleID: String?) -> NSImage {
@@ -460,40 +705,66 @@ public final class ClipboardPanelController: NSObject {
         return icon
     }
 
+    private func fileIcon(for entry: ClipboardFileEntry) -> NSImage {
+        let key = "\(entry.exists ? "1" : "0"):\(entry.path)"
+        if let cached = fileIconCache[key] {
+            return cached
+        }
+        let icon = ClipboardFormatting.fileIcon(for: entry, size: 16)
+        fileIconCache[key] = icon
+        return icon
+    }
+
     private func refreshPreviewPane() {
         guard let previewPane else { return }
+        let hasQuery = !currentQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard let record = selectedRecord else {
             lastLoadedPreviewItemID = nil
             lastLoadedPreviewImage = nil
-            let emptyMsg = currentQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? "暂无剪贴板记录"
-                : "没有匹配项"
-            previewPane.showEmpty(message: emptyMsg)
+            lastLoadedFilePreviewPath = nil
+            lastLoadedFilePreviewImage = nil
+            previewPane.showEmpty(message: activeFilter.emptyStateMessage(hasSearchQuery: hasQuery))
             return
         }
 
+        let semantic = semanticContent(for: record)
         let icon = appIcon(for: record.sourceAppBundleID)
+
         let fullImage: NSImage?
         if record.contentType == .image {
-            if lastLoadedPreviewItemID == record.id, let cached = lastLoadedPreviewImage {
-                fullImage = cached
-            } else {
-                let loaded = ClipPinStorage.shared.loadFullImage(for: record)
-                    ?? thumbnail(for: record)
-                lastLoadedPreviewItemID = record.id
-                lastLoadedPreviewImage = loaded
-                fullImage = loaded
-            }
+            fullImage = loadFullPreviewImage(for: record)
         } else {
             lastLoadedPreviewItemID = nil
             lastLoadedPreviewImage = nil
             fullImage = nil
         }
 
-        previewPane.update(record: record, fullImage: fullImage, appIcon: icon)
+        let filePreviewImage: NSImage?
+        if case .file(let summary) = semantic {
+            filePreviewImage = loadFilePreviewImage(for: summary)
+        } else {
+            lastLoadedFilePreviewPath = nil
+            lastLoadedFilePreviewImage = nil
+            filePreviewImage = nil
+        }
+
+        previewPane.update(
+            record: record,
+            semantic: semantic,
+            fullImage: fullImage,
+            filePreviewImage: filePreviewImage,
+            appIcon: icon
+        )
     }
 
-    // MARK: - Actions
+    private func refocusSearchField() {
+        guard let panel, let searchField = searchBarView?.textField else { return }
+        if (panel.firstResponder as? NSTextView)?.delegate as AnyObject? !== searchField {
+            panel.makeFirstResponder(searchField)
+        }
+    }
+
+    // MARK: - User Actions
 
     @objc private func handleTogglePreviewPane() {
         previewExpanded.toggle()
@@ -507,16 +778,20 @@ public final class ClipboardPanelController: NSObject {
     }
 
     @objc private func handleTableSingleClick() {
-        guard let row = tableView?.clickedRow, row >= 0, row < records.count else { return }
-        // Single-click directly pastes like Maccy (hovering already previews in the right pane).
-        // Hold Option while clicking for plain-text paste.
-        let plainOnly = NSEvent.modifierFlags.contains(.option)
-        pasteRecord(records[row], plainTextOnly: plainOnly)
+        guard let tableView else { return }
+        let row = tableView.clickedRow
+        guard row >= 0, row < records.count else { return }
+        if tableView.selectedRow != row {
+            tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        }
+        refreshPreviewPane()
+        refocusSearchField()
     }
 
     @objc private func handleTableDoubleClick() {
         guard let row = tableView?.clickedRow, row >= 0, row < records.count else { return }
-        pasteRecord(records[row], plainTextOnly: false)
+        let plainOnly = NSEvent.modifierFlags.contains(.option)
+        pasteRecord(records[row], plainTextOnly: plainOnly)
     }
 
     private func pasteSelectedRecord(plainTextOnly: Bool) {
@@ -542,8 +817,52 @@ public final class ClipboardPanelController: NSObject {
         }
     }
 
+    private func performContextualPrimaryActionOnSelection() -> Bool {
+        guard let record = selectedRecord else { return false }
+        switch semanticContent(for: record) {
+        case .file(let summary):
+            revealFilesInFinder(summary)
+            return true
+        case .url(let urlSummary):
+            openURLInBrowser(urlSummary.url)
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func revealFilesInFinder(_ summary: ClipboardFileSummary) {
+        let urls = summary.existingURLs
+        guard !urls.isEmpty else {
+            toastView?.show(
+                message: "原文件已不存在或已被移动",
+                symbolName: "exclamationmark.triangle.fill",
+                duration: 1.5
+            )
+            return
+        }
+        closePanel()
+        NSWorkspace.shared.activateFileViewerSelecting(urls)
+    }
+
+    private func openURLInBrowser(_ url: URL) {
+        closePanel()
+        NSWorkspace.shared.open(url)
+    }
+
+    private func copyLiteralValueToClipboard(_ value: String) {
+        guard !value.isEmpty else { return }
+        PasteboardService.shared.copyTextToClipboard(value, recordInHistory: false)
+        toastView?.show(message: "已复制 \(value)", duration: 1.3)
+    }
+
     private func deleteSelectedRecord() {
         guard let row = tableView?.selectedRow, row >= 0, row < records.count else { return }
+        deleteRecord(atRow: row)
+    }
+
+    private func deleteRecord(atRow row: Int) {
+        guard row >= 0, row < records.count else { return }
         let record = records[row]
 
         if let override = demoRecordsOverride {
@@ -552,6 +871,7 @@ public final class ClipboardPanelController: NSObject {
             ClipPinStorage.shared.deleteItem(id: record.id)
         }
         thumbnailCache.removeValue(forKey: record.id)
+        classificationCache.removeValue(forKey: record.id)
         if lastLoadedPreviewItemID == record.id {
             lastLoadedPreviewItemID = nil
             lastLoadedPreviewImage = nil
@@ -559,54 +879,54 @@ public final class ClipboardPanelController: NSObject {
 
         let nextIndex = min(row, max(0, records.count - 2))
         reloadRecords(keepingSelectionIndex: nextIndex, adjustWindowHeight: true)
-        toastView?.show(message: "已删除记录", duration: 1.1)
+        toastView?.show(message: "已删除记录", symbolName: "trash.fill", duration: 1.1)
     }
 
     private func togglePinOnSelectedRecord() {
         guard let record = selectedRecord else { return }
+        togglePin(on: record)
+    }
+
+    private func togglePin(on record: ClipboardItemRecord) {
         let newState = !record.isPinned
 
         if let override = demoRecordsOverride {
             demoRecordsOverride = override.map { item in
                 guard item.id == record.id else { return item }
-                return ClipboardItemRecord(
-                    id: item.id,
-                    contentType: item.contentType,
-                    textContent: item.textContent,
-                    ocrText: item.ocrText,
-                    contentHash: item.contentHash,
-                    imageRelPath: item.imageRelPath,
-                    thumbRelPath: item.thumbRelPath,
-                    imageWidth: item.imageWidth,
-                    imageHeight: item.imageHeight,
-                    byteSize: item.byteSize,
-                    dpiScale: item.dpiScale,
-                    sourceAppBundleID: item.sourceAppBundleID,
-                    sourceAppName: item.sourceAppName,
-                    firstCopiedAt: item.firstCopiedAt,
-                    lastCopiedAt: item.lastCopiedAt,
-                    copyCount: item.copyCount,
-                    isPinned: newState
-                )
+                var updated = item
+                updated.isPinned = newState
+                return updated
             }
         } else {
             ClipPinStorage.shared.setPinned(newState, itemID: record.id)
         }
 
         reloadRecords(keepingSelectionID: record.id, adjustWindowHeight: true)
-        toastView?.show(message: newState ? "已固定到列表顶部" : "已取消固定", duration: 1.2)
+        toastView?.show(
+            message: newState ? "已固定到列表顶部" : "已取消固定",
+            symbolName: newState ? "pin.fill" : "pin.slash.fill",
+            duration: 1.2
+        )
     }
 
     private func pinSelectedRecordToDesktop() {
         guard let record = selectedRecord else { return }
+        pinRecordToDesktop(record)
+    }
+
+    private func pinRecordToDesktop(_ record: ClipboardItemRecord) {
         let handler = onRequestPinRecord
         closePanel()
         handler?(record)
     }
 
     private func copySelectedOCRText() {
-        guard let record = selectedRecord,
-              let ocr = record.ocrText?.trimmingCharacters(in: .whitespacesAndNewlines),
+        guard let record = selectedRecord else { return }
+        copyOCRText(from: record)
+    }
+
+    private func copyOCRText(from record: ClipboardItemRecord) {
+        guard let ocr = record.ocrText?.trimmingCharacters(in: .whitespacesAndNewlines),
               !ocr.isEmpty else {
             return
         }
@@ -630,28 +950,283 @@ public final class ClipboardPanelController: NSObject {
         refreshPreviewPane()
     }
 
-    // MARK: - Keyboard Event Interception
+    private func selectBoundaryRow(first: Bool) {
+        guard !records.isEmpty, let tableView else { return }
+        tableView.suppressHoverUntilMouseMoves()
+        let target = first ? 0 : (records.count - 1)
+        if tableView.selectedRow != target {
+            tableView.selectRowIndexes(IndexSet(integer: target), byExtendingSelection: false)
+        }
+        tableView.scrollRowToVisible(target)
+        refreshPreviewPane()
+    }
 
-    private func installKeyMonitor() {
-        removeKeyMonitor()
+    // MARK: - Native Right-Click Context NSMenu
+
+    private func buildContextMenu(forRow row: Int) -> NSMenu? {
+        guard row >= 0, row < records.count, let tableView else { return nil }
+        if tableView.selectedRow != row {
+            tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            refreshPreviewPane()
+        }
+
+        contextMenuTargetRow = row
+        let record = records[row]
+        let semantic = semanticContent(for: record)
+
+        let menu = NSMenu(title: "剪贴板操作")
+        menu.autoenablesItems = false
+        menu.delegate = self
+
+        menu.addItem(makeContextMenuItem(
+            title: "粘贴",
+            symbolName: "doc.on.clipboard",
+            action: #selector(handleContextMenuPaste),
+            keyEquivalent: "\r",
+            modifiers: []
+        ))
+        menu.addItem(makeContextMenuItem(
+            title: "纯文本粘贴",
+            symbolName: "text.alignleft",
+            action: #selector(handleContextMenuPastePlain),
+            keyEquivalent: "\r",
+            modifiers: [.option]
+        ))
+        menu.addItem(makeContextMenuItem(
+            title: "贴到桌面",
+            symbolName: "rectangle.on.rectangle",
+            action: #selector(handleContextMenuPinDesktop),
+            keyEquivalent: "d",
+            modifiers: [.option]
+        ))
+        menu.addItem(makeContextMenuItem(
+            title: record.isPinned ? "取消固定" : "固定到顶部",
+            symbolName: record.isPinned ? "pin.slash" : "pin",
+            action: #selector(handleContextMenuTogglePin),
+            keyEquivalent: "p",
+            modifiers: [.option]
+        ))
+
+        switch semantic {
+        case .file(let summary) where summary.anyExists:
+            menu.addItem(makeContextMenuItem(
+                title: "在访达中显示",
+                symbolName: "folder",
+                action: #selector(handleContextMenuRevealFinder),
+                keyEquivalent: "\r",
+                modifiers: [.command]
+            ))
+
+        case .url:
+            menu.addItem(makeContextMenuItem(
+                title: "打开链接",
+                symbolName: "safari",
+                action: #selector(handleContextMenuOpenURL),
+                keyEquivalent: "\r",
+                modifiers: [.command]
+            ))
+
+        case .color(let color):
+            menu.addItem(makeContextMenuItem(
+                title: "复制 HEX (\(color.hexString))",
+                symbolName: "eyedropper",
+                action: #selector(handleContextMenuCopyHex),
+                keyEquivalent: "",
+                modifiers: []
+            ))
+
+        case .image:
+            let ocr = record.ocrText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !ocr.isEmpty {
+                menu.addItem(makeContextMenuItem(
+                    title: "复制图中文字",
+                    symbolName: "doc.text.viewfinder",
+                    action: #selector(handleContextMenuCopyOCR),
+                    keyEquivalent: "",
+                    modifiers: []
+                ))
+            }
+
+        default:
+            break
+        }
+
+        menu.addItem(.separator())
+
+        let deleteItem = makeContextMenuItem(
+            title: "删除",
+            symbolName: "trash",
+            action: #selector(handleContextMenuDelete),
+            keyEquivalent: "\u{08}",
+            modifiers: [.option]
+        )
+        menu.addItem(deleteItem)
+
+        return menu
+    }
+
+    private func makeContextMenuItem(
+        title: String,
+        symbolName: String,
+        action: Selector,
+        keyEquivalent: String,
+        modifiers: NSEvent.ModifierFlags
+    ) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: keyEquivalent)
+        item.target = self
+        if !keyEquivalent.isEmpty {
+            item.keyEquivalentModifierMask = modifiers
+        }
+        let cfg = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+        item.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: title)?
+            .withSymbolConfiguration(cfg)
+        return item
+    }
+
+    private var contextMenuRecord: ClipboardItemRecord? {
+        if let row = contextMenuTargetRow, row >= 0, row < records.count {
+            return records[row]
+        }
+        return selectedRecord
+    }
+
+    @objc private func handleContextMenuPaste() {
+        guard let record = contextMenuRecord else { return }
+        pasteRecord(record, plainTextOnly: false)
+    }
+
+    @objc private func handleContextMenuPastePlain() {
+        guard let record = contextMenuRecord else { return }
+        pasteRecord(record, plainTextOnly: true)
+    }
+
+    @objc private func handleContextMenuPinDesktop() {
+        guard let record = contextMenuRecord else { return }
+        pinRecordToDesktop(record)
+    }
+
+    @objc private func handleContextMenuTogglePin() {
+        guard let record = contextMenuRecord else { return }
+        togglePin(on: record)
+    }
+
+    @objc private func handleContextMenuRevealFinder() {
+        guard let record = contextMenuRecord,
+              case .file(let summary) = semanticContent(for: record) else { return }
+        revealFilesInFinder(summary)
+    }
+
+    @objc private func handleContextMenuOpenURL() {
+        guard let record = contextMenuRecord,
+              case .url(let summary) = semanticContent(for: record) else { return }
+        openURLInBrowser(summary.url)
+    }
+
+    @objc private func handleContextMenuCopyHex() {
+        guard let record = contextMenuRecord,
+              case .color(let color) = semanticContent(for: record) else { return }
+        copyLiteralValueToClipboard(color.hexString)
+    }
+
+    @objc private func handleContextMenuCopyOCR() {
+        guard let record = contextMenuRecord else { return }
+        copyOCRText(from: record)
+    }
+
+    @objc private func handleContextMenuDelete() {
+        let row = contextMenuTargetRow ?? tableView?.selectedRow ?? -1
+        deleteRecord(atRow: row)
+    }
+
+    // MARK: - Event Monitors (Chinese IME Guard + LSUIElement Outside-Click Dismissal)
+
+    private var shouldDismissOnOutsideInteraction: Bool {
+        isVisible && demoRecordsOverride == nil && !isContextMenuOpen && !isDraggingSessionActive
+    }
+
+    private func installEventMonitors() {
+        removeEventMonitors()
+
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, let panel = self.panel, panel.isVisible, event.window === panel else {
                 return event
             }
+            let composing = self.hasActiveIMEMarkedText
+            self.lastKeyDownHadMarkedText = composing
+            if composing {
+                return event
+            }
             return self.handleKeyEvent(event) ? nil : event
+        }
+
+        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        ) { [weak self] _ in
+            guard let self, self.shouldDismissOnOutsideInteraction, let panel = self.panel else {
+                return
+            }
+            let screenClickPoint = NSEvent.mouseLocation
+            if !NSMouseInRect(screenClickPoint, panel.frame, false) {
+                self.closePanel()
+            }
+        }
+
+        localMouseMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        ) { [weak self] event in
+            guard let self, self.shouldDismissOnOutsideInteraction, let panel = self.panel else {
+                return event
+            }
+            if let eventWindow = event.window {
+                if eventWindow !== panel && eventWindow.parent !== panel {
+                    self.closePanel()
+                }
+            } else if !NSMouseInRect(NSEvent.mouseLocation, panel.frame, false) {
+                self.closePanel()
+            }
+            return event
+        }
+
+        appActivateObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let self, self.shouldDismissOnOutsideInteraction else { return }
+            if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+               app.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+                self.closePanel()
+            }
         }
     }
 
-    private func removeKeyMonitor() {
+    private func removeEventMonitors() {
         if let monitor = keyMonitor {
             NSEvent.removeMonitor(monitor)
             keyMonitor = nil
         }
+        if let monitor = globalMouseMonitor {
+            NSEvent.removeMonitor(monitor)
+            globalMouseMonitor = nil
+        }
+        if let monitor = localMouseMonitor {
+            NSEvent.removeMonitor(monitor)
+            localMouseMonitor = nil
+        }
+        if let observer = appActivateObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            appActivateObserver = nil
+        }
     }
 
-    private var isSearchComposingMarkedText: Bool {
-        guard let fieldEditor = panel?.firstResponder as? NSTextView else { return false }
-        return fieldEditor.hasMarkedText()
+    private var hasActiveIMEMarkedText: Bool {
+        if let fieldEditor = panel?.firstResponder as? NSTextView, fieldEditor.hasMarkedText() {
+            return true
+        }
+        if let editor = searchBarView?.textField.currentEditor() as? NSTextView, editor.hasMarkedText() {
+            return true
+        }
+        return false
     }
 
     private var isPreviewTextViewFocused: Bool {
@@ -661,7 +1236,7 @@ public final class ClipboardPanelController: NSObject {
     }
 
     private func handleKeyEvent(_ event: NSEvent) -> Bool {
-        if isSearchComposingMarkedText {
+        if hasActiveIMEMarkedText {
             return false
         }
 
@@ -674,9 +1249,24 @@ public final class ClipboardPanelController: NSObject {
             return true
         }
 
+        // ⌘1 .. ⌘5 or ⌃1 .. ⌃5 switch filter pills
+        if flags == .command || flags == .control,
+           let index = Self.digitRowIndex(forKeyCode: event.keyCode),
+           let category = ClipboardFilterCategory(rawValue: index) {
+            selectFilterCategory(category)
+            return true
+        }
+
         // ⌘\ toggles right preview pane
         if flags == .command && event.keyCode == 42 {
             handleTogglePreviewPane()
+            return true
+        }
+
+        // ⌘F focuses search field
+        if flags == .command && event.keyCode == 3 {
+            refocusSearchField()
+            searchBarView?.textField.selectText(nil)
             return true
         }
 
@@ -685,17 +1275,69 @@ public final class ClipboardPanelController: NSObject {
             closePanel()
             return true
 
+        case 48: // Tab / Shift+Tab cycles filter categories
+            if flags.isEmpty {
+                cycleFilterCategory(delta: 1)
+                return true
+            }
+            if flags == .shift {
+                cycleFilterCategory(delta: -1)
+                return true
+            }
+            return false
+
         case 126: // Up arrow
             if isPreviewTextViewFocused { return false }
-            moveSelection(delta: -1)
-            return true
+            if flags == .command {
+                selectBoundaryRow(first: true)
+                return true
+            }
+            if flags.isEmpty {
+                moveSelection(delta: -1)
+                return true
+            }
+            return false
 
         case 125: // Down arrow
             if isPreviewTextViewFocused { return false }
-            moveSelection(delta: 1)
+            if flags == .command {
+                selectBoundaryRow(first: false)
+                return true
+            }
+            if flags.isEmpty {
+                moveSelection(delta: 1)
+                return true
+            }
+            return false
+
+        case 116: // PageUp
+            if isPreviewTextViewFocused { return false }
+            moveSelection(delta: -8)
             return true
 
-        case 36, 76: // Return / Enter
+        case 121: // PageDown
+            if isPreviewTextViewFocused { return false }
+            moveSelection(delta: 8)
+            return true
+
+        case 115: // Home
+            if isPreviewTextViewFocused { return false }
+            selectBoundaryRow(first: true)
+            return true
+
+        case 119: // End
+            if isPreviewTextViewFocused { return false }
+            selectBoundaryRow(first: false)
+            return true
+
+        case 36, 76: // Return / Keypad Enter
+            if flags == .command {
+                if performContextualPrimaryActionOnSelection() {
+                    return true
+                }
+                pasteSelectedRecord(plainTextOnly: false)
+                return true
+            }
             if flags == .option {
                 pasteSelectedRecord(plainTextOnly: true)
                 return true
@@ -706,7 +1348,7 @@ public final class ClipboardPanelController: NSObject {
             }
             return false
 
-        case 51: // Backspace / Delete
+        case 51, 117: // Backspace / Forward Delete
             if flags == .option {
                 deleteSelectedRecord()
                 return true
@@ -716,6 +1358,17 @@ public final class ClipboardPanelController: NSObject {
         case 35: // P
             if flags == .option {
                 togglePinOnSelectedRecord()
+                return true
+            }
+            if flags == .control && !isPreviewTextViewFocused {
+                moveSelection(delta: -1)
+                return true
+            }
+            return false
+
+        case 45: // N (⌃N moves down like native macOS Spotlight)
+            if flags == .control && !isPreviewTextViewFocused {
+                moveSelection(delta: 1)
                 return true
             }
             return false
@@ -748,12 +1401,27 @@ public final class ClipboardPanelController: NSObject {
     }
 }
 
-// MARK: - NSWindowDelegate
+// MARK: - NSWindowDelegate & NSMenuDelegate
 
-extension ClipboardPanelController: NSWindowDelegate {
+extension ClipboardPanelController: NSWindowDelegate, NSMenuDelegate {
     public func windowDidResignKey(_ notification: Notification) {
-        guard demoRecordsOverride == nil, isVisible else { return }
+        guard shouldDismissOnOutsideInteraction else { return }
         closePanel()
+    }
+
+    public func windowDidMove(_ notification: Notification) {
+        guard !isUpdatingFrameInternally, let panel, panel.isVisible else { return }
+        pinnedTopY = panel.frame.maxY
+    }
+
+    public func menuWillOpen(_ menu: NSMenu) {
+        isContextMenuOpen = true
+    }
+
+    public func menuDidClose(_ menu: NSMenu) {
+        DispatchQueue.main.async { [weak self] in
+            self?.isContextMenuOpen = false
+        }
     }
 }
 
@@ -763,6 +1431,44 @@ extension ClipboardPanelController: NSTextFieldDelegate {
     public func controlTextDidChange(_ obj: Notification) {
         searchBarView?.updateClearVisibility()
         reloadRecords(keepingSelectionIndex: 0, adjustWindowHeight: true)
+    }
+
+    public func control(
+        _ control: NSControl,
+        textView: NSTextView,
+        doCommandBy commandSelector: Selector
+    ) -> Bool {
+        if textView.hasMarkedText() || lastKeyDownHadMarkedText {
+            lastKeyDownHadMarkedText = false
+            if commandSelector == #selector(NSResponder.insertNewline(_:))
+                || commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+                return true
+            }
+            return false
+        }
+
+        switch commandSelector {
+        case #selector(NSResponder.insertNewline(_:)):
+            pasteSelectedRecord(plainTextOnly: false)
+            return true
+        case #selector(NSResponder.cancelOperation(_:)):
+            closePanel()
+            return true
+        case #selector(NSResponder.moveUp(_:)):
+            moveSelection(delta: -1)
+            return true
+        case #selector(NSResponder.moveDown(_:)):
+            moveSelection(delta: 1)
+            return true
+        case #selector(NSResponder.insertTab(_:)):
+            cycleFilterCategory(delta: 1)
+            return true
+        case #selector(NSResponder.insertBacktab(_:)):
+            cycleFilterCategory(delta: -1)
+            return true
+        default:
+            return false
+        }
     }
 }
 
@@ -775,11 +1481,16 @@ extension ClipboardPanelController: NSTableViewDataSource, NSTableViewDelegate {
 
     public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
         let identifier = NSUserInterfaceItemIdentifier("ClipboardRowView")
+        let rowView: ClipboardTableRowView
         if let reused = tableView.makeView(withIdentifier: identifier, owner: self) as? ClipboardTableRowView {
-            return reused
+            rowView = reused
+        } else {
+            rowView = ClipboardTableRowView()
+            rowView.identifier = identifier
         }
-        let rowView = ClipboardTableRowView()
-        rowView.identifier = identifier
+        if let hoverTable = tableView as? ClipboardHoverTableView {
+            rowView.isHovered = (hoverTable.hoveredRow == row)
+        }
         return rowView
     }
 
@@ -807,11 +1518,23 @@ extension ClipboardPanelController: NSTableViewDataSource, NSTableViewDelegate {
         }
 
         let record = records[row]
-        let thumb = thumbnail(for: record)
+        let semantic = semanticContent(for: record)
+        let thumb = (record.contentType == .image) ? thumbnail(for: record) : nil
+        let sourceIcon = appIcon(for: record.sourceAppBundleID)
+        let primaryFileIcon: NSImage?
+        if case .file(let summary) = semantic {
+            primaryFileIcon = fileIcon(for: summary.primaryEntry)
+        } else {
+            primaryFileIcon = nil
+        }
+
         cell.configure(
             record: record,
+            semantic: semantic,
             rowIndex: row,
             thumbnail: thumb,
+            sourceAppIcon: sourceIcon,
+            fileIcon: primaryFileIcon,
             isSelected: tableView.selectedRow == row
         )
         return cell
@@ -826,5 +1549,80 @@ extension ClipboardPanelController: NSTableViewDataSource, NSTableViewDelegate {
             }
         }
         refreshPreviewPane()
+    }
+
+    // MARK: - Native Drag-and-Drop Out
+
+    public func tableView(
+        _ tableView: NSTableView,
+        pasteboardWriterForRow row: Int
+    ) -> (any NSPasteboardWriting)? {
+        guard row >= 0 && row < records.count else { return nil }
+        let record = records[row]
+        let semantic = semanticContent(for: record)
+
+        switch semantic {
+        case .file(let summary):
+            if let firstExisting = summary.existingURLs.first {
+                return firstExisting as NSURL
+            }
+            let item = NSPasteboardItem()
+            item.setString(record.textContent ?? summary.primaryEntry.path, forType: .string)
+            return item
+
+        case .image:
+            let item = NSPasteboardItem()
+            var wroteAny = false
+            if let imageURL = resolvedImageFileURL(for: record.imageRelPath),
+               FileManager.default.fileExists(atPath: imageURL.path) {
+                item.setString(imageURL.absoluteString, forType: .fileURL)
+                if let pngData = try? Data(contentsOf: imageURL) {
+                    item.setData(pngData, forType: .png)
+                }
+                wroteAny = true
+            }
+            if !wroteAny, let thumb = thumbnail(for: record), let tiff = thumb.tiffRepresentation {
+                item.setData(tiff, forType: .tiff)
+                wroteAny = true
+            }
+            return wroteAny ? item : nil
+
+        case .url(let urlSummary):
+            let item = NSPasteboardItem()
+            item.setString(urlSummary.url.absoluteString, forType: .URL)
+            item.setString(urlSummary.rawString, forType: .string)
+            return item
+
+        case .color(let color):
+            let item = NSPasteboardItem()
+            item.setString(color.rawText, forType: .string)
+            return item
+
+        case .text:
+            guard let text = record.textContent, !text.isEmpty else { return nil }
+            let item = NSPasteboardItem()
+            item.setString(text, forType: .string)
+            return item
+        }
+    }
+
+    public func tableView(
+        _ tableView: NSTableView,
+        draggingSession session: NSDraggingSession,
+        willBeginAt screenPoint: NSPoint,
+        forRowIndexes rowIndexes: IndexSet
+    ) {
+        isDraggingSessionActive = true
+    }
+
+    public func tableView(
+        _ tableView: NSTableView,
+        draggingSession session: NSDraggingSession,
+        endedAt screenPoint: NSPoint,
+        operation: NSDragOperation
+    ) {
+        DispatchQueue.main.async { [weak self] in
+            self?.isDraggingSessionActive = false
+        }
     }
 }

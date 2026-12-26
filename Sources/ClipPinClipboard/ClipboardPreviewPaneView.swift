@@ -1,0 +1,1376 @@
+import AppKit
+import ClipPinCore
+import Foundation
+
+// MARK: - Right Preview Inspector Pane
+
+final class ClipboardPreviewPaneView: NSView {
+    var onPinToDesktop: (() -> Void)?
+    var onTogglePinList: (() -> Void)?
+    var onPaste: (() -> Void)?
+    var onDelete: (() -> Void)?
+    var onCopyOCRText: (() -> Void)?
+    var onRevealInFinder: ((ClipboardFileSummary) -> Void)?
+    var onOpenURL: ((URL) -> Void)?
+    var onCopyColorValue: ((String) -> Void)?
+
+    private let leftDivider = ClipboardHairlineView()
+
+    // Header bar (type badge + summary + contextual pill + icon toolbar)
+    private let toolbarView = NSView()
+    private let headerDivider = ClipboardHairlineView()
+    private let typeBadgeBox = NSView()
+    private let typeBadgeIcon = NSImageView()
+    private let typeBadgeLabel = NSTextField(labelWithString: "")
+    private let headerSummaryLabel = NSTextField(labelWithString: "")
+
+    private let contextualActionPill = ClipboardActionPillButton()
+    private let pinToDesktopButton: ClipboardIconButton
+    private let pinToListButton: ClipboardIconButton
+    private let pasteButton: ClipboardIconButton
+    private let deleteButton: ClipboardIconButton
+
+    // Main content switching stage
+    private let contentArea = NSView()
+
+    // 1) Prose / Code text preview
+    private let textContainerBox = NSView()
+    private let textScrollView = NSScrollView()
+    private let textView = NSTextView()
+    private var isCodeStyledText = false
+
+    // 2) Image + OCR preview
+    private let imagePreviewContainer = NSView()
+    private let imageStageBox = NSView()
+    private let previewImageView = NSImageView()
+    private let ocrBox = NSView()
+    private let ocrHeaderLabel = NSTextField(labelWithString: "图中识别文字")
+    private let ocrScrollView = NSScrollView()
+    private let ocrTextView = NSTextView()
+
+    // 3) Color preview card
+    private let colorPreviewContainer = NSView()
+    private let colorHeroSwatch = ClipboardColorSwatchView()
+    private let colorHeroHexLabel = NSTextField(labelWithString: "")
+    private let colorHeroSubLabel = NSTextField(labelWithString: "")
+    private let colorSpecsStack = NSStackView()
+    private var colorSpecRowViews: [ClipboardColorSpecRowView] = []
+
+    // 4) URL preview card
+    private let urlPreviewContainer = NSView()
+    private let urlCardBox = NSView()
+    private let urlGlobeIconBox = NSView()
+    private let urlGlobeIconView = NSImageView()
+    private let urlHostLabel = NSTextField(labelWithString: "")
+    private let urlSecurityBadge = NSTextField(labelWithString: "")
+    private let urlFullStringTextView = NSTextView()
+    private let urlFullScrollView = NSScrollView()
+
+    // 5) File preview card + file list
+    private let filePreviewContainer = NSView()
+    private let fileImageStageBox = NSView()
+    private let filePreviewImageView = NSImageView()
+    private let fileListScrollView = NSScrollView()
+    private let fileListStack = NSStackView()
+    private var fileListTopToImageConstraint: NSLayoutConstraint!
+    private var fileListTopToEdgeConstraint: NSLayoutConstraint!
+
+    // 6) Empty state
+    private let emptyStateView = NSView()
+    private let emptyIconView = NSImageView()
+    private let emptyLabel = NSTextField(labelWithString: "暂无剪贴板记录")
+
+    // Metadata footer
+    private let footerDivider = ClipboardHairlineView()
+    private let footerView = NSView()
+    private let appIconView = NSImageView()
+    private let appValueLabel = NSTextField(labelWithString: "未知应用")
+    private let firstCopiedValueLabel = NSTextField(labelWithString: "—")
+    private let lastCopiedValueLabel = NSTextField(labelWithString: "—")
+    private let copyCountValueLabel = NSTextField(labelWithString: "0")
+    private let rightMetaDetailLabel = NSTextField(labelWithString: "")
+
+    private var imageStageBottomToContainerConstraint: NSLayoutConstraint!
+    private var imageStageBottomToOCRConstraint: NSLayoutConstraint!
+    private var contextualActionHandler: (() -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        pinToDesktopButton = ClipboardIconButton(
+            symbolName: "rectangle.on.rectangle",
+            tooltip: "贴到桌面 (⌥D)",
+            target: nil,
+            action: nil
+        )
+        pinToListButton = ClipboardIconButton(
+            symbolName: "pin",
+            tooltip: "固定到列表顶部 (⌥P)",
+            target: nil,
+            action: nil
+        )
+        pasteButton = ClipboardIconButton(
+            symbolName: "doc.on.clipboard",
+            tooltip: "粘贴 (↩)",
+            target: nil,
+            action: nil
+        )
+        deleteButton = ClipboardIconButton(
+            symbolName: "trash",
+            tooltip: "删除 (⌥⌫)",
+            target: nil,
+            action: nil
+        )
+        deleteButton.isDestructive = true
+
+        super.init(frame: frameRect)
+        setupHierarchy()
+        wireButtons()
+        updateColors()
+        showEmpty(message: "暂无剪贴板记录")
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    private func wireButtons() {
+        pinToDesktopButton.target = self
+        pinToDesktopButton.action = #selector(handlePinToDesktop)
+        pinToListButton.target = self
+        pinToListButton.action = #selector(handleTogglePinList)
+        pasteButton.target = self
+        pasteButton.action = #selector(handlePaste)
+        deleteButton.target = self
+        deleteButton.action = #selector(handleDelete)
+        contextualActionPill.onClick = { [weak self] in
+            self?.contextualActionHandler?()
+        }
+    }
+
+    private func setupHierarchy() {
+        leftDivider.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(leftDivider)
+
+        // Header toolbar
+        toolbarView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(toolbarView)
+
+        headerDivider.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(headerDivider)
+
+        typeBadgeBox.wantsLayer = true
+        typeBadgeBox.layer?.cornerRadius = 5.5
+        typeBadgeBox.layer?.cornerCurve = .continuous
+        typeBadgeBox.layer?.masksToBounds = true
+        typeBadgeBox.layer?.borderWidth = 0.5
+        typeBadgeBox.setContentHuggingPriority(.required, for: .horizontal)
+        typeBadgeBox.setContentCompressionResistancePriority(.required, for: .horizontal)
+        typeBadgeBox.translatesAutoresizingMaskIntoConstraints = false
+
+        typeBadgeIcon.imageScaling = .scaleProportionallyDown
+        typeBadgeIcon.translatesAutoresizingMaskIntoConstraints = false
+        typeBadgeBox.addSubview(typeBadgeIcon)
+
+        typeBadgeLabel.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        typeBadgeLabel.lineBreakMode = .byClipping
+        typeBadgeLabel.setContentHuggingPriority(.required, for: .horizontal)
+        typeBadgeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        typeBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        typeBadgeBox.addSubview(typeBadgeLabel)
+
+        headerSummaryLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        headerSummaryLabel.textColor = .secondaryLabelColor
+        headerSummaryLabel.lineBreakMode = .byTruncatingTail
+        headerSummaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        headerSummaryLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        headerSummaryLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let headerSpacer = NSView()
+        headerSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        headerSpacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        headerSpacer.translatesAutoresizingMaskIntoConstraints = false
+
+        contextualActionPill.isHidden = true
+        contextualActionPill.setContentHuggingPriority(.required, for: .horizontal)
+        contextualActionPill.setContentCompressionResistancePriority(.required, for: .horizontal)
+        contextualActionPill.translatesAutoresizingMaskIntoConstraints = false
+
+        let buttonStack = NSStackView(views: [pinToDesktopButton, pinToListButton, pasteButton, deleteButton])
+        buttonStack.orientation = .horizontal
+        buttonStack.spacing = 3
+        buttonStack.alignment = .centerY
+        buttonStack.setContentHuggingPriority(.required, for: .horizontal)
+        buttonStack.setContentCompressionResistancePriority(.required, for: .horizontal)
+        buttonStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let headerBarStack = NSStackView(views: [
+            typeBadgeBox,
+            headerSummaryLabel,
+            headerSpacer,
+            contextualActionPill,
+            buttonStack,
+        ])
+        headerBarStack.orientation = .horizontal
+        headerBarStack.alignment = .centerY
+        headerBarStack.spacing = 7
+        headerBarStack.detachesHiddenViews = true
+        headerBarStack.translatesAutoresizingMaskIntoConstraints = false
+        toolbarView.addSubview(headerBarStack)
+
+        for btn in [pinToDesktopButton, pinToListButton, pasteButton, deleteButton] {
+            btn.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                btn.widthAnchor.constraint(equalToConstant: 26),
+                btn.heightAnchor.constraint(equalToConstant: 26),
+            ])
+        }
+
+        // Main content container
+        contentArea.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(contentArea)
+
+        setupTextPreviewViews()
+        setupImagePreviewViews()
+        setupColorPreviewViews()
+        setupURLPreviewViews()
+        setupFilePreviewViews()
+        setupEmptyStateViews()
+        setupMetadataFooterViews()
+
+        NSLayoutConstraint.activate([
+            leftDivider.leadingAnchor.constraint(equalTo: leadingAnchor),
+            leftDivider.topAnchor.constraint(equalTo: topAnchor),
+            leftDivider.bottomAnchor.constraint(equalTo: bottomAnchor),
+            leftDivider.widthAnchor.constraint(equalToConstant: 0.5),
+
+            toolbarView.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            toolbarView.leadingAnchor.constraint(equalTo: leftDivider.trailingAnchor, constant: 14),
+            toolbarView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            toolbarView.heightAnchor.constraint(equalToConstant: 32),
+
+            headerBarStack.leadingAnchor.constraint(equalTo: toolbarView.leadingAnchor),
+            headerBarStack.trailingAnchor.constraint(equalTo: toolbarView.trailingAnchor),
+            headerBarStack.centerYAnchor.constraint(equalTo: toolbarView.centerYAnchor),
+
+            typeBadgeBox.heightAnchor.constraint(equalToConstant: 21),
+
+            typeBadgeIcon.leadingAnchor.constraint(equalTo: typeBadgeBox.leadingAnchor, constant: 6.5),
+            typeBadgeIcon.centerYAnchor.constraint(equalTo: typeBadgeBox.centerYAnchor),
+            typeBadgeIcon.widthAnchor.constraint(equalToConstant: 11),
+            typeBadgeIcon.heightAnchor.constraint(equalToConstant: 11),
+
+            typeBadgeLabel.leadingAnchor.constraint(equalTo: typeBadgeIcon.trailingAnchor, constant: 4),
+            typeBadgeLabel.trailingAnchor.constraint(equalTo: typeBadgeBox.trailingAnchor, constant: -7),
+            typeBadgeLabel.centerYAnchor.constraint(equalTo: typeBadgeBox.centerYAnchor),
+
+            headerDivider.leadingAnchor.constraint(equalTo: leftDivider.trailingAnchor, constant: 14),
+            headerDivider.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            headerDivider.topAnchor.constraint(equalTo: toolbarView.bottomAnchor, constant: 4),
+            headerDivider.heightAnchor.constraint(equalToConstant: 0.5),
+
+            contentArea.topAnchor.constraint(equalTo: headerDivider.bottomAnchor, constant: 6),
+            contentArea.leadingAnchor.constraint(equalTo: leftDivider.trailingAnchor),
+            contentArea.trailingAnchor.constraint(equalTo: trailingAnchor),
+            contentArea.bottomAnchor.constraint(equalTo: footerDivider.topAnchor, constant: -4),
+        ])
+    }
+
+    // MARK: - Subview Builders
+
+    private func setupTextPreviewViews() {
+        textContainerBox.wantsLayer = true
+        textContainerBox.layer?.cornerRadius = 9
+        textContainerBox.layer?.cornerCurve = .continuous
+        textContainerBox.layer?.masksToBounds = true
+        textContainerBox.translatesAutoresizingMaskIntoConstraints = false
+        contentArea.addSubview(textContainerBox)
+
+        textScrollView.hasVerticalScroller = true
+        textScrollView.hasHorizontalScroller = false
+        textScrollView.autohidesScrollers = true
+        textScrollView.drawsBackground = false
+        textScrollView.borderType = .noBorder
+        textScrollView.translatesAutoresizingMaskIntoConstraints = false
+
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.drawsBackground = false
+        textView.textColor = .labelColor
+        textView.textContainerInset = NSSize(width: 12, height: 10)
+        textView.isHorizontallyResizable = false
+        textView.isVerticallyResizable = true
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.widthTracksTextView = true
+        textScrollView.documentView = textView
+        textContainerBox.addSubview(textScrollView)
+
+        NSLayoutConstraint.activate([
+            textContainerBox.leadingAnchor.constraint(equalTo: contentArea.leadingAnchor, constant: 14),
+            textContainerBox.trailingAnchor.constraint(equalTo: contentArea.trailingAnchor, constant: -14),
+            textContainerBox.topAnchor.constraint(equalTo: contentArea.topAnchor, constant: 4),
+            textContainerBox.bottomAnchor.constraint(equalTo: contentArea.bottomAnchor, constant: -4),
+
+            textScrollView.leadingAnchor.constraint(equalTo: textContainerBox.leadingAnchor),
+            textScrollView.trailingAnchor.constraint(equalTo: textContainerBox.trailingAnchor),
+            textScrollView.topAnchor.constraint(equalTo: textContainerBox.topAnchor),
+            textScrollView.bottomAnchor.constraint(equalTo: textContainerBox.bottomAnchor),
+        ])
+    }
+
+    private func setupImagePreviewViews() {
+        imagePreviewContainer.translatesAutoresizingMaskIntoConstraints = false
+        contentArea.addSubview(imagePreviewContainer)
+
+        imageStageBox.wantsLayer = true
+        imageStageBox.layer?.cornerRadius = 9
+        imageStageBox.layer?.cornerCurve = .continuous
+        imageStageBox.layer?.masksToBounds = true
+        imageStageBox.layer?.borderWidth = 0.5
+        imageStageBox.translatesAutoresizingMaskIntoConstraints = false
+        imagePreviewContainer.addSubview(imageStageBox)
+
+        previewImageView.imageScaling = .scaleProportionallyDown
+        previewImageView.imageAlignment = .alignCenter
+        previewImageView.translatesAutoresizingMaskIntoConstraints = false
+        imageStageBox.addSubview(previewImageView)
+
+        ocrBox.wantsLayer = true
+        ocrBox.layer?.cornerRadius = 8.5
+        ocrBox.layer?.cornerCurve = .continuous
+        ocrBox.layer?.masksToBounds = true
+        ocrBox.layer?.borderWidth = 0.5
+        ocrBox.isHidden = true
+        ocrBox.translatesAutoresizingMaskIntoConstraints = false
+        imagePreviewContainer.addSubview(ocrBox)
+
+        ocrHeaderLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        ocrHeaderLabel.textColor = .secondaryLabelColor
+        ocrHeaderLabel.translatesAutoresizingMaskIntoConstraints = false
+        ocrBox.addSubview(ocrHeaderLabel)
+
+        ocrScrollView.hasVerticalScroller = true
+        ocrScrollView.autohidesScrollers = true
+        ocrScrollView.drawsBackground = false
+        ocrScrollView.borderType = .noBorder
+        ocrScrollView.translatesAutoresizingMaskIntoConstraints = false
+
+        ocrTextView.isEditable = false
+        ocrTextView.isSelectable = true
+        ocrTextView.drawsBackground = false
+        ocrTextView.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+        ocrTextView.textColor = .labelColor
+        ocrTextView.textContainerInset = NSSize(width: 4, height: 2)
+        ocrTextView.isHorizontallyResizable = false
+        ocrTextView.isVerticallyResizable = true
+        ocrTextView.autoresizingMask = [.width]
+        ocrTextView.textContainer?.widthTracksTextView = true
+        ocrScrollView.documentView = ocrTextView
+        ocrBox.addSubview(ocrScrollView)
+
+        imageStageBottomToContainerConstraint = imageStageBox.bottomAnchor.constraint(
+            equalTo: imagePreviewContainer.bottomAnchor,
+            constant: -6
+        )
+        imageStageBottomToOCRConstraint = imageStageBox.bottomAnchor.constraint(
+            equalTo: ocrBox.topAnchor,
+            constant: -8
+        )
+
+        NSLayoutConstraint.activate([
+            imagePreviewContainer.leadingAnchor.constraint(equalTo: contentArea.leadingAnchor),
+            imagePreviewContainer.trailingAnchor.constraint(equalTo: contentArea.trailingAnchor),
+            imagePreviewContainer.topAnchor.constraint(equalTo: contentArea.topAnchor),
+            imagePreviewContainer.bottomAnchor.constraint(equalTo: contentArea.bottomAnchor),
+
+            imageStageBox.leadingAnchor.constraint(equalTo: imagePreviewContainer.leadingAnchor, constant: 14),
+            imageStageBox.trailingAnchor.constraint(equalTo: imagePreviewContainer.trailingAnchor, constant: -14),
+            imageStageBox.topAnchor.constraint(equalTo: imagePreviewContainer.topAnchor, constant: 4),
+            imageStageBottomToContainerConstraint,
+
+            previewImageView.leadingAnchor.constraint(equalTo: imageStageBox.leadingAnchor, constant: 8),
+            previewImageView.trailingAnchor.constraint(equalTo: imageStageBox.trailingAnchor, constant: -8),
+            previewImageView.topAnchor.constraint(equalTo: imageStageBox.topAnchor, constant: 8),
+            previewImageView.bottomAnchor.constraint(equalTo: imageStageBox.bottomAnchor, constant: -8),
+
+            ocrBox.leadingAnchor.constraint(equalTo: imagePreviewContainer.leadingAnchor, constant: 14),
+            ocrBox.trailingAnchor.constraint(equalTo: imagePreviewContainer.trailingAnchor, constant: -14),
+            ocrBox.bottomAnchor.constraint(equalTo: imagePreviewContainer.bottomAnchor, constant: -6),
+            ocrBox.heightAnchor.constraint(equalToConstant: 76),
+
+            ocrHeaderLabel.leadingAnchor.constraint(equalTo: ocrBox.leadingAnchor, constant: 10),
+            ocrHeaderLabel.topAnchor.constraint(equalTo: ocrBox.topAnchor, constant: 6),
+
+            ocrScrollView.leadingAnchor.constraint(equalTo: ocrBox.leadingAnchor, constant: 6),
+            ocrScrollView.trailingAnchor.constraint(equalTo: ocrBox.trailingAnchor, constant: -6),
+            ocrScrollView.topAnchor.constraint(equalTo: ocrHeaderLabel.bottomAnchor, constant: 2),
+            ocrScrollView.bottomAnchor.constraint(equalTo: ocrBox.bottomAnchor, constant: -5),
+        ])
+    }
+
+    private func setupColorPreviewViews() {
+        colorPreviewContainer.isHidden = true
+        colorPreviewContainer.translatesAutoresizingMaskIntoConstraints = false
+        contentArea.addSubview(colorPreviewContainer)
+
+        colorHeroSwatch.cornerRadius = 11
+        colorHeroSwatch.translatesAutoresizingMaskIntoConstraints = false
+        colorPreviewContainer.addSubview(colorHeroSwatch)
+
+        colorHeroHexLabel.font = NSFont.monospacedSystemFont(ofSize: 20, weight: .bold)
+        colorHeroHexLabel.alignment = .center
+        colorHeroHexLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        colorHeroSubLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+        colorHeroSubLabel.alignment = .center
+        colorHeroSubLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let heroStack = NSStackView(views: [colorHeroHexLabel, colorHeroSubLabel])
+        heroStack.orientation = .vertical
+        heroStack.alignment = .centerX
+        heroStack.spacing = 2
+        heroStack.translatesAutoresizingMaskIntoConstraints = false
+        colorHeroSwatch.addSubview(heroStack)
+
+        for key in ["HEX", "RGB", "HSL", "Swift"] {
+            let row = ClipboardColorSpecRowView(label: key)
+            row.onCopy = { [weak self] val in
+                self?.onCopyColorValue?(val)
+            }
+            colorSpecRowViews.append(row)
+        }
+
+        colorSpecsStack.setViews(colorSpecRowViews, in: .leading)
+        colorSpecsStack.orientation = .vertical
+        colorSpecsStack.alignment = .leading
+        colorSpecsStack.spacing = 6
+        colorSpecsStack.translatesAutoresizingMaskIntoConstraints = false
+        colorPreviewContainer.addSubview(colorSpecsStack)
+
+        for row in colorSpecRowViews {
+            row.translatesAutoresizingMaskIntoConstraints = false
+        }
+
+        NSLayoutConstraint.activate([
+            colorPreviewContainer.leadingAnchor.constraint(equalTo: contentArea.leadingAnchor, constant: 14),
+            colorPreviewContainer.trailingAnchor.constraint(equalTo: contentArea.trailingAnchor, constant: -14),
+            colorPreviewContainer.topAnchor.constraint(equalTo: contentArea.topAnchor, constant: 6),
+            colorPreviewContainer.bottomAnchor.constraint(lessThanOrEqualTo: contentArea.bottomAnchor, constant: -4),
+
+            colorHeroSwatch.leadingAnchor.constraint(equalTo: colorPreviewContainer.leadingAnchor),
+            colorHeroSwatch.trailingAnchor.constraint(equalTo: colorPreviewContainer.trailingAnchor),
+            colorHeroSwatch.topAnchor.constraint(equalTo: colorPreviewContainer.topAnchor),
+            colorHeroSwatch.heightAnchor.constraint(equalToConstant: 108),
+
+            heroStack.centerXAnchor.constraint(equalTo: colorHeroSwatch.centerXAnchor),
+            heroStack.centerYAnchor.constraint(equalTo: colorHeroSwatch.centerYAnchor),
+
+            colorSpecsStack.leadingAnchor.constraint(equalTo: colorPreviewContainer.leadingAnchor),
+            colorSpecsStack.trailingAnchor.constraint(equalTo: colorPreviewContainer.trailingAnchor),
+            colorSpecsStack.topAnchor.constraint(equalTo: colorHeroSwatch.bottomAnchor, constant: 10),
+            colorSpecsStack.bottomAnchor.constraint(equalTo: colorPreviewContainer.bottomAnchor),
+        ])
+
+        for row in colorSpecRowViews {
+            row.widthAnchor.constraint(equalTo: colorSpecsStack.widthAnchor).isActive = true
+        }
+    }
+
+    private func setupURLPreviewViews() {
+        urlPreviewContainer.isHidden = true
+        urlPreviewContainer.translatesAutoresizingMaskIntoConstraints = false
+        contentArea.addSubview(urlPreviewContainer)
+
+        urlCardBox.wantsLayer = true
+        urlCardBox.layer?.cornerRadius = 10
+        urlCardBox.layer?.cornerCurve = .continuous
+        urlCardBox.layer?.masksToBounds = true
+        urlCardBox.layer?.borderWidth = 0.5
+        urlCardBox.translatesAutoresizingMaskIntoConstraints = false
+        urlPreviewContainer.addSubview(urlCardBox)
+
+        urlGlobeIconBox.wantsLayer = true
+        urlGlobeIconBox.layer?.cornerRadius = 8
+        urlGlobeIconBox.layer?.cornerCurve = .continuous
+        urlGlobeIconBox.translatesAutoresizingMaskIntoConstraints = false
+        urlCardBox.addSubview(urlGlobeIconBox)
+
+        let globeCfg = NSImage.SymbolConfiguration(pointSize: 16, weight: .medium)
+        urlGlobeIconView.image = NSImage(systemSymbolName: "safari.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(globeCfg)
+        urlGlobeIconView.contentTintColor = .controlAccentColor
+        urlGlobeIconView.translatesAutoresizingMaskIntoConstraints = false
+        urlGlobeIconBox.addSubview(urlGlobeIconView)
+
+        urlHostLabel.font = NSFont.systemFont(ofSize: 14, weight: .semibold)
+        urlHostLabel.textColor = .labelColor
+        urlHostLabel.lineBreakMode = .byTruncatingTail
+        urlHostLabel.translatesAutoresizingMaskIntoConstraints = false
+        urlCardBox.addSubview(urlHostLabel)
+
+        urlSecurityBadge.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        urlSecurityBadge.lineBreakMode = .byTruncatingMiddle
+        urlSecurityBadge.translatesAutoresizingMaskIntoConstraints = false
+        urlCardBox.addSubview(urlSecurityBadge)
+
+        urlFullScrollView.hasVerticalScroller = true
+        urlFullScrollView.autohidesScrollers = true
+        urlFullScrollView.drawsBackground = false
+        urlFullScrollView.borderType = .noBorder
+        urlFullScrollView.translatesAutoresizingMaskIntoConstraints = false
+        urlPreviewContainer.addSubview(urlFullScrollView)
+
+        urlFullStringTextView.isEditable = false
+        urlFullStringTextView.isSelectable = true
+        urlFullStringTextView.drawsBackground = false
+        urlFullStringTextView.font = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
+        urlFullStringTextView.textColor = .labelColor
+        urlFullStringTextView.textContainerInset = NSSize(width: 4, height: 6)
+        urlFullStringTextView.isHorizontallyResizable = false
+        urlFullStringTextView.isVerticallyResizable = true
+        urlFullStringTextView.autoresizingMask = [.width]
+        urlFullStringTextView.textContainer?.widthTracksTextView = true
+        urlFullScrollView.documentView = urlFullStringTextView
+
+        NSLayoutConstraint.activate([
+            urlPreviewContainer.leadingAnchor.constraint(equalTo: contentArea.leadingAnchor, constant: 14),
+            urlPreviewContainer.trailingAnchor.constraint(equalTo: contentArea.trailingAnchor, constant: -14),
+            urlPreviewContainer.topAnchor.constraint(equalTo: contentArea.topAnchor, constant: 6),
+            urlPreviewContainer.bottomAnchor.constraint(equalTo: contentArea.bottomAnchor, constant: -4),
+
+            urlCardBox.leadingAnchor.constraint(equalTo: urlPreviewContainer.leadingAnchor),
+            urlCardBox.trailingAnchor.constraint(equalTo: urlPreviewContainer.trailingAnchor),
+            urlCardBox.topAnchor.constraint(equalTo: urlPreviewContainer.topAnchor),
+            urlCardBox.heightAnchor.constraint(equalToConstant: 58),
+
+            urlGlobeIconBox.leadingAnchor.constraint(equalTo: urlCardBox.leadingAnchor, constant: 12),
+            urlGlobeIconBox.centerYAnchor.constraint(equalTo: urlCardBox.centerYAnchor),
+            urlGlobeIconBox.widthAnchor.constraint(equalToConstant: 34),
+            urlGlobeIconBox.heightAnchor.constraint(equalToConstant: 34),
+
+            urlGlobeIconView.centerXAnchor.constraint(equalTo: urlGlobeIconBox.centerXAnchor),
+            urlGlobeIconView.centerYAnchor.constraint(equalTo: urlGlobeIconBox.centerYAnchor),
+
+            urlHostLabel.leadingAnchor.constraint(equalTo: urlGlobeIconBox.trailingAnchor, constant: 10),
+            urlHostLabel.trailingAnchor.constraint(equalTo: urlCardBox.trailingAnchor, constant: -12),
+            urlHostLabel.topAnchor.constraint(equalTo: urlCardBox.topAnchor, constant: 11),
+
+            urlSecurityBadge.leadingAnchor.constraint(equalTo: urlHostLabel.leadingAnchor),
+            urlSecurityBadge.trailingAnchor.constraint(equalTo: urlHostLabel.trailingAnchor),
+            urlSecurityBadge.topAnchor.constraint(equalTo: urlHostLabel.bottomAnchor, constant: 2),
+
+            urlFullScrollView.leadingAnchor.constraint(equalTo: urlPreviewContainer.leadingAnchor),
+            urlFullScrollView.trailingAnchor.constraint(equalTo: urlPreviewContainer.trailingAnchor),
+            urlFullScrollView.topAnchor.constraint(equalTo: urlCardBox.bottomAnchor, constant: 8),
+            urlFullScrollView.bottomAnchor.constraint(equalTo: urlPreviewContainer.bottomAnchor),
+        ])
+    }
+
+    private func setupFilePreviewViews() {
+        filePreviewContainer.isHidden = true
+        filePreviewContainer.translatesAutoresizingMaskIntoConstraints = false
+        contentArea.addSubview(filePreviewContainer)
+
+        fileImageStageBox.wantsLayer = true
+        fileImageStageBox.layer?.cornerRadius = 9
+        fileImageStageBox.layer?.cornerCurve = .continuous
+        fileImageStageBox.layer?.masksToBounds = true
+        fileImageStageBox.layer?.borderWidth = 0.5
+        fileImageStageBox.isHidden = true
+        fileImageStageBox.translatesAutoresizingMaskIntoConstraints = false
+        filePreviewContainer.addSubview(fileImageStageBox)
+
+        filePreviewImageView.imageScaling = .scaleProportionallyDown
+        filePreviewImageView.imageAlignment = .alignCenter
+        filePreviewImageView.translatesAutoresizingMaskIntoConstraints = false
+        fileImageStageBox.addSubview(filePreviewImageView)
+
+        fileListScrollView.hasVerticalScroller = true
+        fileListScrollView.autohidesScrollers = true
+        fileListScrollView.drawsBackground = false
+        fileListScrollView.borderType = .noBorder
+        fileListScrollView.translatesAutoresizingMaskIntoConstraints = false
+        filePreviewContainer.addSubview(fileListScrollView)
+
+        let flippedDoc = ClipboardFlippedStackDocumentView()
+        flippedDoc.translatesAutoresizingMaskIntoConstraints = false
+
+        fileListStack.orientation = .vertical
+        fileListStack.alignment = .leading
+        fileListStack.spacing = 6
+        fileListStack.translatesAutoresizingMaskIntoConstraints = false
+        flippedDoc.addSubview(fileListStack)
+        fileListScrollView.documentView = flippedDoc
+
+        fileListTopToEdgeConstraint = fileListScrollView.topAnchor.constraint(
+            equalTo: filePreviewContainer.topAnchor,
+            constant: 4
+        )
+        fileListTopToImageConstraint = fileListScrollView.topAnchor.constraint(
+            equalTo: fileImageStageBox.bottomAnchor,
+            constant: 8
+        )
+
+        NSLayoutConstraint.activate([
+            filePreviewContainer.leadingAnchor.constraint(equalTo: contentArea.leadingAnchor, constant: 14),
+            filePreviewContainer.trailingAnchor.constraint(equalTo: contentArea.trailingAnchor, constant: -14),
+            filePreviewContainer.topAnchor.constraint(equalTo: contentArea.topAnchor),
+            filePreviewContainer.bottomAnchor.constraint(equalTo: contentArea.bottomAnchor, constant: -4),
+
+            fileImageStageBox.leadingAnchor.constraint(equalTo: filePreviewContainer.leadingAnchor),
+            fileImageStageBox.trailingAnchor.constraint(equalTo: filePreviewContainer.trailingAnchor),
+            fileImageStageBox.topAnchor.constraint(equalTo: filePreviewContainer.topAnchor, constant: 4),
+            fileImageStageBox.heightAnchor.constraint(equalToConstant: 148),
+
+            filePreviewImageView.leadingAnchor.constraint(equalTo: fileImageStageBox.leadingAnchor, constant: 8),
+            filePreviewImageView.trailingAnchor.constraint(equalTo: fileImageStageBox.trailingAnchor, constant: -8),
+            filePreviewImageView.topAnchor.constraint(equalTo: fileImageStageBox.topAnchor, constant: 8),
+            filePreviewImageView.bottomAnchor.constraint(equalTo: fileImageStageBox.bottomAnchor, constant: -8),
+
+            fileListTopToEdgeConstraint,
+            fileListScrollView.leadingAnchor.constraint(equalTo: filePreviewContainer.leadingAnchor),
+            fileListScrollView.trailingAnchor.constraint(equalTo: filePreviewContainer.trailingAnchor),
+            fileListScrollView.bottomAnchor.constraint(equalTo: filePreviewContainer.bottomAnchor),
+
+            flippedDoc.widthAnchor.constraint(equalTo: fileListScrollView.contentView.widthAnchor),
+
+            fileListStack.leadingAnchor.constraint(equalTo: flippedDoc.leadingAnchor),
+            fileListStack.trailingAnchor.constraint(equalTo: flippedDoc.trailingAnchor),
+            fileListStack.topAnchor.constraint(equalTo: flippedDoc.topAnchor),
+            fileListStack.bottomAnchor.constraint(equalTo: flippedDoc.bottomAnchor),
+        ])
+    }
+
+    private func setupEmptyStateViews() {
+        emptyStateView.translatesAutoresizingMaskIntoConstraints = false
+        contentArea.addSubview(emptyStateView)
+
+        let emptyConfig = NSImage.SymbolConfiguration(pointSize: 28, weight: .light)
+        emptyIconView.image = NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: nil)?
+            .withSymbolConfiguration(emptyConfig)
+        emptyIconView.contentTintColor = .tertiaryLabelColor
+        emptyIconView.translatesAutoresizingMaskIntoConstraints = false
+        emptyStateView.addSubview(emptyIconView)
+
+        emptyLabel.font = NSFont.systemFont(ofSize: 13, weight: .regular)
+        emptyLabel.textColor = .secondaryLabelColor
+        emptyLabel.alignment = .center
+        emptyLabel.translatesAutoresizingMaskIntoConstraints = false
+        emptyStateView.addSubview(emptyLabel)
+
+        NSLayoutConstraint.activate([
+            emptyStateView.centerXAnchor.constraint(equalTo: contentArea.centerXAnchor),
+            emptyStateView.centerYAnchor.constraint(equalTo: contentArea.centerYAnchor),
+
+            emptyIconView.topAnchor.constraint(equalTo: emptyStateView.topAnchor),
+            emptyIconView.centerXAnchor.constraint(equalTo: emptyStateView.centerXAnchor),
+
+            emptyLabel.topAnchor.constraint(equalTo: emptyIconView.bottomAnchor, constant: 8),
+            emptyLabel.leadingAnchor.constraint(equalTo: emptyStateView.leadingAnchor),
+            emptyLabel.trailingAnchor.constraint(equalTo: emptyStateView.trailingAnchor),
+            emptyLabel.bottomAnchor.constraint(equalTo: emptyStateView.bottomAnchor),
+        ])
+    }
+
+    private func setupMetadataFooterViews() {
+        footerDivider.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(footerDivider)
+
+        footerView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(footerView)
+
+        let appKeyLabel = makeMetaKeyLabel("来源应用")
+        let firstKeyLabel = makeMetaKeyLabel("首次复制")
+        let lastKeyLabel = makeMetaKeyLabel("最近复制")
+        let countKeyLabel = makeMetaKeyLabel("复制次数")
+
+        for valueLabel in [appValueLabel, firstCopiedValueLabel, lastCopiedValueLabel, copyCountValueLabel] {
+            valueLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
+            valueLabel.textColor = .labelColor
+            valueLabel.lineBreakMode = .byTruncatingTail
+            valueLabel.translatesAutoresizingMaskIntoConstraints = false
+        }
+        appValueLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+
+        rightMetaDetailLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        rightMetaDetailLabel.textColor = .secondaryLabelColor
+        rightMetaDetailLabel.alignment = .right
+        rightMetaDetailLabel.lineBreakMode = .byTruncatingTail
+        rightMetaDetailLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        appIconView.imageScaling = .scaleProportionallyUpOrDown
+        appIconView.translatesAutoresizingMaskIntoConstraints = false
+
+        let countSpacer = NSView()
+        countSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let appRow = NSStackView(views: [appKeyLabel, appIconView, appValueLabel, countSpacer, countKeyLabel, copyCountValueLabel])
+        appRow.orientation = .horizontal
+        appRow.spacing = 5
+        appRow.alignment = .centerY
+        appRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let lastSpacer = NSView()
+        lastSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let lastRow = NSStackView(views: [lastKeyLabel, lastCopiedValueLabel, lastSpacer, rightMetaDetailLabel])
+        lastRow.orientation = .horizontal
+        lastRow.spacing = 6
+        lastRow.alignment = .centerY
+        lastRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let firstRow = NSStackView(views: [firstKeyLabel, firstCopiedValueLabel])
+        firstRow.orientation = .horizontal
+        firstRow.spacing = 6
+        firstRow.alignment = .centerY
+        firstRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let metaStack = NSStackView(views: [appRow, lastRow, firstRow])
+        metaStack.orientation = .vertical
+        metaStack.alignment = .leading
+        metaStack.spacing = 4
+        metaStack.translatesAutoresizingMaskIntoConstraints = false
+        footerView.addSubview(metaStack)
+
+        NSLayoutConstraint.activate([
+            footerDivider.leadingAnchor.constraint(equalTo: leftDivider.trailingAnchor, constant: 14),
+            footerDivider.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            footerDivider.bottomAnchor.constraint(equalTo: footerView.topAnchor),
+            footerDivider.heightAnchor.constraint(equalToConstant: 0.5),
+
+            footerView.leadingAnchor.constraint(equalTo: leftDivider.trailingAnchor),
+            footerView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            footerView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            footerView.heightAnchor.constraint(equalToConstant: 74),
+
+            appIconView.widthAnchor.constraint(equalToConstant: 14),
+            appIconView.heightAnchor.constraint(equalToConstant: 14),
+
+            metaStack.leadingAnchor.constraint(equalTo: footerView.leadingAnchor, constant: 14),
+            metaStack.trailingAnchor.constraint(equalTo: footerView.trailingAnchor, constant: -14),
+            metaStack.centerYAnchor.constraint(equalTo: footerView.centerYAnchor),
+
+            appRow.widthAnchor.constraint(equalTo: metaStack.widthAnchor),
+            lastRow.widthAnchor.constraint(equalTo: metaStack.widthAnchor),
+            firstRow.widthAnchor.constraint(equalTo: metaStack.widthAnchor),
+        ])
+    }
+
+    private func makeMetaKeyLabel(_ text: String) -> NSTextField {
+        let label = NSTextField(labelWithString: text)
+        label.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+        label.textColor = .secondaryLabelColor
+        label.setContentHuggingPriority(.required, for: .horizontal)
+        label.setContentCompressionResistancePriority(.required, for: .horizontal)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        return label
+    }
+
+    // MARK: - Appearance Updates
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    private func updateColors() {
+        performWithEffectiveAppearance { isDark in
+            if isDark {
+                typeBadgeBox.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
+                typeBadgeBox.layer?.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
+                typeBadgeLabel.textColor = .labelColor
+                typeBadgeIcon.contentTintColor = .secondaryLabelColor
+
+                imageStageBox.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.04).cgColor
+                imageStageBox.layer?.borderColor = NSColor.white.withAlphaComponent(0.13).cgColor
+
+                fileImageStageBox.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.04).cgColor
+                fileImageStageBox.layer?.borderColor = NSColor.white.withAlphaComponent(0.13).cgColor
+
+                ocrBox.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.055).cgColor
+                ocrBox.layer?.borderColor = NSColor.white.withAlphaComponent(0.11).cgColor
+
+                urlCardBox.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.055).cgColor
+                urlCardBox.layer?.borderColor = NSColor.white.withAlphaComponent(0.11).cgColor
+                urlGlobeIconBox.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.22).cgColor
+            } else {
+                typeBadgeBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.045).cgColor
+                typeBadgeBox.layer?.borderColor = NSColor.black.withAlphaComponent(0.075).cgColor
+                typeBadgeLabel.textColor = .labelColor
+                typeBadgeIcon.contentTintColor = .secondaryLabelColor
+
+                imageStageBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.028).cgColor
+                imageStageBox.layer?.borderColor = NSColor.black.withAlphaComponent(0.095).cgColor
+
+                fileImageStageBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.028).cgColor
+                fileImageStageBox.layer?.borderColor = NSColor.black.withAlphaComponent(0.095).cgColor
+
+                ocrBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.032).cgColor
+                ocrBox.layer?.borderColor = NSColor.black.withAlphaComponent(0.075).cgColor
+
+                urlCardBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.032).cgColor
+                urlCardBox.layer?.borderColor = NSColor.black.withAlphaComponent(0.075).cgColor
+                urlGlobeIconBox.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.11).cgColor
+            }
+
+            updateTextContainerAppearance(isDark: isDark)
+        }
+    }
+
+    private func updateTextContainerAppearance(isDark: Bool) {
+        if isCodeStyledText {
+            textContainerBox.layer?.borderWidth = 0.5
+            if isDark {
+                textContainerBox.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.045).cgColor
+                textContainerBox.layer?.borderColor = NSColor.white.withAlphaComponent(0.10).cgColor
+            } else {
+                textContainerBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.032).cgColor
+                textContainerBox.layer?.borderColor = NSColor.black.withAlphaComponent(0.075).cgColor
+            }
+        } else {
+            textContainerBox.layer?.borderWidth = 0
+            textContainerBox.layer?.backgroundColor = NSColor.clear.cgColor
+            textContainerBox.layer?.borderColor = nil
+        }
+    }
+
+    // MARK: - Content Binding
+
+    func update(
+        record: ClipboardItemRecord?,
+        semantic: ClipboardSemanticContent?,
+        fullImage: NSImage?,
+        filePreviewImage: NSImage?,
+        appIcon: NSImage?,
+        emptyMessage: String = "暂无剪贴板记录"
+    ) {
+        guard let record, let semantic else {
+            showEmpty(message: emptyMessage)
+            return
+        }
+
+        hideAllContentContainers()
+        setActionButtonsEnabled(true)
+
+        // Header badge & summary
+        typeBadgeBox.isHidden = false
+        let symCfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
+        typeBadgeIcon.image = NSImage(systemSymbolName: semantic.typeBadgeSymbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(symCfg)
+        typeBadgeLabel.stringValue = semantic.typeBadgeTitle
+        headerSummaryLabel.stringValue = ClipboardFormatting.previewHeaderSummary(for: record, semantic: semantic)
+
+        // Pin state
+        pinToListButton.setSymbol(record.isPinned ? "pin.fill" : "pin")
+        pinToListButton.isActiveAccent = record.isPinned
+        pinToListButton.toolTip = record.isPinned ? "取消固定 (⌥P)" : "固定到列表顶部 (⌥P)"
+
+        // Footer metadata
+        appIconView.image = appIcon
+        if appIcon?.isTemplate == true {
+            appIconView.contentTintColor = .secondaryLabelColor
+        } else {
+            appIconView.contentTintColor = nil
+        }
+        appValueLabel.stringValue = record.sourceAppName ?? "未知应用"
+        firstCopiedValueLabel.stringValue = ClipboardFormatting.formatChineseDate(record.firstCopiedAt)
+        lastCopiedValueLabel.stringValue = ClipboardFormatting.formatChineseDate(record.lastCopiedAt)
+        copyCountValueLabel.stringValue = "\(record.copyCount) 次"
+        var detailParts: [String] = []
+        if record.contentType == .image, record.dpiScale >= 1.8 {
+            detailParts.append("@\(Int(round(record.dpiScale)))x Retina")
+        }
+        if record.isPinned {
+            detailParts.append("已固定")
+        }
+        rightMetaDetailLabel.stringValue = detailParts.joined(separator: " · ")
+
+        switch semantic {
+        case .image:
+            imagePreviewContainer.isHidden = false
+            previewImageView.image = fullImage
+
+            let ocr = record.ocrText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !ocr.isEmpty {
+                contextualActionPill.configure(
+                    symbolName: "doc.text.viewfinder",
+                    title: "复制图中文字",
+                    tooltip: "将识别到的图中文字复制到剪贴板"
+                )
+                contextualActionHandler = { [weak self] in self?.onCopyOCRText?() }
+                contextualActionPill.isHidden = false
+
+                ocrBox.isHidden = false
+                ocrTextView.string = ocr
+                ocrScrollView.contentView.scroll(to: .zero)
+                ocrScrollView.reflectScrolledClipView(ocrScrollView.contentView)
+                imageStageBottomToContainerConstraint.isActive = false
+                imageStageBottomToOCRConstraint.isActive = true
+            } else {
+                ocrBox.isHidden = true
+                ocrTextView.string = ""
+                imageStageBottomToOCRConstraint.isActive = false
+                imageStageBottomToContainerConstraint.isActive = true
+            }
+
+        case .color(let color):
+            colorPreviewContainer.isHidden = false
+            colorHeroSwatch.parsedColor = color
+            colorHeroHexLabel.stringValue = color.hexString
+            colorHeroSubLabel.stringValue = color.rgbString
+
+            let heroTextColor: NSColor = color.prefersDarkForeground
+                ? NSColor.black.withAlphaComponent(0.86)
+                : NSColor.white.withAlphaComponent(0.96)
+            colorHeroHexLabel.textColor = heroTextColor
+            colorHeroSubLabel.textColor = heroTextColor.withAlphaComponent(0.78)
+
+            let values = [color.hexString, color.rgbString, color.hslString, color.swiftColorString]
+            for (idx, row) in colorSpecRowViews.enumerated() where idx < values.count {
+                row.valueString = values[idx]
+            }
+
+            contextualActionPill.configure(
+                symbolName: "eyedropper",
+                title: "复制 HEX",
+                tooltip: "复制标准 HEX 色值 (\(color.hexString))"
+            )
+            contextualActionHandler = { [weak self] in
+                self?.onCopyColorValue?(color.hexString)
+            }
+            contextualActionPill.isHidden = false
+
+        case .url(let urlSummary):
+            urlPreviewContainer.isHidden = false
+            urlHostLabel.stringValue = urlSummary.host
+            if urlSummary.isSecureHTTPS {
+                urlSecurityBadge.stringValue = "HTTPS 安全连接 · \(urlSummary.pathSummary)"
+                urlSecurityBadge.textColor = .secondaryLabelColor
+            } else {
+                urlSecurityBadge.stringValue = "HTTP 链接 · \(urlSummary.pathSummary)"
+                urlSecurityBadge.textColor = .secondaryLabelColor
+            }
+
+            let para = NSMutableParagraphStyle()
+            para.lineSpacing = 3.5
+            urlFullStringTextView.textStorage?.setAttributedString(
+                NSAttributedString(
+                    string: urlSummary.rawString,
+                    attributes: [
+                        .font: NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular),
+                        .foregroundColor: NSColor.labelColor,
+                        .paragraphStyle: para,
+                    ]
+                )
+            )
+            urlFullScrollView.contentView.scroll(to: .zero)
+            urlFullScrollView.reflectScrolledClipView(urlFullScrollView.contentView)
+
+            contextualActionPill.configure(
+                symbolName: "safari",
+                title: "在浏览器中打开",
+                shortcut: "⌘↩",
+                tooltip: "在默认浏览器中打开链接 (⌘↩)"
+            )
+            contextualActionHandler = { [weak self] in
+                self?.onOpenURL?(urlSummary.url)
+            }
+            contextualActionPill.isHidden = false
+
+        case .file(let fileSummary):
+            filePreviewContainer.isHidden = false
+            if let filePreviewImage {
+                fileImageStageBox.isHidden = false
+                filePreviewImageView.image = filePreviewImage
+                fileListTopToEdgeConstraint.isActive = false
+                fileListTopToImageConstraint.isActive = true
+            } else {
+                fileImageStageBox.isHidden = true
+                filePreviewImageView.image = nil
+                fileListTopToImageConstraint.isActive = false
+                fileListTopToEdgeConstraint.isActive = true
+            }
+
+            rebuildFileEntryCards(for: fileSummary)
+            fileListScrollView.contentView.scroll(to: .zero)
+            fileListScrollView.reflectScrolledClipView(fileListScrollView.contentView)
+
+            if fileSummary.anyExists {
+                contextualActionPill.configure(
+                    symbolName: "folder",
+                    title: "在访达中显示",
+                    shortcut: "⌘↩",
+                    tooltip: "在访达中定位所选文件 (⌘↩)"
+                )
+                contextualActionHandler = { [weak self] in
+                    self?.onRevealInFinder?(fileSummary)
+                }
+                contextualActionPill.isHidden = false
+            }
+
+        case .text(let flavor, _, _):
+            textContainerBox.isHidden = false
+            isCodeStyledText = flavor.isMonospaced
+            performWithEffectiveAppearance { isDark in
+                updateTextContainerAppearance(isDark: isDark)
+            }
+
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineSpacing = flavor.isMonospaced ? 4.0 : 4.5
+            let font: NSFont = flavor.isMonospaced
+                ? NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
+                : NSFont.systemFont(ofSize: 13.5, weight: .regular)
+
+            textView.textContainerInset = flavor.isMonospaced
+                ? NSSize(width: 12, height: 10)
+                : NSSize(width: 4, height: 6)
+
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: NSColor.labelColor,
+                .paragraphStyle: paragraph,
+            ]
+            textView.textStorage?.setAttributedString(
+                NSAttributedString(string: record.textContent ?? "", attributes: attrs)
+            )
+            textScrollView.contentView.scroll(to: .zero)
+            textScrollView.reflectScrolledClipView(textScrollView.contentView)
+        }
+    }
+
+    private func rebuildFileEntryCards(for summary: ClipboardFileSummary) {
+        for subview in fileListStack.arrangedSubviews {
+            fileListStack.removeArrangedSubview(subview)
+            subview.removeFromSuperview()
+        }
+
+        for entry in summary.entries {
+            let icon = ClipboardFormatting.fileIcon(for: entry, size: 28)
+            let card = ClipboardFileItemCardView(entry: entry, icon: icon)
+            card.translatesAutoresizingMaskIntoConstraints = false
+            fileListStack.addArrangedSubview(card)
+            card.widthAnchor.constraint(equalTo: fileListStack.widthAnchor).isActive = true
+        }
+    }
+
+    private func hideAllContentContainers() {
+        emptyStateView.isHidden = true
+        textContainerBox.isHidden = true
+        imagePreviewContainer.isHidden = true
+        colorPreviewContainer.isHidden = true
+        urlPreviewContainer.isHidden = true
+        filePreviewContainer.isHidden = true
+        contextualActionPill.isHidden = true
+        contextualActionHandler = nil
+    }
+
+    func showEmpty(message: String) {
+        clearForIdle()
+        hideAllContentContainers()
+        typeBadgeBox.isHidden = true
+        headerSummaryLabel.stringValue = ""
+        emptyStateView.isHidden = false
+        emptyLabel.stringValue = message
+
+        setActionButtonsEnabled(false)
+        pinToListButton.setSymbol("pin")
+        pinToListButton.isActiveAccent = false
+
+        appIconView.image = nil
+        appValueLabel.stringValue = "—"
+        firstCopiedValueLabel.stringValue = "—"
+        lastCopiedValueLabel.stringValue = "—"
+        copyCountValueLabel.stringValue = "0"
+        rightMetaDetailLabel.stringValue = ""
+    }
+
+    func clearForIdle() {
+        previewImageView.image = nil
+        filePreviewImageView.image = nil
+        colorHeroSwatch.parsedColor = nil
+        textView.string = ""
+        ocrTextView.string = ""
+        urlFullStringTextView.string = ""
+        appIconView.image = nil
+        contextualActionHandler = nil
+
+        for subview in fileListStack.arrangedSubviews {
+            fileListStack.removeArrangedSubview(subview)
+            subview.removeFromSuperview()
+        }
+    }
+
+    private func setActionButtonsEnabled(_ enabled: Bool) {
+        pinToDesktopButton.isEnabled = enabled
+        pinToListButton.isEnabled = enabled
+        pasteButton.isEnabled = enabled
+        deleteButton.isEnabled = enabled
+    }
+
+    @objc private func handlePinToDesktop() { onPinToDesktop?() }
+    @objc private func handleTogglePinList() { onTogglePinList?() }
+    @objc private func handlePaste() { onPaste?() }
+    @objc private func handleDelete() { onDelete?() }
+}
+
+// MARK: - Helper Subviews for Preview Cards
+
+private final class ClipboardFlippedStackDocumentView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+private final class ClipboardColorSpecRowView: NSView {
+    var onCopy: ((String) -> Void)?
+    private let keyLabel = NSTextField(labelWithString: "")
+    private let valueLabel = NSTextField(labelWithString: "")
+    private let copyHintLabel = NSTextField(labelWithString: "复制")
+    private var trackingAreaRef: NSTrackingArea?
+    private var isHovered = false
+
+    var valueString: String = "" {
+        didSet {
+            valueLabel.stringValue = valueString
+        }
+    }
+
+    init(label: String) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 7
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+        layer?.borderWidth = 0.5
+
+        keyLabel.stringValue = label
+        keyLabel.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        keyLabel.textColor = .secondaryLabelColor
+        keyLabel.setContentHuggingPriority(.required, for: .horizontal)
+        keyLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        keyLabel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(keyLabel)
+
+        valueLabel.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        valueLabel.textColor = .labelColor
+        valueLabel.lineBreakMode = .byTruncatingMiddle
+        valueLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        valueLabel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(valueLabel)
+
+        copyHintLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        copyHintLabel.textColor = .controlAccentColor
+        copyHintLabel.isHidden = true
+        copyHintLabel.setContentHuggingPriority(.required, for: .horizontal)
+        copyHintLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        copyHintLabel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(copyHintLabel)
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 29),
+            keyLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            keyLabel.widthAnchor.constraint(equalToConstant: 44),
+            keyLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+
+            valueLabel.leadingAnchor.constraint(equalTo: keyLabel.trailingAnchor, constant: 6),
+            valueLabel.trailingAnchor.constraint(lessThanOrEqualTo: copyHintLabel.leadingAnchor, constant: -8),
+            valueLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+
+            copyHintLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            copyHintLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+
+        updateAppearance()
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingAreaRef {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingAreaRef = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        copyHintLabel.isHidden = false
+        updateAppearance()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        copyHintLabel.isHidden = true
+        updateAppearance()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard !valueString.isEmpty else { return }
+        onCopy?(valueString)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
+
+    private func updateAppearance() {
+        performWithEffectiveAppearance { isDark in
+            if isDark {
+                copyHintLabel.textColor = .white
+                layer?.backgroundColor = NSColor.white.withAlphaComponent(isHovered ? 0.095 : 0.048).cgColor
+                layer?.borderColor = NSColor.white.withAlphaComponent(isHovered ? 0.16 : 0.09).cgColor
+            } else {
+                copyHintLabel.textColor = .controlAccentColor
+                layer?.backgroundColor = NSColor.black.withAlphaComponent(isHovered ? 0.055 : 0.028).cgColor
+                layer?.borderColor = NSColor.black.withAlphaComponent(isHovered ? 0.11 : 0.068).cgColor
+            }
+        }
+    }
+}
+
+private final class ClipboardFileItemCardView: NSView {
+    private let entry: ClipboardFileEntry
+    private let iconView = NSImageView()
+    private let nameLabel = NSTextField(labelWithString: "")
+    private let pathLabel = NSTextField(labelWithString: "")
+    private let statusPillBox = NSView()
+    private let statusDot = NSView()
+    private let statusLabel = NSTextField(labelWithString: "")
+
+    init(entry: ClipboardFileEntry, icon: NSImage) {
+        self.entry = entry
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 8.5
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+        layer?.borderWidth = 0.5
+
+        iconView.image = icon
+        iconView.imageScaling = .scaleProportionallyUpOrDown
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(iconView)
+
+        nameLabel.stringValue = entry.fileName
+        nameLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+        nameLabel.textColor = .labelColor
+        nameLabel.lineBreakMode = .byTruncatingMiddle
+        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        nameLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        pathLabel.stringValue = entry.directoryDisplayPath
+        pathLabel.font = NSFont.systemFont(ofSize: 11, weight: .regular)
+        pathLabel.textColor = .secondaryLabelColor
+        pathLabel.lineBreakMode = .byTruncatingMiddle
+        pathLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        pathLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let textStack = NSStackView(views: [nameLabel, pathLabel])
+        textStack.orientation = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 2
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(textStack)
+
+        statusPillBox.wantsLayer = true
+        statusPillBox.layer?.cornerRadius = 5
+        statusPillBox.layer?.cornerCurve = .continuous
+        statusPillBox.layer?.masksToBounds = true
+        statusPillBox.setContentHuggingPriority(.required, for: .horizontal)
+        statusPillBox.setContentCompressionResistancePriority(.required, for: .horizontal)
+        statusPillBox.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(statusPillBox)
+
+        statusDot.wantsLayer = true
+        statusDot.layer?.cornerRadius = 2.5
+        statusDot.translatesAutoresizingMaskIntoConstraints = false
+        statusPillBox.addSubview(statusDot)
+
+        if entry.exists {
+            if entry.isDirectory {
+                statusLabel.stringValue = "文件夹"
+            } else if let size = entry.byteSize, size > 0 {
+                statusLabel.stringValue = ClipboardFormatting.formatBytes(size)
+            } else {
+                statusLabel.stringValue = "已就绪"
+            }
+        } else {
+            statusLabel.stringValue = "不存在"
+        }
+        statusLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
+        statusLabel.lineBreakMode = .byClipping
+        statusLabel.setContentHuggingPriority(.required, for: .horizontal)
+        statusLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        statusLabel.translatesAutoresizingMaskIntoConstraints = false
+        statusPillBox.addSubview(statusLabel)
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 52),
+
+            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: 28),
+            iconView.heightAnchor.constraint(equalToConstant: 28),
+
+            textStack.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 9),
+            textStack.trailingAnchor.constraint(lessThanOrEqualTo: statusPillBox.leadingAnchor, constant: -8),
+            textStack.centerYAnchor.constraint(equalTo: centerYAnchor),
+
+            statusPillBox.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            statusPillBox.centerYAnchor.constraint(equalTo: centerYAnchor),
+            statusPillBox.heightAnchor.constraint(equalToConstant: 20),
+
+            statusDot.leadingAnchor.constraint(equalTo: statusPillBox.leadingAnchor, constant: 6.5),
+            statusDot.centerYAnchor.constraint(equalTo: statusPillBox.centerYAnchor),
+            statusDot.widthAnchor.constraint(equalToConstant: 5),
+            statusDot.heightAnchor.constraint(equalToConstant: 5),
+
+            statusLabel.leadingAnchor.constraint(equalTo: statusDot.trailingAnchor, constant: 4.5),
+            statusLabel.trailingAnchor.constraint(equalTo: statusPillBox.trailingAnchor, constant: -7),
+            statusLabel.centerYAnchor.constraint(equalTo: statusPillBox.centerYAnchor),
+        ])
+
+        updateAppearance()
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
+
+    private func updateAppearance() {
+        performWithEffectiveAppearance { isDark in
+            if isDark {
+                layer?.backgroundColor = NSColor.white.withAlphaComponent(0.05).cgColor
+                layer?.borderColor = NSColor.white.withAlphaComponent(0.10).cgColor
+            } else {
+                layer?.backgroundColor = NSColor.black.withAlphaComponent(0.028).cgColor
+                layer?.borderColor = NSColor.black.withAlphaComponent(0.07).cgColor
+            }
+
+            if entry.exists {
+                statusDot.layer?.backgroundColor = NSColor.systemGreen.cgColor
+                statusLabel.textColor = isDark
+                    ? NSColor.systemGreen
+                    : NSColor(srgbRed: 0.10, green: 0.52, blue: 0.22, alpha: 1.0)
+                statusPillBox.layer?.backgroundColor = NSColor.systemGreen.withAlphaComponent(isDark ? 0.16 : 0.11).cgColor
+            } else {
+                statusDot.layer?.backgroundColor = NSColor.systemOrange.cgColor
+                statusLabel.textColor = isDark
+                    ? NSColor.systemOrange
+                    : NSColor(srgbRed: 0.68, green: 0.36, blue: 0.04, alpha: 1.0)
+                statusPillBox.layer?.backgroundColor = NSColor.systemOrange.withAlphaComponent(isDark ? 0.16 : 0.11).cgColor
+            }
+        }
+    }
+}

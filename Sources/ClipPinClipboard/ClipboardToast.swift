@@ -3,16 +3,25 @@ import Foundation
 
 /// Lightweight non-blocking toast shown inside the panel for in-panel feedback.
 final class ClipboardInlineToastView: NSView {
+    private let iconView = NSImageView()
     private let label = NSTextField(labelWithString: "")
     private var dismissWorkItem: DispatchWorkItem?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.cornerRadius = 8
+        layer?.cornerRadius = 9
+        layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
         alphaValue = 0
         isHidden = true
+
+        let cfg = NSImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
+        iconView.image = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(cfg)
+        iconView.contentTintColor = .systemGreen
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(iconView)
 
         label.font = NSFont.systemFont(ofSize: 12, weight: .medium)
         label.textColor = .white
@@ -21,10 +30,15 @@ final class ClipboardInlineToastView: NSView {
         addSubview(label)
 
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 11),
+            iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: 14),
+            iconView.heightAnchor.constraint(equalToConstant: 14),
+
+            label.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 6),
             label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            label.topAnchor.constraint(equalTo: topAnchor, constant: 6),
-            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+            label.topAnchor.constraint(equalTo: topAnchor, constant: 6.5),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6.5),
         ])
         updateColors()
     }
@@ -39,23 +53,28 @@ final class ClipboardInlineToastView: NSView {
     }
 
     private func updateColors() {
-        layer?.backgroundColor = NSColor.black.withAlphaComponent(0.78).cgColor
-        layer?.borderWidth = 0.5
-        layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
+        performWithEffectiveAppearance { _ in
+            layer?.backgroundColor = NSColor(srgbRed: 0.11, green: 0.12, blue: 0.14, alpha: 0.88).cgColor
+            layer?.borderWidth = 0.5
+            layer?.borderColor = NSColor.white.withAlphaComponent(0.20).cgColor
+        }
     }
 
-    func show(message: String, duration: TimeInterval = 1.8) {
+    func show(message: String, symbolName: String = "checkmark.circle.fill", duration: TimeInterval = 1.6) {
         dismissWorkItem?.cancel()
+        let cfg = NSImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
+        iconView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+            .withSymbolConfiguration(cfg)
         label.stringValue = message
         isHidden = false
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.14
+            ctx.duration = 0.13
             animator().alphaValue = 1
         }
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = 0.2
+                ctx.duration = 0.18
                 self.animator().alphaValue = 0
             }, completionHandler: {
                 self.isHidden = true
@@ -99,14 +118,15 @@ final class ClipboardFloatingToastHUD {
         container.blendingMode = .behindWindow
         container.appearance = NSAppearance(named: .darkAqua)
         container.wantsLayer = true
-        container.layer?.cornerRadius = 10
+        container.layer?.cornerRadius = 11
+        container.layer?.cornerCurve = .continuous
         container.layer?.masksToBounds = true
         container.layer?.borderWidth = 0.5
-        container.layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
+        container.layer?.borderColor = NSColor.white.withAlphaComponent(0.20).cgColor
         container.addSubview(label)
 
         let icon = NSImageView()
-        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
         icon.image = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil)?
             .withSymbolConfiguration(config)
         icon.contentTintColor = .systemGreen
@@ -132,8 +152,8 @@ final class ClipboardFloatingToastHUD {
         let screen = anchorScreen ?? NSScreen.main ?? NSScreen.screens.first
         let frame: NSRect
         if let visible = screen?.visibleFrame {
-            let x = visible.midX - size.width / 2
-            let y = visible.minY + 84
+            let x = round(visible.midX - size.width / 2)
+            let y = round(visible.minY + 84)
             frame = NSRect(origin: NSPoint(x: x, y: y), size: size)
         } else {
             frame = NSRect(origin: NSPoint(x: 400, y: 120), size: size)
