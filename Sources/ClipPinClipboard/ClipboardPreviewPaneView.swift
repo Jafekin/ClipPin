@@ -36,8 +36,10 @@ final class ClipboardPreviewPaneView: NSView {
     // 1) Prose / Code text preview
     private let textContainerBox = NSView()
     private let textScrollView = NSScrollView()
-    private let textView = NSTextView()
+    private let textView = ClipboardCodeSafeTextView()
     private var isCodeStyledText = false
+    private var activeCodeSourceText: String?
+    private var activeCodeLanguageBadge: String?
 
     // 2) Image + OCR preview
     private let imagePreviewContainer = NSView()
@@ -449,11 +451,17 @@ final class ClipboardPreviewPaneView: NSView {
             row.translatesAutoresizingMaskIntoConstraints = false
         }
 
+        let colorBottomConstraint = colorPreviewContainer.bottomAnchor.constraint(
+            lessThanOrEqualTo: contentArea.bottomAnchor,
+            constant: -4
+        )
+        colorBottomConstraint.priority = .defaultHigh
+
         NSLayoutConstraint.activate([
             colorPreviewContainer.leadingAnchor.constraint(equalTo: contentArea.leadingAnchor, constant: 14),
             colorPreviewContainer.trailingAnchor.constraint(equalTo: contentArea.trailingAnchor, constant: -14),
             colorPreviewContainer.topAnchor.constraint(equalTo: contentArea.topAnchor, constant: 6),
-            colorPreviewContainer.bottomAnchor.constraint(lessThanOrEqualTo: contentArea.bottomAnchor, constant: -4),
+            colorBottomConstraint,
 
             colorHeroSwatch.leadingAnchor.constraint(equalTo: colorPreviewContainer.leadingAnchor),
             colorHeroSwatch.trailingAnchor.constraint(equalTo: colorPreviewContainer.trailingAnchor),
@@ -811,6 +819,16 @@ final class ClipboardPreviewPaneView: NSView {
             }
 
             updateTextContainerAppearance(isDark: isDark)
+            if isCodeStyledText,
+               let codeSource = activeCodeSourceText,
+               let badge = activeCodeLanguageBadge {
+                let highlighted = ClipboardSyntaxHighlighter.formatCodeAttributedString(
+                    codeSource,
+                    languageBadge: badge,
+                    isDark: isDark
+                )
+                textView.textStorage?.setAttributedString(highlighted)
+            }
         }
     }
 
@@ -1008,28 +1026,42 @@ final class ClipboardPreviewPaneView: NSView {
         case .text(let flavor, _, _):
             textContainerBox.isHidden = false
             isCodeStyledText = flavor.isMonospaced
-            performWithEffectiveAppearance { isDark in
-                updateTextContainerAppearance(isDark: isDark)
+            let rawText = record.textContent ?? ""
+
+            switch flavor {
+            case .code(let languageBadge):
+                activeCodeSourceText = rawText
+                activeCodeLanguageBadge = languageBadge
+                textView.textContainerInset = NSSize(width: 12, height: 10)
+                performWithEffectiveAppearance { isDark in
+                    updateTextContainerAppearance(isDark: isDark)
+                    let highlighted = ClipboardSyntaxHighlighter.formatCodeAttributedString(
+                        rawText,
+                        languageBadge: languageBadge,
+                        isDark: isDark
+                    )
+                    textView.textStorage?.setAttributedString(highlighted)
+                }
+
+            case .prose:
+                activeCodeSourceText = nil
+                activeCodeLanguageBadge = nil
+                textView.textContainerInset = NSSize(width: 4, height: 6)
+                performWithEffectiveAppearance { isDark in
+                    updateTextContainerAppearance(isDark: isDark)
+                }
+                let paragraph = NSMutableParagraphStyle()
+                paragraph.lineSpacing = 4.5
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.systemFont(ofSize: 13.5, weight: .regular),
+                    .foregroundColor: NSColor.labelColor,
+                    .paragraphStyle: paragraph,
+                ]
+                textView.textStorage?.setAttributedString(
+                    NSAttributedString(string: rawText, attributes: attrs)
+                )
             }
 
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.lineSpacing = flavor.isMonospaced ? 4.0 : 4.5
-            let font: NSFont = flavor.isMonospaced
-                ? NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
-                : NSFont.systemFont(ofSize: 13.5, weight: .regular)
-
-            textView.textContainerInset = flavor.isMonospaced
-                ? NSSize(width: 12, height: 10)
-                : NSSize(width: 4, height: 6)
-
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: font,
-                .foregroundColor: NSColor.labelColor,
-                .paragraphStyle: paragraph,
-            ]
-            textView.textStorage?.setAttributedString(
-                NSAttributedString(string: record.textContent ?? "", attributes: attrs)
-            )
             textScrollView.contentView.scroll(to: .zero)
             textScrollView.reflectScrolledClipView(textScrollView.contentView)
         }
@@ -1059,6 +1091,8 @@ final class ClipboardPreviewPaneView: NSView {
         filePreviewContainer.isHidden = true
         contextualActionPill.isHidden = true
         contextualActionHandler = nil
+        activeCodeSourceText = nil
+        activeCodeLanguageBadge = nil
     }
 
     func showEmpty(message: String) {
@@ -1085,6 +1119,8 @@ final class ClipboardPreviewPaneView: NSView {
         previewImageView.image = nil
         filePreviewImageView.image = nil
         colorHeroSwatch.parsedColor = nil
+        activeCodeSourceText = nil
+        activeCodeLanguageBadge = nil
         textView.string = ""
         ocrTextView.string = ""
         urlFullStringTextView.string = ""
@@ -1111,6 +1147,32 @@ final class ClipboardPreviewPaneView: NSView {
 }
 
 // MARK: - Helper Subviews for Preview Cards
+
+/// Ensures manual text selection & Cmd+C inside the code preview strips soft-wrap `\u{200B}` markers
+/// and leading line-number gutter tabs cleanly.
+private final class ClipboardCodeSafeTextView: NSTextView {
+    override func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool {
+        let range = selectedRange()
+        guard range.length > 0, let nsStr = string as NSString?, NSMaxRange(range) <= nsStr.length else {
+            return super.writeSelection(to: pboard, types: types)
+        }
+        var raw = nsStr.substring(with: range).replacingOccurrences(of: "\u{200B}", with: "")
+        raw = raw
+            .components(separatedBy: "\n")
+            .map { line in
+                if let tabIdx = line.firstIndex(of: "\t") {
+                    let prefix = line[..<tabIdx].trimmingCharacters(in: .whitespaces)
+                    if !prefix.isEmpty && prefix.allSatisfy(\.isNumber) {
+                        return String(line[line.index(after: tabIdx)...])
+                    }
+                }
+                return line
+            }
+            .joined(separator: "\n")
+        pboard.clearContents()
+        return pboard.setString(raw, forType: .string)
+    }
+}
 
 private final class ClipboardFlippedStackDocumentView: NSView {
     override var isFlipped: Bool { true }

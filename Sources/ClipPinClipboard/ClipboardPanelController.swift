@@ -12,16 +12,17 @@ public final class ClipboardPanelController: NSObject {
     }
 
     private static let collapsedWidth: CGFloat = 440
-    private static let expandedWidth: CGFloat = 908
-    private static let minCollapsedHeight: CGFloat = 204
+    private static let expandedWidth: CGFloat = 920
+    private static let minCollapsedHeight: CGFloat = 188
     private static let minExpandedHeight: CGFloat = 472
     private static let defaultMaxPanelHeight: CGFloat = 588
-    private static let topChromeHeight: CGFloat = 78
+    private static let topChromeHeight: CGFloat = 77
     private static let footerChromeHeight: CGFloat = 26
     private static let listVerticalPadding: CGFloat = 10
     private static let screenEdgeMargin: CGFloat = 14
 
     private var panel: ClipboardFloatingPanel?
+    private var rightPaneBottomConstraint: NSLayoutConstraint?
     private var searchBarView: ClipboardSearchBarView?
     private var filterBarView: ClipboardFilterBarView?
     private var previewToggleButton: ClipboardIconButton?
@@ -106,6 +107,7 @@ public final class ClipboardPanelController: NSObject {
         tableView?.resetHoverState()
         previewToggleButton?.isActiveAccent = previewExpanded
         previewPane?.isHidden = !previewExpanded
+        rightPaneBottomConstraint?.isActive = previewExpanded
 
         reloadRecords(keepingSelectionIndex: 0, adjustWindowHeight: false)
         positionPanelOnActiveScreen(panel)
@@ -168,6 +170,22 @@ public final class ClipboardPanelController: NSObject {
         classificationCache.removeAll(keepingCapacity: true)
         let previousSelectedID = selectedRecord?.id
         reloadRecords(keepingSelectionID: previousSelectedID, adjustWindowHeight: true)
+    }
+
+    public func selectRow(_ row: Int) {
+        guard row >= 0, row < records.count, let tableView else { return }
+        tableView.suppressHoverUntilMouseMoves()
+        if tableView.selectedRow != row {
+            tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        }
+        tableView.scrollRowToVisible(row)
+        tableView.enumerateAvailableRowViews { rowView, index in
+            if let cell = rowView.view(atColumn: 0) as? ClipboardRowCellView {
+                cell.applySelectionStyle(index == row)
+            }
+        }
+        refreshPreviewPane()
+        panel?.contentView?.layoutSubtreeIfNeeded()
     }
 
     // MARK: - Panel Construction
@@ -316,6 +334,10 @@ public final class ClipboardPanelController: NSObject {
         toast.translatesAutoresizingMaskIntoConstraints = false
         vibrancy.addSubview(toast)
 
+        let previewBottom = rightPane.bottomAnchor.constraint(equalTo: footerBar.topAnchor)
+        previewBottom.isActive = previewExpanded
+        rightPaneBottomConstraint = previewBottom
+
         NSLayoutConstraint.activate([
             footerBar.leadingAnchor.constraint(equalTo: vibrancy.leadingAnchor),
             footerBar.trailingAnchor.constraint(equalTo: vibrancy.trailingAnchor),
@@ -352,7 +374,6 @@ public final class ClipboardPanelController: NSObject {
             rightPane.leadingAnchor.constraint(equalTo: leftPane.trailingAnchor),
             rightPane.widthAnchor.constraint(equalToConstant: Self.expandedWidth - Self.collapsedWidth),
             rightPane.topAnchor.constraint(equalTo: vibrancy.topAnchor),
-            rightPane.bottomAnchor.constraint(equalTo: footerBar.topAnchor),
 
             toast.centerXAnchor.constraint(equalTo: vibrancy.centerXAnchor),
             toast.bottomAnchor.constraint(equalTo: footerBar.topAnchor, constant: -10),
@@ -389,6 +410,14 @@ public final class ClipboardPanelController: NSObject {
         let fixedChrome = Self.topChromeHeight + Self.listVerticalPadding + Self.footerChromeHeight
         if records.isEmpty {
             return minHeight
+        }
+
+        if let tableView, tableView.numberOfRows == records.count {
+            let lastRowMaxY = ceil(tableView.rect(ofRow: records.count - 1).maxY)
+            if lastRowMaxY > 0 {
+                let exactNatural = fixedChrome + lastRowMaxY
+                return round(max(minHeight, min(exactNatural, maxHeight)))
+            }
         }
 
         var rowsHeight: CGFloat = 0
@@ -503,6 +532,7 @@ public final class ClipboardPanelController: NSObject {
     private func updatePreviewPaneVisibility(animated: Bool) {
         previewToggleButton?.isActiveAccent = previewExpanded
         previewPane?.isHidden = !previewExpanded
+        rightPaneBottomConstraint?.isActive = previewExpanded
         updatePanelFrame(animated: animated)
     }
 

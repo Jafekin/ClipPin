@@ -62,6 +62,7 @@ final class ClipboardVibrancyRootView: NSVisualEffectView {
         material = .hudWindow
         blendingMode = .behindWindow
         state = .active
+        maskImage = Self.makeContinuousRoundedMaskImage(cornerRadius: 13.5)
         wantsLayer = true
         layer?.cornerRadius = 13.5
         layer?.cornerCurve = .continuous
@@ -78,6 +79,21 @@ final class ClipboardVibrancyRootView: NSVisualEffectView {
         layer?.addSublayer(innerRimLayer)
 
         updateAppearanceColors()
+    }
+
+    private static func makeContinuousRoundedMaskImage(cornerRadius: CGFloat) -> NSImage {
+        let cap = ceil(cornerRadius) + 2
+        let side = cap * 2 + 4
+        let size = NSSize(width: side, height: side)
+        let img = NSImage(size: size, flipped: false) { rect in
+            NSColor.black.setFill()
+            let path = NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius)
+            path.fill()
+            return true
+        }
+        img.capInsets = NSEdgeInsets(top: cap, left: cap, bottom: cap, right: cap)
+        img.resizingMode = .stretch
+        return img
     }
 
     required init?(coder: NSCoder) {
@@ -399,10 +415,18 @@ final class ClipboardActionPillButton: NSView {
 
 // MARK: - Search Input Container
 
+private final class ClipboardPassthroughLabel: NSTextField {
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+}
+
 final class ClipboardSearchBarView: NSView {
     let textField = NSTextField()
+    private let placeholderLabel = ClipboardPassthroughLabel(labelWithString: "搜索文本、应用或图中文字…")
     private let iconView = NSImageView()
     private let clearButton = NSButton()
+    private var editorTextObserver: NSObjectProtocol?
     var onClear: (() -> Void)?
 
     override init(frame frameRect: NSRect) {
@@ -416,11 +440,15 @@ final class ClipboardSearchBarView: NSView {
         let symbolConfig = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)
         iconView.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: "搜索")?
             .withSymbolConfiguration(symbolConfig)
-        iconView.contentTintColor = .secondaryLabelColor
         iconView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(iconView)
 
-        textField.placeholderString = "搜索文本、应用或图中文字…"
+        placeholderLabel.font = NSFont.systemFont(ofSize: 13.5, weight: .regular)
+        placeholderLabel.lineBreakMode = .byTruncatingTail
+        placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(placeholderLabel)
+
+        textField.placeholderString = nil
         textField.isBordered = false
         textField.drawsBackground = false
         textField.focusRingType = .none
@@ -453,12 +481,36 @@ final class ClipboardSearchBarView: NSView {
             textField.trailingAnchor.constraint(equalTo: clearButton.leadingAnchor, constant: -4),
             textField.centerYAnchor.constraint(equalTo: centerYAnchor),
 
+            placeholderLabel.leadingAnchor.constraint(equalTo: textField.leadingAnchor, constant: 2),
+            placeholderLabel.trailingAnchor.constraint(equalTo: textField.trailingAnchor),
+            placeholderLabel.centerYAnchor.constraint(equalTo: textField.centerYAnchor),
+
             clearButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
             clearButton.centerYAnchor.constraint(equalTo: centerYAnchor),
             clearButton.widthAnchor.constraint(equalToConstant: 16),
             clearButton.heightAnchor.constraint(equalToConstant: 16),
         ])
+
+        editorTextObserver = NotificationCenter.default.addObserver(
+            forName: NSText.didChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let self,
+                  let editor = note.object as? NSTextView,
+                  editor === self.textField.currentEditor() else {
+                return
+            }
+            self.updateClearVisibility()
+        }
+
         updateColors()
+    }
+
+    deinit {
+        if let observer = editorTextObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
     }
 
     required init?(coder: NSCoder) {
@@ -466,6 +518,14 @@ final class ClipboardSearchBarView: NSView {
     }
 
     func updateClearVisibility() {
+        let editorHasContent: Bool
+        if let editor = textField.currentEditor() as? NSTextView {
+            editorHasContent = !editor.string.isEmpty || editor.hasMarkedText()
+        } else {
+            editorHasContent = false
+        }
+        let hasAnyText = !textField.stringValue.isEmpty || editorHasContent
+        placeholderLabel.isHidden = hasAnyText
         clearButton.isHidden = textField.stringValue.isEmpty
     }
 
@@ -480,9 +540,15 @@ final class ClipboardSearchBarView: NSView {
 
     private func updateColors() {
         performWithEffectiveAppearance { isDark in
+            let placeholderColor = isDark
+                ? NSColor(srgbRed: 0.88, green: 0.90, blue: 0.95, alpha: 0.58)
+                : NSColor(srgbRed: 0.20, green: 0.23, blue: 0.28, alpha: 0.56)
+            placeholderLabel.textColor = placeholderColor
+            iconView.contentTintColor = placeholderColor
+
             if isDark {
-                layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
-                layer?.borderColor = NSColor.white.withAlphaComponent(0.11).cgColor
+                layer?.backgroundColor = NSColor.white.withAlphaComponent(0.085).cgColor
+                layer?.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
             } else {
                 layer?.backgroundColor = NSColor.black.withAlphaComponent(0.048).cgColor
                 layer?.borderColor = NSColor.black.withAlphaComponent(0.075).cgColor
@@ -980,6 +1046,7 @@ final class ClipboardRowCellView: NSTableCellView {
     // Trailing origin & shortcut cluster
     private let trailingClusterStack = NSStackView()
     private let pinIconView = NSImageView()
+    private let sourceAppIconPlate = NSView()
     private let sourceAppIconView = NSImageView()
     private let shortcutLabel = NSTextField(labelWithString: "")
 
@@ -987,6 +1054,7 @@ final class ClipboardRowCellView: NSTableCellView {
     private var thumbHeightConstraint: NSLayoutConstraint!
 
     private var isRowSelected = false
+    private var currentShortcutText: String = ""
     private var currentSemantic: ClipboardSemanticContent = .text(flavor: .prose, charCount: 0, lineCount: 1)
     private var leadingIconIsTemplate = true
     private var leadingIconUsesAccentWhenUnselected = false
@@ -1002,15 +1070,22 @@ final class ClipboardRowCellView: NSTableCellView {
     }
 
     private func setupViews() {
-        // 1. Trailing cluster: [pin.fill] [16x16 App Icon] [⇧⌘1]
+        // 1. Trailing cluster: [pin.fill] [18x18 Plate -> 16x16 App Icon] [⇧⌘1]
         let pinConfig = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)
         pinIconView.image = NSImage(systemSymbolName: "pin.fill", accessibilityDescription: "已固定")?
             .withSymbolConfiguration(pinConfig)
         pinIconView.imageScaling = .scaleProportionallyDown
         pinIconView.translatesAutoresizingMaskIntoConstraints = false
 
+        sourceAppIconPlate.wantsLayer = true
+        sourceAppIconPlate.layer?.cornerRadius = 4.5
+        sourceAppIconPlate.layer?.cornerCurve = .continuous
+        sourceAppIconPlate.layer?.masksToBounds = true
+        sourceAppIconPlate.translatesAutoresizingMaskIntoConstraints = false
+
         sourceAppIconView.imageScaling = .scaleProportionallyUpOrDown
         sourceAppIconView.translatesAutoresizingMaskIntoConstraints = false
+        sourceAppIconPlate.addSubview(sourceAppIconView)
 
         shortcutLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
         shortcutLabel.alignment = .right
@@ -1023,7 +1098,7 @@ final class ClipboardRowCellView: NSTableCellView {
         trailingClusterStack.alignment = .centerY
         trailingClusterStack.spacing = 6
         trailingClusterStack.addArrangedSubview(pinIconView)
-        trailingClusterStack.addArrangedSubview(sourceAppIconView)
+        trailingClusterStack.addArrangedSubview(sourceAppIconPlate)
         trailingClusterStack.addArrangedSubview(shortcutLabel)
         trailingClusterStack.setContentHuggingPriority(.required, for: .horizontal)
         trailingClusterStack.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -1112,6 +1187,11 @@ final class ClipboardRowCellView: NSTableCellView {
             pinIconView.widthAnchor.constraint(equalToConstant: 11),
             pinIconView.heightAnchor.constraint(equalToConstant: 11),
 
+            sourceAppIconPlate.widthAnchor.constraint(equalToConstant: 18),
+            sourceAppIconPlate.heightAnchor.constraint(equalToConstant: 18),
+
+            sourceAppIconView.centerXAnchor.constraint(equalTo: sourceAppIconPlate.centerXAnchor),
+            sourceAppIconView.centerYAnchor.constraint(equalTo: sourceAppIconPlate.centerYAnchor),
             sourceAppIconView.widthAnchor.constraint(equalToConstant: 16),
             sourceAppIconView.heightAnchor.constraint(equalToConstant: 16),
 
@@ -1169,6 +1249,8 @@ final class ClipboardRowCellView: NSTableCellView {
         inlineSubtitlePill.stringValue = ""
         imageTitleLabel.stringValue = ""
         imageMetaLabel.stringValue = ""
+        currentShortcutText = ""
+        shortcutLabel.stringValue = ""
         pinIconView.isHidden = true
     }
 
@@ -1189,9 +1271,10 @@ final class ClipboardRowCellView: NSTableCellView {
         sourceAppIconIsTemplate = sourceAppIcon.isTemplate
 
         if let badge = ClipboardFormatting.shortcutLabel(forRow: rowIndex) {
-            shortcutLabel.stringValue = badge
+            currentShortcutText = badge
             shortcutLabel.isHidden = false
         } else {
+            currentShortcutText = ""
             shortcutLabel.stringValue = ""
             shortcutLabel.isHidden = true
         }
@@ -1320,12 +1403,25 @@ final class ClipboardRowCellView: NSTableCellView {
         colorSwatchView.isOnSelectedRow = selected
 
         performWithEffectiveAppearance { isDark in
+            let shortcutColor: NSColor = selected
+                ? NSColor.white.withAlphaComponent(0.88)
+                : .tertiaryLabelColor
+            if !currentShortcutText.isEmpty {
+                shortcutLabel.attributedStringValue = NSAttributedString(
+                    string: currentShortcutText,
+                    attributes: [
+                        .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .regular),
+                        .foregroundColor: shortcutColor,
+                        .kern: 0.65,
+                    ]
+                )
+            }
+
             if selected {
                 titleLabel.textColor = .white
                 inlineSubtitlePill.textColor = NSColor.white.withAlphaComponent(0.78)
                 imageTitleLabel.textColor = .white
                 imageMetaLabel.textColor = NSColor.white.withAlphaComponent(0.80)
-                shortcutLabel.textColor = NSColor.white.withAlphaComponent(0.86)
                 pinIconView.contentTintColor = NSColor.white.withAlphaComponent(0.96)
 
                 if leadingIconIsTemplate {
@@ -1336,8 +1432,13 @@ final class ClipboardRowCellView: NSTableCellView {
 
                 if sourceAppIconIsTemplate {
                     sourceAppIconView.contentTintColor = NSColor.white.withAlphaComponent(0.90)
+                    sourceAppIconPlate.layer?.backgroundColor = NSColor.clear.cgColor
+                    sourceAppIconPlate.layer?.borderWidth = 0
                 } else {
                     sourceAppIconView.contentTintColor = nil
+                    sourceAppIconPlate.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.24).cgColor
+                    sourceAppIconPlate.layer?.borderWidth = 0.5
+                    sourceAppIconPlate.layer?.borderColor = NSColor.white.withAlphaComponent(0.38).cgColor
                 }
 
                 thumbnailContainer.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.14).cgColor
@@ -1347,7 +1448,6 @@ final class ClipboardRowCellView: NSTableCellView {
                 inlineSubtitlePill.textColor = .secondaryLabelColor
                 imageTitleLabel.textColor = .labelColor
                 imageMetaLabel.textColor = .secondaryLabelColor
-                shortcutLabel.textColor = .tertiaryLabelColor
                 pinIconView.contentTintColor = .controlAccentColor
 
                 if leadingIconIsTemplate {
@@ -1363,6 +1463,9 @@ final class ClipboardRowCellView: NSTableCellView {
                 } else {
                     sourceAppIconView.contentTintColor = nil
                 }
+                sourceAppIconPlate.layer?.backgroundColor = NSColor.clear.cgColor
+                sourceAppIconPlate.layer?.borderWidth = 0
+                sourceAppIconPlate.layer?.borderColor = nil
 
                 thumbnailContainer.layer?.backgroundColor = (
                     isDark
@@ -1473,11 +1576,13 @@ final class ClipboardFooterBarView: NSView {
 }
 
 private final class ClipboardFooterHintItemView: NSView {
+    private let keysText: String
     private let keycapBox = NSView()
     private let keycapLabel = NSTextField(labelWithString: "")
     private let actionLabel = NSTextField(labelWithString: "")
 
     init(keys: String, title: String) {
+        self.keysText = keys
         super.init(frame: .zero)
 
         keycapBox.wantsLayer = true
@@ -1488,9 +1593,6 @@ private final class ClipboardFooterHintItemView: NSView {
         keycapBox.translatesAutoresizingMaskIntoConstraints = false
         addSubview(keycapBox)
 
-        keycapLabel.stringValue = keys
-        keycapLabel.font = NSFont.systemFont(ofSize: 9.5, weight: .medium)
-        keycapLabel.textColor = .secondaryLabelColor
         keycapLabel.alignment = .center
         keycapLabel.lineBreakMode = .byClipping
         keycapLabel.setContentHuggingPriority(.required, for: .horizontal)
@@ -1510,14 +1612,14 @@ private final class ClipboardFooterHintItemView: NSView {
         NSLayoutConstraint.activate([
             keycapBox.leadingAnchor.constraint(equalTo: leadingAnchor),
             keycapBox.centerYAnchor.constraint(equalTo: centerYAnchor),
-            keycapBox.heightAnchor.constraint(equalToConstant: 15),
-            keycapBox.widthAnchor.constraint(greaterThanOrEqualToConstant: 15),
+            keycapBox.heightAnchor.constraint(equalToConstant: 15.5),
+            keycapBox.widthAnchor.constraint(greaterThanOrEqualToConstant: 15.5),
 
-            keycapLabel.leadingAnchor.constraint(equalTo: keycapBox.leadingAnchor, constant: 4),
-            keycapLabel.trailingAnchor.constraint(equalTo: keycapBox.trailingAnchor, constant: -4),
+            keycapLabel.leadingAnchor.constraint(equalTo: keycapBox.leadingAnchor, constant: 4.5),
+            keycapLabel.trailingAnchor.constraint(equalTo: keycapBox.trailingAnchor, constant: -4.5),
             keycapLabel.centerYAnchor.constraint(equalTo: keycapBox.centerYAnchor),
 
-            actionLabel.leadingAnchor.constraint(equalTo: keycapBox.trailingAnchor, constant: 3),
+            actionLabel.leadingAnchor.constraint(equalTo: keycapBox.trailingAnchor, constant: 3.5),
             actionLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
             actionLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
             topAnchor.constraint(equalTo: keycapBox.topAnchor),
@@ -1538,6 +1640,15 @@ private final class ClipboardFooterHintItemView: NSView {
 
     private func updateAppearance() {
         performWithEffectiveAppearance { isDark in
+            let kernVal: CGFloat = keysText.count > 1 ? 0.8 : 0.0
+            keycapLabel.attributedStringValue = NSAttributedString(
+                string: keysText,
+                attributes: [
+                    .font: NSFont.systemFont(ofSize: 9.5, weight: .medium),
+                    .foregroundColor: NSColor.secondaryLabelColor,
+                    .kern: kernVal,
+                ]
+            )
             if isDark {
                 keycapBox.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.085).cgColor
                 keycapBox.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
