@@ -79,6 +79,8 @@ public final class AnnotationSessionController: NSObject {
     private var autoMosaicGeneration: Int = 0
     private var autoMosaicErrorText: String?
 
+    private static var activeColorPanelOwnerID: ObjectIdentifier?
+    private(set) var didOpenSharedColorPanel = false
     private weak var attachedColorPanel: NSColorPanel?
 
     // MARK: - Init / Deinit
@@ -120,13 +122,45 @@ public final class AnnotationSessionController: NSObject {
     deinit {
         annotationRenderer.clearCaches()
         autoMosaicBoxes.removeAll()
-        if let panel = attachedColorPanel {
+        detachSharedColorPanel(orderOut: true)
+    }
+
+    /// Detaches `NSColorPanel.shared` target/action if still bound to this session, restores `.floating`
+    /// window level, and calls `orderOut(nil)` when this session opened the shared color panel so an
+    /// orphaned color wheel never lingers on the desktop after screenshot or pin editing ends.
+    public func detachSharedColorPanel(orderOut: Bool = true) {
+        let wasOpenedByThisSession = didOpenSharedColorPanel
+        let panel = attachedColorPanel ?? ((wasOpenedByThisSession && NSColorPanel.sharedColorPanelExists) ? NSColorPanel.shared : nil)
+        didOpenSharedColorPanel = false
+        attachedColorPanel = nil
+
+        let myID = ObjectIdentifier(self)
+        let wasOwner = (Self.activeColorPanelOwnerID == myID)
+        if wasOwner {
+            Self.activeColorPanelOwnerID = nil
+        }
+        guard let panel else { return }
+
+        let currentTargetObj = Self.currentTarget(of: panel)
+        let targetMatchesSelf = (currentTargetObj === self) || (currentTargetObj == nil && wasOwner)
+        if targetMatchesSelf {
             panel.setTarget(nil)
             panel.setAction(nil)
-            if panel.level.rawValue > NSWindow.Level.floating.rawValue {
-                panel.level = .floating
+            if wasOpenedByThisSession {
+                if panel.level.rawValue > NSWindow.Level.floating.rawValue {
+                    panel.level = .floating
+                }
+                if orderOut {
+                    panel.orderOut(nil)
+                }
             }
         }
+    }
+
+    static func currentTarget(of panel: NSColorPanel) -> AnyObject? {
+        let sel = Selector(("target"))
+        guard panel.responds(to: sel) else { return nil }
+        return panel.perform(sel)?.takeUnretainedValue()
     }
 
     // MARK: - Public Methods (Contract)
@@ -163,6 +197,10 @@ public final class AnnotationSessionController: NSObject {
             _ = internalCanvasView.finishPolylineIfNeeded()
             return true
         }
+        if didOpenSharedColorPanel, let panel = attachedColorPanel, panel.isVisible {
+            detachSharedColorPanel(orderOut: true)
+            return true
+        }
         if selectedItemID != nil {
             selectedItemID = nil
             internalCanvasView.needsDisplay = true
@@ -172,6 +210,9 @@ public final class AnnotationSessionController: NSObject {
         if activeTool != .select {
             activeTool = .select
             return true
+        }
+        if didOpenSharedColorPanel {
+            detachSharedColorPanel(orderOut: true)
         }
         return false
     }
@@ -946,7 +987,9 @@ extension AnnotationSessionController: AnnotationToolbarDelegate {
         panel.collectionBehavior.insert(.fullScreenAuxiliary)
         panel.setTarget(self)
         panel.setAction(#selector(handleColorPanelColorChanged(_:)))
+        didOpenSharedColorPanel = true
         attachedColorPanel = panel
+        Self.activeColorPanelOwnerID = ObjectIdentifier(self)
         NSApp.activate()
         panel.makeKeyAndOrderFront(sender)
         panel.orderFrontRegardless()
@@ -954,5 +997,13 @@ extension AnnotationSessionController: AnnotationToolbarDelegate {
 
     func toolbarDidChangeLayout() {
         // Hosts can observe intrinsicContentSize or frame size changes as needed.
+    }
+
+    func toolbarWillInvokeTerminalOrModalAction() {
+        detachSharedColorPanel(orderOut: true)
+    }
+
+    func toolbarDidUnmountFromWindow() {
+        detachSharedColorPanel(orderOut: true)
     }
 }

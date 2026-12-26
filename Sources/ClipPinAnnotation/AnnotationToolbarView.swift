@@ -29,6 +29,8 @@ protocol AnnotationToolbarDelegate: AnyObject {
     func toolbarDidChangeWatermarkText(_ text: String)
     func toolbarDidRequestColorPanel(from sender: NSButton)
     func toolbarDidChangeLayout()
+    func toolbarWillInvokeTerminalOrModalAction()
+    func toolbarDidUnmountFromWindow()
 }
 
 // MARK: - Continuous Squircle & Optical Typography Helpers
@@ -1036,6 +1038,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
     private var redoButton: ToolbarIconButton?
     private var watermarkTextField: NSTextField?
     private var strokePresetsInFlight: [Double] = [2.0, 4.0, 7.0]
+    private var wasMountedInWindow = false
 
     private let primaryHeight: CGFloat = 42
     private let secondaryHeight: CGFloat = 36
@@ -1175,6 +1178,16 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
     override func layout() {
         super.layout()
         positionCapsulesWithinBounds()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            wasMountedInWindow = true
+        } else if wasMountedInWindow {
+            wasMountedInWindow = false
+            delegate?.toolbarDidUnmountFromWindow()
+        }
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -1820,12 +1833,30 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
 
     @objc private func handleUndo() { delegate?.toolbarDidClickUndo() }
     @objc private func handleRedo() { delegate?.toolbarDidClickRedo() }
-    @objc private func handleOCR() { delegate?.callbacks.onTriggerOCR?() }
-    @objc private func handleLongShot() { delegate?.callbacks.onTriggerLongShot?() }
-    @objc private func handleSave() { delegate?.callbacks.onSaveToFile?() }
-    @objc private func handlePin() { delegate?.callbacks.onPinToScreen?() }
-    @objc private func handleCancel() { delegate?.callbacks.onCancel?() }
-    @objc private func handleFinishCopy() { delegate?.callbacks.onFinishCopy?() }
+    @objc private func handleOCR() {
+        delegate?.toolbarWillInvokeTerminalOrModalAction()
+        delegate?.callbacks.onTriggerOCR?()
+    }
+    @objc private func handleLongShot() {
+        delegate?.toolbarWillInvokeTerminalOrModalAction()
+        delegate?.callbacks.onTriggerLongShot?()
+    }
+    @objc private func handleSave() {
+        delegate?.toolbarWillInvokeTerminalOrModalAction()
+        delegate?.callbacks.onSaveToFile?()
+    }
+    @objc private func handlePin() {
+        delegate?.toolbarWillInvokeTerminalOrModalAction()
+        delegate?.callbacks.onPinToScreen?()
+    }
+    @objc private func handleCancel() {
+        delegate?.toolbarWillInvokeTerminalOrModalAction()
+        delegate?.callbacks.onCancel?()
+    }
+    @objc private func handleFinishCopy() {
+        delegate?.toolbarWillInvokeTerminalOrModalAction()
+        delegate?.callbacks.onFinishCopy?()
+    }
     @objc private func handleFinishPolyline() { delegate?.toolbarDidClickFinishPolyline() }
     @objc private func handleAutoMosaicAll() { delegate?.toolbarDidClickAutoMosaicAll() }
     @objc private func handleDeleteSelected() { delegate?.toolbarDidClickDeleteSelected() }
