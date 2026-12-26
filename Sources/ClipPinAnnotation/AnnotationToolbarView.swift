@@ -1134,7 +1134,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
 
         var tooltip: String {
             switch self {
-            case .select: return "选择与移动 (V) · ⌥拖拽复制 · Tab 切换 · 方向键微移 · ⌘[/] 调层级 · ⌘D 复制 · ⌫ 删除"
+            case .select: return "选择与移动 (V) · ⌥拖拽复制 · ⌃拖拽关闭吸附 · Tab 切换 · 方向键微移 · ⌘[/] 调层级 · ⌘D 复制 · ⌫ 删除"
             case .shape: return "形状：矩形 (R) / 椭圆 (O) · 按住 ⇧ 正方/正圆"
             case .spotlight: return "聚光灯 / 高亮 (S)"
             case .arrow: return "箭头 / 直线 (A / L) · 折线 (⇧L) · 按住 ⇧ 45° 吸附"

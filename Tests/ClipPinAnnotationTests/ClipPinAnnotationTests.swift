@@ -1168,4 +1168,115 @@ struct ClipPinAnnotationTests {
             }
         }
     }
+
+    // MARK: - 9. Round 9: Keynote / CleanShot X Smart Magnetic Alignment Guides (4pt Snap, Control Bypass & Ephemeral Cleanup)
+
+    @Test("Smart magnetic alignment guides snap within 4pt to item edges/centers and canvas center, respect Control bypass, and clear on mouseUp")
+    func smartMagneticAlignmentGuidesSnapControlBypassAndCleanup() throws {
+        // 800 × 600 px @ 2x DPI -> imagePointSize = 400 × 300 pt
+        let base = makeTestImage(width: 800, height: 600, pattern: false)
+        let controller = AnnotationSessionController(baseImage: base, dpiScale: 2.0)
+        let canvas = try #require(controller.canvasView as? AnnotationCanvasView)
+        canvas.frame = CGRect(x: 0, y: 0, width: 400, height: 300)
+
+        // Reference item A: x = 40..120 (0.10..0.30, midX = 80 / 0.20), y = 30..90 (0.10..0.30, midY = 60 / 0.20)
+        let refItem = AnnotationItem(payload: .shape(
+            kind: .rectangle,
+            rect: NormalizedRect(x: 0.10, y: 0.10, width: 0.20, height: 0.20),
+            color: .red,
+            lineWidth: 3.0,
+            isFilled: true,
+            isRounded: true
+        ))
+        // Dragged item B: x = 260..320 (0.65..0.80, width = 60 / 0.15, midX = 290), y = 180..225 (0.60..0.75, height = 45 / 0.15, midY = 202.5)
+        let movingItem = AnnotationItem(payload: .shape(
+            kind: .rectangle,
+            rect: NormalizedRect(x: 0.65, y: 0.60, width: 0.15, height: 0.15),
+            color: .blue,
+            lineWidth: 3.0,
+            isFilled: true,
+            isRounded: true
+        ))
+        controller.canvasDidRequestCommitDocument(AnnotationDocument(items: [refItem, movingItem]))
+        controller.activeTool = .select
+
+        let startPt = NormalizedPoint(x: 0.70, y: 0.65)
+        canvas.beginSelectInteraction(at: startPt, optionHeld: false)
+        #expect(controller.selectedItemID == movingItem.id)
+        #expect(canvas.activeAlignmentGuides.isEmpty)
+
+        // 1. Outside 4pt threshold: drag left so movingItem.minX lands at 45.2pt (+5.2pt > 4pt from refItem.minX=40pt) -> NO snap!
+        // dx = (45.2 - 260) / 400 = -0.537 -> targetX = 0.70 - 0.537 = 0.163
+        // dy = +0.02 (+6pt -> minY = 186, midY = 208.5, maxY = 231 — far from 30/60/90/150)
+        canvas.updateActiveDrag(rawNormPt: NormalizedPoint(x: 0.163, y: 0.67), shiftHeld: false, controlHeld: false)
+        #expect(canvas.activeAlignmentGuides.isEmpty, "Expected no guides when > 4pt away from all targets")
+        if case let .shape(_, rUnsnapped, _, _, _, _) = controller.document.items[1].payload {
+            #expect(abs(rUnsnapped.x - 0.113) < 1e-5)
+        } else {
+            Issue.record("Expected shape payload")
+        }
+
+        // 2. Within 4pt of refItem left edge (minX = 40pt / 0.10) AND refItem vertical center (midY = 60pt / 0.20):
+        // Propose movingItem.minX = 42.8pt (+2.8pt <= 4pt -> dx = (42.8 - 260)/400 = -0.543 -> rawX = 0.157)
+        // Propose movingItem.midY = 57.0pt (-3.0pt <= 4pt -> proposed minY = 34.5 -> dy = (34.5 - 180)/300 = -0.485 -> rawY = 0.165)
+        let dualSnapDragPt = NormalizedPoint(x: 0.157, y: 0.165)
+        canvas.updateActiveDrag(rawNormPt: dualSnapDragPt, shiftHeld: false, controlHeld: false)
+        #expect(canvas.activeAlignmentGuides.count == 2, "Expected both vertical edge guide and horizontal item-center guide")
+        #expect(canvas.activeAlignmentGuides.contains { $0.axis == .vertical && abs($0.normalizedPosition - 0.10) < 1e-6 && $0.kind == .itemEdge })
+        #expect(canvas.activeAlignmentGuides.contains { $0.axis == .horizontal && abs($0.normalizedPosition - 0.20) < 1e-6 && $0.kind == .itemCenter })
+
+        if case let .shape(_, rSnapped, _, _, _, _) = controller.document.items[1].payload {
+            #expect(abs(rSnapped.x - 0.10) < 1e-6, "Expected exact minX snap to 0.10, got \(rSnapped.x)")
+            #expect(abs((rSnapped.y + rSnapped.height * 0.5) - 0.20) < 1e-6, "Expected exact midY snap to 0.20")
+        } else {
+            Issue.record("Expected snapped shape payload")
+        }
+
+        // 3. Holding Control (`⌃`) bypasses magnetic snapping immediately and hides ephemeral guides!
+        canvas.updateActiveDrag(rawNormPt: dualSnapDragPt, shiftHeld: false, controlHeld: true)
+        #expect(canvas.activeAlignmentGuides.isEmpty, "Expected Control modifier to bypass magnetic snapping and hide guides")
+        if case let .shape(_, rBypassed, _, _, _, _) = controller.document.items[1].payload {
+            #expect(abs(rBypassed.x - 0.107) < 1e-5, "Expected raw unsnapped minX=0.107 (42.8pt) while Control held, got \(rBypassed.x)")
+        }
+
+        // 4. Canvas Center `(0.5, 0.5)` bullseye snapping (canvas center = 200pt, 150pt):
+        // movingItem width=0.15 (half=0.075), height=0.15 (half=0.075) -> exact centered min=(0.425, 0.425)
+        // Propose min=(0.431, 0.418) -> mid=(202.4pt, 147.9pt), both within <= 2.4pt of (200pt, 150pt)
+        // dx = 0.431 - 0.65 = -0.219 -> rawX = 0.70 - 0.219 = 0.481
+        // dy = 0.418 - 0.60 = -0.182 -> rawY = 0.65 - 0.182 = 0.468
+        let centerDragPt = NormalizedPoint(x: 0.481, y: 0.468)
+        canvas.updateActiveDrag(rawNormPt: centerDragPt, shiftHeld: false, controlHeld: false)
+        #expect(canvas.activeAlignmentGuides.count == 2)
+        #expect(canvas.activeAlignmentGuides.contains { $0.axis == .vertical && abs($0.normalizedPosition - 0.50) < 1e-6 && $0.kind == .canvasCenter })
+        #expect(canvas.activeAlignmentGuides.contains { $0.axis == .horizontal && abs($0.normalizedPosition - 0.50) < 1e-6 && $0.kind == .canvasCenter })
+        if case let .shape(_, rCentered, _, _, _, _) = controller.document.items[1].payload {
+            #expect(abs((rCentered.x + rCentered.width * 0.5) - 0.50) < 1e-6)
+            #expect(abs((rCentered.y + rCentered.height * 0.5) - 0.50) < 1e-6)
+        }
+
+        // Verify ephemeral guide lines render on-screen via cacheDisplay while NEVER polluting renderCompositeCGImage()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = canvas
+        let repWhileSnapped = try #require(canvas.bitmapImageRepForCachingDisplay(in: canvas.bounds))
+        canvas.cacheDisplay(in: canvas.bounds, to: repWhileSnapped)
+
+        // 5. mouseUp (`endActiveDrag`) preserves snapped item coordinates while immediately clearing ephemeral guides!
+        canvas.endActiveDrag(rawNormPt: centerDragPt, shiftHeld: false, controlHeld: false)
+        #expect(canvas.activeAlignmentGuides.isEmpty, "Expected alignment guides to clear immediately on mouseUp")
+        if case let .shape(_, rCommitted, _, _, _, _) = controller.document.items[1].payload {
+            #expect(abs((rCommitted.x + rCommitted.width * 0.5) - 0.50) < 1e-6)
+            #expect(abs((rCommitted.y + rCommitted.height * 0.5) - 0.50) < 1e-6)
+        }
+
+        let repAfterRelease = try #require(canvas.bitmapImageRepForCachingDisplay(in: canvas.bounds))
+        canvas.cacheDisplay(in: canvas.bounds, to: repAfterRelease)
+        let cgDuring = try #require(repWhileSnapped.cgImage)
+        let cgAfter = try #require(repAfterRelease.cgImage)
+        #expect(changedPixelCount(between: cgDuring, and: cgAfter) > 40, "Expected visible dashed guide lines during drag to disappear after mouseUp")
+    }
 }

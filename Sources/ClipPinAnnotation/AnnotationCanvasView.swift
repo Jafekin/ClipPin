@@ -111,6 +111,8 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
     private var lastDragNormalizedPoint: NormalizedPoint?
     private var isShiftConstraintActive = false
     private var isOptionModifierActive = false
+    private var isControlBypassActive = false
+    private(set) var activeAlignmentGuides: [MagneticAlignmentGuide] = []
     private var hoveredAutoMosaicID: String?
     private var trackingArea: NSTrackingArea?
 
@@ -230,6 +232,8 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         }
         previewItem = nil
         freehandPoints = []
+        activeAlignmentGuides = []
+        isControlBypassActive = false
         dragMode = .none
         needsDisplay = true
     }
@@ -318,6 +322,14 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
             )
         }
 
+        if !activeAlignmentGuides.isEmpty {
+            delegate.renderer.drawAlignmentGuides(
+                activeAlignmentGuides,
+                in: ctx,
+                targetSize: targetSize
+            )
+        }
+
         if let selectedID = delegate.selectedItemID,
            selectedID != delegate.editingTextItemID,
            let item = delegate.document.items.first(where: { $0.id == selectedID }) {
@@ -337,6 +349,8 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         guard let delegate else { return }
         isShiftConstraintActive = event.modifierFlags.contains(.shift)
         isOptionModifierActive = event.modifierFlags.contains(.option)
+        isControlBypassActive = event.modifierFlags.contains(.control)
+        activeAlignmentGuides = []
 
         let viewPt = convert(event.locationInWindow, from: nil)
         let rawNormPt = NormalizedPoint(cgPoint: viewPt, in: bounds.size)
@@ -471,14 +485,20 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         guard delegate != nil else { return }
         isShiftConstraintActive = event.modifierFlags.contains(.shift)
         isOptionModifierActive = event.modifierFlags.contains(.option)
+        isControlBypassActive = event.modifierFlags.contains(.control)
         let viewPt = convert(event.locationInWindow, from: nil)
         let rawNormPt = NormalizedPoint(cgPoint: viewPt, in: bounds.size)
-        updateActiveDrag(rawNormPt: rawNormPt, shiftHeld: isShiftConstraintActive)
+        updateActiveDrag(
+            rawNormPt: rawNormPt,
+            shiftHeld: isShiftConstraintActive,
+            controlHeld: isControlBypassActive
+        )
     }
 
-    func updateActiveDrag(rawNormPt: NormalizedPoint, shiftHeld: Bool) {
+    func updateActiveDrag(rawNormPt: NormalizedPoint, shiftHeld: Bool, controlHeld: Bool = false) {
         guard let delegate else { return }
         isShiftConstraintActive = shiftHeld
+        isControlBypassActive = controlHeld
         let normPt = rawNormPt.clamped()
         let imgPt = normPt.cgPoint(in: delegate.imagePointSize)
         lastDragNormalizedPoint = shiftHeld ? rawNormPt : normPt
@@ -486,22 +506,49 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         switch dragMode {
         case .none:
             return
-        case let .movingItem(itemIndex, originalDoc, startNorm, _):
+        case let .movingItem(itemIndex, originalDoc, startNorm, prevMoved):
             guard originalDoc.items.indices.contains(itemIndex) else { return }
             var dx = normPt.x - startNorm.x
             var dy = normPt.y - startNorm.y
+            var allowSnapX = true
+            var allowSnapY = true
             if shiftHeld {
                 let pxDX = abs(dx) * Double(delegate.imagePointSize.width)
                 let pxDY = abs(dy) * Double(delegate.imagePointSize.height)
-                if pxDX >= pxDY { dy = 0 } else { dx = 0 }
+                if pxDX >= pxDY {
+                    dy = 0
+                    allowSnapY = false
+                } else {
+                    dx = 0
+                    allowSnapX = false
+                }
             }
             let distPts = hypot(
                 CGFloat(dx) * delegate.imagePointSize.width,
                 CGFloat(dy) * delegate.imagePointSize.height
             )
-            let moved = distPts >= 0.5
+            let moved = prevMoved || (distPts >= 0.5)
             var doc = originalDoc
-            doc.items[itemIndex] = AnnotationGeometry.moving(originalDoc.items[itemIndex], by: NormalizedPoint(x: dx, y: dy))
+            let originalItem = originalDoc.items[itemIndex]
+            let proposedDelta = NormalizedPoint(x: dx, y: dy)
+            if moved && !controlHeld {
+                let otherItems = originalDoc.items.enumerated().compactMap { $0.offset == itemIndex ? nil : $0.element }
+                let snap = AnnotationGeometry.magneticSnap(
+                    moving: originalItem,
+                    proposedDelta: proposedDelta,
+                    against: otherItems,
+                    imagePointSize: delegate.imagePointSize,
+                    thresholdPoints: effectiveSnapThresholdImagePoints(),
+                    includeCanvasCenter: true,
+                    snapX: allowSnapX,
+                    snapY: allowSnapY
+                )
+                doc.items[itemIndex] = snap.snappedItem
+                activeAlignmentGuides = snap.guides
+            } else {
+                doc.items[itemIndex] = AnnotationGeometry.moving(originalItem, by: proposedDelta)
+                activeAlignmentGuides = []
+            }
             delegate.canvasDidUpdateDocumentWithoutUndo(doc)
             dragMode = .movingItem(itemIndex: itemIndex, originalDoc: originalDoc, startNorm: startNorm, didMove: moved)
             NSCursor.closedHand.set()
@@ -520,6 +567,7 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
             )
             let moved = prevMoved || (distPts >= 1.0)
             var workingDoc = preDuplicateDoc
+            activeAlignmentGuides = []
             let movedClone = AnnotationGeometry.moving(cloneTemplate, by: NormalizedPoint(x: dx, y: dy))
             if workingDoc.items.indices.contains(cloneIndex) {
                 workingDoc.items[cloneIndex] = movedClone
@@ -600,12 +648,17 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         guard delegate != nil else { return }
         isShiftConstraintActive = event.modifierFlags.contains(.shift)
         isOptionModifierActive = event.modifierFlags.contains(.option)
+        isControlBypassActive = event.modifierFlags.contains(.control)
         let viewPt = convert(event.locationInWindow, from: nil)
         let rawNormPt = NormalizedPoint(cgPoint: viewPt, in: bounds.size)
-        endActiveDrag(rawNormPt: rawNormPt, shiftHeld: isShiftConstraintActive)
+        endActiveDrag(
+            rawNormPt: rawNormPt,
+            shiftHeld: isShiftConstraintActive,
+            controlHeld: isControlBypassActive
+        )
     }
 
-    func endActiveDrag(rawNormPt: NormalizedPoint, shiftHeld: Bool) {
+    func endActiveDrag(rawNormPt: NormalizedPoint, shiftHeld: Bool, controlHeld: Bool = false) {
         guard let delegate else { return }
         let normPt = rawNormPt.clamped()
 
@@ -613,6 +666,8 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
             dragMode = .none
             previewItem = nil
             freehandPoints = []
+            activeAlignmentGuides = []
+            isControlBypassActive = false
             lastDragNormalizedPoint = nil
             updateCursor(at: normPt)
             needsDisplay = true
@@ -706,18 +761,26 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         super.flagsChanged(with: event)
         let shiftNow = event.modifierFlags.contains(.shift)
         let optionNow = event.modifierFlags.contains(.option)
+        let controlNow = event.modifierFlags.contains(.control)
         if optionNow != isOptionModifierActive {
             isOptionModifierActive = optionNow
             if case .none = dragMode, let hoverPt = rawCursorNormalizedPoint {
                 updateCursor(at: hoverPt)
             }
         }
-        guard shiftNow != isShiftConstraintActive else { return }
+        let shiftChanged = (shiftNow != isShiftConstraintActive)
+        let controlChanged = (controlNow != isControlBypassActive)
+        guard shiftChanged || controlChanged else { return }
         isShiftConstraintActive = shiftNow
+        isControlBypassActive = controlNow
         guard let delegate else { return }
 
-        // Live-update active Shift-constrain preview immediately without waiting for mouse motion
+        // Live-update active Shift-constrain or Control-bypass preview immediately without waiting for mouse motion
         switch dragMode {
+        case .movingItem:
+            if let cur = lastDragNormalizedPoint {
+                updateActiveDrag(rawNormPt: cur, shiftHeld: shiftNow, controlHeld: controlNow)
+            }
         case let .creating(startNorm):
             if let cur = lastDragNormalizedPoint {
                 updateCreationPreview(from: startNorm, to: cur, shiftHeld: shiftNow)
@@ -1256,6 +1319,16 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
     private func currentUnitScale() -> CGFloat {
         guard let delegate else { return 1.0 }
         return max(0.1, bounds.width / max(delegate.imagePointSize.width, 1.0))
+    }
+
+    /// Converts a `4pt` on-screen snap radius into `imagePointSize` coordinates (defaulting to `4pt` when unmounted).
+    private func effectiveSnapThresholdImagePoints() -> CGFloat {
+        guard let delegate else { return 4.0 }
+        if bounds.width > 1.0 && delegate.imagePointSize.width > 1.0 {
+            let viewToImageScale = bounds.width / delegate.imagePointSize.width
+            return 4.0 / max(viewToImageScale, 0.25)
+        }
+        return 4.0
     }
 
     private func cursor(for handle: AnnotationHandleKind, isDragging: Bool) -> NSCursor {
