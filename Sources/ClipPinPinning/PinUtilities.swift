@@ -37,6 +37,170 @@ enum PinUtilities {
         "\(Int((value * 100).rounded()))%"
     }
 
+    // MARK: - Continuous Squircle & Capsule Mask Geometry
+
+    /// Generates an Apple G2-continuous rounded rectangle path matching `.continuous` cornerCurve,
+    /// degrading smoothly to circular arcs when the radius approaches capsule proportions.
+    static func continuousRoundedPath(in rect: CGRect, radius: CGFloat) -> CGPath {
+        let r = min(max(0, radius), min(rect.width, rect.height) * 0.5)
+        guard r > 0.5 else {
+            return CGPath(rect: rect, transform: nil)
+        }
+
+        let kLimit: CGFloat = 1.52866483
+        guard min(rect.width, rect.height) >= 2.0 * kLimit * r else {
+            return CGPath(roundedRect: rect, cornerWidth: r, cornerHeight: r, transform: nil)
+        }
+
+        let minX = rect.minX
+        let maxX = rect.maxX
+        let minY = rect.minY
+        let maxY = rect.maxY
+
+        let p  = kLimit * r
+        let c1 = 1.08849296 * r
+        let c2 = 0.86840694 * r
+        let p1 = 0.63149379 * r
+        let q1 = 0.07491139 * r
+        let c3 = 0.37282383 * r
+        let c4 = 0.16905956 * r
+
+        let path = CGMutablePath()
+
+        path.move(to: CGPoint(x: minX + p, y: minY))
+        path.addLine(to: CGPoint(x: maxX - p, y: minY))
+        path.addCurve(
+            to: CGPoint(x: maxX - p1, y: minY + q1),
+            control1: CGPoint(x: maxX - c1, y: minY),
+            control2: CGPoint(x: maxX - c2, y: minY)
+        )
+        path.addCurve(
+            to: CGPoint(x: maxX - q1, y: minY + p1),
+            control1: CGPoint(x: maxX - c3, y: minY + c4),
+            control2: CGPoint(x: maxX - c4, y: minY + c3)
+        )
+        path.addCurve(
+            to: CGPoint(x: maxX, y: minY + p),
+            control1: CGPoint(x: maxX, y: minY + c2),
+            control2: CGPoint(x: maxX, y: minY + c1)
+        )
+
+        path.addLine(to: CGPoint(x: maxX, y: maxY - p))
+        path.addCurve(
+            to: CGPoint(x: maxX - q1, y: maxY - p1),
+            control1: CGPoint(x: maxX, y: maxY - c1),
+            control2: CGPoint(x: maxX, y: maxY - c2)
+        )
+        path.addCurve(
+            to: CGPoint(x: maxX - p1, y: maxY - q1),
+            control1: CGPoint(x: maxX - c4, y: maxY - c3),
+            control2: CGPoint(x: maxX - c3, y: maxY - c4)
+        )
+        path.addCurve(
+            to: CGPoint(x: maxX - p, y: maxY),
+            control1: CGPoint(x: maxX - c2, y: maxY),
+            control2: CGPoint(x: maxX - c1, y: maxY)
+        )
+
+        path.addLine(to: CGPoint(x: minX + p, y: maxY))
+        path.addCurve(
+            to: CGPoint(x: minX + p1, y: maxY - q1),
+            control1: CGPoint(x: minX + c1, y: maxY),
+            control2: CGPoint(x: minX + c2, y: maxY)
+        )
+        path.addCurve(
+            to: CGPoint(x: minX + q1, y: maxY - p1),
+            control1: CGPoint(x: minX + c3, y: maxY - c4),
+            control2: CGPoint(x: minX + c4, y: maxY - c3)
+        )
+        path.addCurve(
+            to: CGPoint(x: minX, y: maxY - p),
+            control1: CGPoint(x: minX, y: maxY - c2),
+            control2: CGPoint(x: minX, y: maxY - c1)
+        )
+
+        path.addLine(to: CGPoint(x: minX, y: minY + p))
+        path.addCurve(
+            to: CGPoint(x: minX + q1, y: minY + p1),
+            control1: CGPoint(x: minX, y: minY + c1),
+            control2: CGPoint(x: minX, y: minY + c2)
+        )
+        path.addCurve(
+            to: CGPoint(x: minX + p1, y: minY + q1),
+            control1: CGPoint(x: minX + c4, y: minY + c3),
+            control2: CGPoint(x: minX + c3, y: minY + c4)
+        )
+        path.addCurve(
+            to: CGPoint(x: minX + p, y: minY),
+            control1: CGPoint(x: minX + c2, y: minY),
+            control2: CGPoint(x: minX + c1, y: minY)
+        )
+
+        path.closeSubpath()
+        return path
+    }
+
+    static func roundedPath(in rect: CGRect, radius: CGFloat, isCapsule: Bool = false) -> CGPath {
+        guard rect.width > 0.5, rect.height > 0.5 else {
+            return CGPath(rect: rect, transform: nil)
+        }
+        if isCapsule {
+            let r = min(max(0, radius), min(rect.width, rect.height) * 0.5)
+            return CGPath(roundedRect: rect, cornerWidth: r, cornerHeight: r, transform: nil)
+        }
+        return continuousRoundedPath(in: rect, radius: radius)
+    }
+
+    /// Generates a `@2x` crisp alpha-mask `NSImage` for `NSVisualEffectView.maskImage` so vibrant
+    /// backgrounds never leak rectangular corner triangles in `cacheDisplay(in:to:)` or WindowServer.
+    static func makeRoundedMaskImage(
+        size: NSSize,
+        radius: CGFloat,
+        isCapsule: Bool = false,
+        scale: CGFloat = 2.0
+    ) -> NSImage? {
+        guard size.width >= 2, size.height >= 2 else { return nil }
+        let safeScale = max(2.0, scale)
+        let pxW = max(2, Int((size.width * safeScale).rounded()))
+        let pxH = max(2, Int((size.height * safeScale).rounded()))
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pxW,
+            pixelsHigh: pxH,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .calibratedRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            return nil
+        }
+        rep.size = size
+
+        NSGraphicsContext.saveGraphicsState()
+        if let gCtx = NSGraphicsContext(bitmapImageRep: rep) {
+            NSGraphicsContext.current = gCtx
+            let cg = gCtx.cgContext
+            cg.clear(CGRect(origin: .zero, size: size))
+            let path = roundedPath(
+                in: CGRect(origin: .zero, size: size),
+                radius: radius,
+                isCapsule: isCapsule
+            )
+            cg.addPath(path)
+            cg.setFillColor(NSColor.black.cgColor)
+            cg.fillPath()
+        }
+        NSGraphicsContext.restoreGraphicsState()
+
+        let image = NSImage(size: size)
+        image.addRepresentation(rep)
+        image.isTemplate = true
+        return image
+    }
+
     static func activeScreen(containing point: CGPoint? = nil) -> NSScreen {
         let targetPoint = point ?? NSEvent.mouseLocation
         if let screen = NSScreen.screens.first(where: { NSMouseInRect(targetPoint, $0.frame, false) }) {
