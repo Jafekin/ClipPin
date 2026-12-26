@@ -1,7 +1,11 @@
 import AppKit
 
 let app = NSApplication.shared
-app.setActivationPolicy(.accessory)
+if CommandLine.arguments.contains("--snapshot-suite") {
+    app.setActivationPolicy(.regular)
+} else {
+    app.setActivationPolicy(.accessory)
+}
 
 let delegate = AppDelegate()
 app.delegate = delegate

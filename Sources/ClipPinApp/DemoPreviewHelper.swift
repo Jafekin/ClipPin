@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import ClipPinAnnotation
+import ClipPinCapture
 import ClipPinClipboard
 import ClipPinCore
 import ClipPinPinning
@@ -61,12 +62,24 @@ enum DemoPreviewHelper {
         outputDirectoryPath: String,
         settingsController: SettingsWindowController
     ) {
-        DispatchQueue.main.async {
+        // Show the initial Settings window immediately during launch, then let applicationDidFinishLaunching
+        // return completely to NSApp.run() before capturing so WindowServer grants full active key/main state.
+        settingsController.showWindow(tab: .about, animated: false)
+        if let win = settingsController.window {
+            centerWindowOnMainScreen(win)
+        }
+        NSApp.activate(ignoringOtherApps: true)
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
             let outputDir = URL(
                 fileURLWithPath: NSString(string: outputDirectoryPath).expandingTildeInPath,
                 isDirectory: true
             )
             try? FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
+
+            NSApp.setActivationPolicy(.regular)
+            NSApp.activate(ignoringOtherApps: true)
+            waitUntilAppActive(maxSeconds: 0.6)
 
             let demoRecords = buildRichDemoRecords()
             let canUseScreenCapture = CGPreflightScreenCaptureAccess()
@@ -206,6 +219,34 @@ enum DemoPreviewHelper {
                 }
             }
 
+            // 5. Capture Overlay, Magnifier, Window Snap, LongShot & OCR Showcases
+            autoreleasepool {
+                try? CaptureShowcaseRenderer.renderShowcasePNGs(into: outputDir)
+                let captureNames = [
+                    "capture_magnifier_hex.png",
+                    "capture_magnifier_rgb.png",
+                    "capture_toast_hud.png",
+                    "capture_window_snap.png",
+                    "capture_dragging_thirds.png",
+                    "capture_selection_editing.png",
+                    "capture_fullscreen_notch_safe.png",
+                    "capture_longshot_hud.png",
+                    "capture_ocr_popover.png",
+                    "capture_ocr_popover_dark.png"
+                ]
+                for name in captureNames {
+                    let fileURL = outputDir.appendingPathComponent(name)
+                    if FileManager.default.fileExists(atPath: fileURL.path) {
+                        generatedFiles.append(fileURL.path)
+                    }
+                }
+            }
+
+            // 6. Annotation Two-Tier Toolbar (Light & Dark) + Full Vector Primitives Showcase
+            autoreleasepool {
+                generatedFiles.append(contentsOf: renderAnnotationShowcasePNGs(into: outputDir))
+            }
+
             // Reset appearance before exit
             NSApp.appearance = nil
 
@@ -246,8 +287,14 @@ enum DemoPreviewHelper {
         NSApp.appearance = appearance
         window.appearance = appearance
         window.alphaValue = 1.0
-        NSApp.activate()
+        if window.sharingType == .none {
+            window.sharingType = .readOnly
+        }
+        NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+        if window.canBecomeMain {
+            window.makeMain()
+        }
         window.orderFrontRegardless()
 
         if let root = window.contentView?.superview ?? window.contentView {
@@ -257,14 +304,21 @@ enum DemoPreviewHelper {
         window.alphaValue = 1.0
         window.displayIfNeeded()
         window.display()
-        pumpRunLoop(seconds: 0.05)
+        pumpRunLoop(seconds: 0.06)
 
         try? FileManager.default.removeItem(at: destinationURL)
 
-        if preferScreenCapture && window.windowNumber > 0 {
+        let isTitledWindow = window.styleMask.contains(.titled)
+        let canCaptureWindowID = preferScreenCapture
+            && window.windowNumber > 0
+            && (isTitledWindow || isWindowOnScreenInWindowServer(window.windowNumber))
+
+        if canCaptureWindowID {
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
             proc.arguments = ["-x", "-o", "-l", "\(window.windowNumber)", destinationURL.path]
+            proc.standardOutput = Pipe()
+            proc.standardError = Pipe()
             do {
                 try proc.run()
                 proc.waitUntilExit()
@@ -284,6 +338,20 @@ enum DemoPreviewHelper {
             appearance: appearance,
             destinationURL: destinationURL
         )
+    }
+
+    private static func isWindowOnScreenInWindowServer(_ windowNumber: Int) -> Bool {
+        guard windowNumber > 0,
+              let infoList = CGWindowListCopyWindowInfo(
+                  [.optionIncludingWindow],
+                  CGWindowID(windowNumber)
+              ) as? [[String: Any]],
+              let info = infoList.first else {
+            return false
+        }
+        let isOnscreen = (info[kCGWindowIsOnscreen as String] as? Bool) ?? false
+        let sharing = (info[kCGWindowSharingState as String] as? Int) ?? 0
+        return isOnscreen && sharing != 0
     }
 
     private static func captureWindowViaBitmapFallback(
@@ -388,10 +456,32 @@ enum DemoPreviewHelper {
         })
     }
 
+    private static func waitUntilAppActive(maxSeconds: TimeInterval) {
+        let deadline = Date().addingTimeInterval(maxSeconds)
+        while Date() < deadline {
+            NSApp.activate(ignoringOtherApps: true)
+            pumpRunLoop(seconds: 0.04)
+            if NSApp.isActive {
+                pumpRunLoop(seconds: 0.06)
+                break
+            }
+        }
+    }
+
     private static func pumpRunLoop(seconds: TimeInterval) {
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline {
-            _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.015))
+            let sliceEnd = min(deadline, Date().addingTimeInterval(0.015))
+            while let event = NSApp.nextEvent(
+                matching: .any,
+                until: sliceEnd,
+                inMode: .default,
+                dequeue: true
+            ) {
+                NSApp.sendEvent(event)
+            }
+            NSApp.updateWindows()
+            _ = RunLoop.main.run(mode: .default, before: sliceEnd)
         }
     }
 
@@ -692,6 +782,253 @@ enum DemoPreviewHelper {
         ]
         ("RAM < 35 MB · 144 DPI" as NSString).draw(at: NSPoint(x: 36, y: 46), withAttributes: metricVal)
 
+        NSGraphicsContext.restoreGraphicsState()
+
+        return ctx.makeImage()
+    }
+
+    // MARK: - Annotation Toolbar & Vector Showcase Snapshots
+
+    private static func renderAnnotationShowcasePNGs(into outputDir: URL) -> [String] {
+        var written: [String] = []
+        let dpiScale: CGFloat = 2.0
+
+        // 1. Render full vector primitives showcase (`annotation_vectors_showcase.png`)
+        let canvasLogical = CGSize(width: 720, height: 420)
+        if let baseCG = renderVectorShowcaseBackdrop(logicalSize: canvasLogical, dpiScale: dpiScale) {
+            let showcaseDoc = AnnotationDocument(
+                items: [
+                    AnnotationItem(
+                        payload: .spotlight(
+                            mode: .cutoutDim,
+                            rect: NormalizedRect(x: 0.05, y: 0.09, width: 0.48, height: 0.56),
+                            color: .black,
+                            opacity: 0.42,
+                            isRounded: true
+                        )
+                    ),
+                    AnnotationItem(
+                        payload: .shape(
+                            kind: .rectangle,
+                            rect: NormalizedRect(x: 0.07, y: 0.13, width: 0.44, height: 0.48),
+                            color: .red,
+                            lineWidth: 3.0,
+                            isFilled: false,
+                            isRounded: true
+                        )
+                    ),
+                    AnnotationItem(
+                        payload: .arrow(
+                            start: NormalizedPoint(x: 0.69, y: 0.18),
+                            end: NormalizedPoint(x: 0.52, y: 0.34),
+                            color: .red,
+                            lineWidth: 4.0,
+                            hasArrowhead: true
+                        )
+                    ),
+                    AnnotationItem(
+                        payload: .arrow(
+                            start: NormalizedPoint(x: 0.69, y: 0.49),
+                            end: NormalizedPoint(x: 0.52, y: 0.42),
+                            color: .white,
+                            lineWidth: 4.0,
+                            hasArrowhead: true
+                        )
+                    ),
+                    AnnotationItem(
+                        payload: .serial(
+                            center: NormalizedPoint(x: 0.73, y: 0.15),
+                            number: 1,
+                            radiusPoints: 14.0,
+                            color: .red,
+                            isFilled: true
+                        )
+                    ),
+                    AnnotationItem(
+                        payload: .serial(
+                            center: NormalizedPoint(x: 0.80, y: 0.15),
+                            number: 12,
+                            radiusPoints: 14.0,
+                            color: .blue,
+                            isFilled: true
+                        )
+                    ),
+                    AnnotationItem(
+                        payload: .magnifier(
+                            sourceCenter: NormalizedPoint(x: 0.25, y: 0.36),
+                            sourceRadiusRatio: 0.11,
+                            lensCenter: NormalizedPoint(x: 0.78, y: 0.70),
+                            lensRadiusRatio: 0.20,
+                            zoom: 2.2,
+                            shape: .circle,
+                            borderColor: .blue,
+                            borderWidth: 2.8
+                        )
+                    ),
+                    AnnotationItem(
+                        payload: .text(
+                            origin: NormalizedPoint(x: 0.08, y: 0.78),
+                            text: "CleanShot / PixPin 矢量标注 · 中文输入零跳动",
+                            fontSize: 15.0,
+                            isBold: true,
+                            color: .yellow,
+                            hasPillBackground: true
+                        )
+                    )
+                ],
+                watermark: nil,
+                serialNextNumber: 13
+            )
+
+            let renderer = AnnotationRenderer()
+            let composite = renderer.renderCompositeCGImage(
+                baseImage: baseCG,
+                dpiScale: dpiScale,
+                document: showcaseDoc
+            )
+            let vectorURL = outputDir.appendingPathComponent("annotation_vectors_showcase.png")
+            if let pngData = ImageCodec.encodePNGData(from: composite, dpiScale: dpiScale),
+               (try? pngData.write(to: vectorURL, options: .atomic)) != nil {
+                written.append(vectorURL.path)
+            }
+
+            // 2. Render Two-Tier Floating Annotation Toolbar in Light & Dark
+            let session = AnnotationSessionController(
+                baseImage: baseCG,
+                dpiScale: dpiScale,
+                document: showcaseDoc,
+                showCaptureActions: true
+            )
+            session.activeTool = .arrow
+            let toolbarView = session.toolbarView
+            toolbarView.layoutSubtreeIfNeeded()
+            let tbSize = toolbarView.bounds.size.width > 20
+                ? toolbarView.bounds.size
+                : toolbarView.intrinsicContentSize
+
+            if tbSize.width > 20, tbSize.height > 20 {
+                let pad: CGFloat = 10
+                let hostSize = NSSize(width: tbSize.width + pad * 2, height: tbSize.height + pad * 2)
+                let hostWindow = NSPanel(
+                    contentRect: NSRect(origin: .zero, size: hostSize),
+                    styleMask: [.borderless],
+                    backing: .buffered,
+                    defer: false
+                )
+                hostWindow.isOpaque = false
+                hostWindow.backgroundColor = .clear
+                hostWindow.hasShadow = false
+                let hostView = NSView(frame: NSRect(origin: .zero, size: hostSize))
+                hostView.wantsLayer = true
+                toolbarView.frame = NSRect(x: pad, y: pad, width: tbSize.width, height: tbSize.height)
+                hostView.addSubview(toolbarView)
+                hostWindow.contentView = hostView
+                centerWindowOnMainScreen(hostWindow)
+                hostWindow.makeKeyAndOrderFront(nil)
+
+                for (suffix, appName) in [("light", NSAppearance.Name.aqua), ("dark", NSAppearance.Name.darkAqua)] {
+                    guard let appearance = NSAppearance(named: appName) else { continue }
+                    NSApp.appearance = appearance
+                    hostWindow.appearance = appearance
+                    hostView.appearance = appearance
+                    toolbarView.appearance = appearance
+                    invalidateViewHierarchy(hostView)
+                    pumpRunLoop(seconds: 0.08)
+
+                    let pxW = max(1, Int((hostSize.width * dpiScale).rounded()))
+                    let pxH = max(1, Int((hostSize.height * dpiScale).rounded()))
+                    guard let rep = NSBitmapImageRep(
+                        bitmapDataPlanes: nil,
+                        pixelsWide: pxW,
+                        pixelsHigh: pxH,
+                        bitsPerSample: 8,
+                        samplesPerPixel: 4,
+                        hasAlpha: true,
+                        isPlanar: false,
+                        colorSpaceName: .deviceRGB,
+                        bytesPerRow: 0,
+                        bitsPerPixel: 0
+                    ) else { continue }
+                    rep.size = hostSize
+
+                    appearance.performAsCurrentDrawingAppearance {
+                        hostView.cacheDisplay(in: hostView.bounds, to: rep)
+                    }
+
+                    let outURL = outputDir.appendingPathComponent("annotation_toolbar_\(suffix).png")
+                    if let cg = rep.cgImage,
+                       let data = ImageCodec.encodePNGData(from: cg, dpiScale: dpiScale),
+                       (try? data.write(to: outURL, options: .atomic)) != nil {
+                        written.append(outURL.path)
+                    }
+                }
+                hostWindow.orderOut(nil)
+            }
+        }
+        return written
+    }
+
+    private static func renderVectorShowcaseBackdrop(logicalSize: CGSize, dpiScale: CGFloat) -> CGImage? {
+        let pxW = Int(logicalSize.width * dpiScale)
+        let pxH = Int(logicalSize.height * dpiScale)
+        let cs = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: pxW,
+            height: pxH,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+        ctx.scaleBy(x: dpiScale, y: dpiScale)
+
+        let colors = [
+            CGColor(srgbRed: 0.11, green: 0.15, blue: 0.25, alpha: 1.0),
+            CGColor(srgbRed: 0.14, green: 0.22, blue: 0.34, alpha: 1.0)
+        ] as CFArray
+        if let grad = CGGradient(colorsSpace: cs, colors: colors, locations: [0.0, 1.0]) {
+            ctx.drawLinearGradient(
+                grad,
+                start: CGPoint(x: 0, y: logicalSize.height),
+                end: CGPoint(x: logicalSize.width, y: 0),
+                options: []
+            )
+        }
+
+        // Subtle grid lines and mock UI card inside spotlight zone so magnifier loupe clearly shows 2.2x zoom!
+        ctx.setStrokeColor(red: 1, green: 1, blue: 1, alpha: 0.06)
+        ctx.setLineWidth(1)
+        for x in stride(from: 24, to: logicalSize.width, by: 24) {
+            ctx.move(to: CGPoint(x: x, y: 0))
+            ctx.addLine(to: CGPoint(x: x, y: logicalSize.height))
+        }
+        for y in stride(from: 24, to: logicalSize.height, by: 24) {
+            ctx.move(to: CGPoint(x: 0, y: y))
+            ctx.addLine(to: CGPoint(x: logicalSize.width, y: y))
+        }
+        ctx.strokePath()
+
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+        let titleAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: 15, weight: .bold),
+            .foregroundColor: NSColor(srgbRed: 0.56, green: 0.84, blue: 1.0, alpha: 0.95)
+        ]
+        ("ScreenCaptureKit @2x" as NSString).draw(
+            at: NSPoint(x: 92, y: logicalSize.height - 152),
+            withAttributes: titleAttrs
+        )
+        let subAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 12.5, weight: .medium),
+            .foregroundColor: NSColor.white.withAlphaComponent(0.82)
+        ]
+        ("144 DPI · Vision OCR · SQLite WAL" as NSString).draw(
+            at: NSPoint(x: 92, y: logicalSize.height - 178),
+            withAttributes: subAttrs
+        )
         NSGraphicsContext.restoreGraphicsState()
 
         return ctx.makeImage()

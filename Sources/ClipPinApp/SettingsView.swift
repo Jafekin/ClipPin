@@ -315,7 +315,7 @@ final class SettingsViewModel: ObservableObject {
         if let window = hostWindow, window.isVisible {
             panel.beginSheetModal(for: window, completionHandler: handleSelection)
         } else {
-            NSApp.activate()
+            NSApp.activate(ignoringOtherApps: true)
             handleSelection(panel.runModal())
         }
     }
@@ -362,7 +362,7 @@ final class SettingsViewModel: ObservableObject {
         if let window = hostWindow, window.isVisible {
             panel.beginSheetModal(for: window, completionHandler: handleSelection)
         } else {
-            NSApp.activate()
+            NSApp.activate(ignoringOtherApps: true)
             handleSelection(panel.runModal())
         }
     }
@@ -643,7 +643,7 @@ private struct HotkeysSettingsTab: View {
                     viewModel.updateHotkey(newCombo, for: action)
                 }
             )
-            .frame(width: 152, height: 28)
+            .frame(width: 120, height: 28)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -718,12 +718,14 @@ private struct ClipboardStorageSettingsTab: View {
                         Slider(
                             value: Binding(
                                 get: { Double(min(1000, max(50, settings.maxHistoryItems))) },
-                                set: { settings.maxHistoryItems = Int($0.rounded() / 10) * 10 }
+                                set: { newValue in
+                                    let stepped = Int((newValue / 10.0).rounded()) * 10
+                                    settings.maxHistoryItems = min(1000, max(50, stepped))
+                                }
                             ),
-                            in: 50...1000,
-                            step: 10
+                            in: 50...1000
                         )
-                        .frame(width: 124)
+                        .frame(width: 132)
 
                         Text("\(settings.maxHistoryItems) 条")
                             .font(.system(size: 12, weight: .semibold).monospacedDigit())
@@ -795,22 +797,23 @@ private struct ClipboardStorageSettingsTab: View {
                                 }
                             }
                         }
+                        Divider()
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.15)) {
+                                viewModel.showManualBundleIDField.toggle()
+                            }
+                        } label: {
+                            Label(
+                                viewModel.showManualBundleIDField ? "隐藏手动输入 Bundle ID" : "手动输入 Bundle ID…",
+                                systemImage: "character.cursor.ibeam"
+                            )
+                        }
                     } label: {
                         Label("从运行中应用添加", systemImage: "macwindow.badge.plus")
                             .font(.system(size: 11.5, weight: .medium))
                     }
                     .controlSize(.small)
                     .fixedSize()
-
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.15)) {
-                            viewModel.showManualBundleIDField.toggle()
-                        }
-                    } label: {
-                        Text(viewModel.showManualBundleIDField ? "收起手动" : "手动 ID")
-                            .font(.system(size: 11.5))
-                    }
-                    .controlSize(.small)
                 }
 
                 VStack(spacing: 0) {
@@ -825,6 +828,12 @@ private struct ClipboardStorageSettingsTab: View {
                             }
                             .controlSize(.small)
                             .disabled(viewModel.newIgnoredBundleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            Button("收起") {
+                                withAnimation(.easeInOut(duration: 0.15)) {
+                                    viewModel.showManualBundleIDField = false
+                                }
+                            }
+                            .controlSize(.small)
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
@@ -1350,15 +1359,25 @@ private struct AboutSettingsTab: View {
                                 .foregroundStyle(Color.accentColor)
                         }
                         VStack(alignment: .leading, spacing: 1.5) {
-                            Text("本地数据库与图片缓存")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(.secondary)
+                            HStack(spacing: 6) {
+                                Text("本地数据库与缓存")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                if viewModel.isDemoPreview {
+                                    Text("只读预览")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(Color.accentColor)
+                                        .padding(.horizontal, 5.5)
+                                        .padding(.vertical, 1)
+                                        .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+                                }
+                            }
                             Text(
                                 viewModel.isDemoPreview
-                                    ? "隔离预览（未读写数据库）"
+                                    ? "0 KB"
                                     : viewModel.formattedBytes(viewModel.diskUsageBytes)
                             )
-                            .font(.system(size: viewModel.isDemoPreview ? 12.5 : 15, weight: .bold).monospacedDigit())
+                            .font(.system(size: 15, weight: .bold).monospacedDigit())
                         }
                         Spacer()
                     }
@@ -1377,7 +1396,7 @@ private struct AboutSettingsTab: View {
                     shortcutReferenceRow(
                         icon: "doc.on.clipboard",
                         domain: "剪贴板面板",
-                        summary: "↩ 粘贴  ·  ⌥↩ 纯文本  ·  ⌥D 贴桌面  ·  ⌥P 固定  ·  ⌘\\ 预览栏  ·  ⇧⌘1–9 速贴"
+                        summary: "↵ 粘贴  ·  ⌥↵ 纯文本  ·  ⌥D 贴图  ·  ⌥P 固定  ·  ⌘\\ 预览  ·  ⇧⌘1–9 速贴"
                     )
                     insetDivider
                     shortcutReferenceRow(
@@ -1476,9 +1495,53 @@ private func switchRow(title: String, subtitle: String, isOn: Binding<Bool>) -> 
         Spacer()
         Toggle("", isOn: isOn)
             .labelsHidden()
-            .toggleStyle(.switch)
-            .controlSize(.small)
+            .toggleStyle(MacOSSwitchToggleStyle())
     }
     .padding(.horizontal, 14)
     .padding(.vertical, 9.5)
+}
+
+private struct MacOSSwitchToggleStyle: ToggleStyle {
+    @Environment(\.colorScheme) private var colorScheme
+
+    func makeBody(configuration: Configuration) -> some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.14)) {
+                configuration.isOn.toggle()
+            }
+        } label: {
+            ZStack(alignment: configuration.isOn ? .trailing : .leading) {
+                Capsule(style: .continuous)
+                    .fill(
+                        configuration.isOn
+                            ? Color.accentColor
+                            : (colorScheme == .dark
+                                ? Color.white.opacity(0.18)
+                                : Color.black.opacity(0.12))
+                    )
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .stroke(
+                                configuration.isOn
+                                    ? Color.white.opacity(0.14)
+                                    : (colorScheme == .dark
+                                        ? Color.white.opacity(0.10)
+                                        : Color.black.opacity(0.08)),
+                                lineWidth: 0.5
+                            )
+                    )
+                    .frame(width: 32, height: 18.5)
+
+                Circle()
+                    .fill(Color.white)
+                    .shadow(color: .black.opacity(0.22), radius: 1.2, x: 0, y: 0.8)
+                    .frame(width: 15.5, height: 15.5)
+                    .padding(.horizontal, 1.5)
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityValue(configuration.isOn ? "已开启" : "已关闭")
+    }
 }
