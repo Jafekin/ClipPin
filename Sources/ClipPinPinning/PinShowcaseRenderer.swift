@@ -115,6 +115,50 @@ public enum PinShowcaseRenderer {
             ctrl.close(pushToClosedStack: false)
         }
 
+        // 7. PinOCRPopoverViewController — Sonoma/Sequoia Dynamic Height, 0px Flush Text & QR URL "打开" (Light & Dark)
+        do {
+            let demoBlocks = [
+                RecognizedTextBlock(
+                    text: "ClipPin @2x Retina 贴图离线 OCR",
+                    normalizedRect: CGRect(x: 0.06, y: 0.60, width: 0.62, height: 0.12)
+                ),
+                RecognizedTextBlock(
+                    text: "支持二维码链接一键打开与图中高亮框分段复制。",
+                    normalizedRect: CGRect(x: 0.06, y: 0.42, width: 0.78, height: 0.12)
+                )
+            ]
+            let demoOCR = OCRAnalysisResult(
+                blocks: demoBlocks,
+                qrPayloads: ["https://developer.apple.com/design/human-interface-guidelines/macos"],
+                fullText: "ClipPin @2x Retina 贴图离线 OCR\n支持二维码链接一键打开与图中高亮框分段复制。"
+            )
+            let vc = PinOCRPopoverViewController(
+                result: demoOCR,
+                onCopyText: { _ in },
+                onOpenURL: { _ in },
+                onClearHighlights: {},
+                onClose: {}
+            )
+            let popSize = vc.computedPopoverSize
+            let host = PinShowcasePopoverSurfaceView(frame: NSRect(origin: .zero, size: popSize))
+            let contentView = vc.view
+            contentView.frame = host.bounds
+            contentView.autoresizingMask = [.width, .height]
+            host.addSubview(contentView)
+
+            for theme in themes {
+                let url = outputDirectory.appendingPathComponent("pin_ocr_popover_\(theme.suffix).png")
+                try exportStandaloneViewPNG(
+                    host,
+                    cornerRadius: 13.0,
+                    appearanceName: theme.appearanceName,
+                    scale: dpiScale,
+                    to: url
+                )
+                exportedURLs.append(url)
+            }
+        }
+
         return exportedURLs
     }
 
@@ -178,6 +222,82 @@ public enum PinShowcaseRenderer {
         }
 
         if let data = rep.representation(using: .png, properties: [:]) {
+            try data.write(to: destinationURL, options: .atomic)
+        }
+    }
+
+    @MainActor
+    private static func exportStandaloneViewPNG(
+        _ view: NSView,
+        cornerRadius: CGFloat,
+        appearanceName: NSAppearance.Name,
+        scale: CGFloat,
+        to destinationURL: URL
+    ) throws {
+        guard let appearance = NSAppearance(named: appearanceName) else { return }
+        view.appearance = appearance
+        invalidateHierarchy(view)
+        view.layoutSubtreeIfNeeded()
+
+        let size = view.bounds.size
+        guard size.width >= 2, size.height >= 2 else { return }
+        let pxW = max(2, Int((size.width * scale).rounded()))
+        let pxH = max(2, Int((size.height * scale).rounded()))
+
+        guard let rawRep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pxW,
+            pixelsHigh: pxH,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .calibratedRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            return
+        }
+        rawRep.size = size
+
+        appearance.performAsCurrentDrawingAppearance {
+            view.cacheDisplay(in: view.bounds, to: rawRep)
+        }
+
+        if cornerRadius > 0, let rawCG = rawRep.cgImage {
+            let cs = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+            if let ctx = CGContext(
+                data: nil,
+                width: pxW,
+                height: pxH,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: cs,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) {
+                ctx.clear(CGRect(x: 0, y: 0, width: pxW, height: pxH))
+                ctx.saveGState()
+                ctx.scaleBy(x: scale, y: scale)
+                let clipPath = PinUtilities.continuousRoundedPath(
+                    in: CGRect(origin: .zero, size: size),
+                    radius: cornerRadius
+                )
+                ctx.addPath(clipPath)
+                ctx.clip()
+                ctx.draw(rawCG, in: CGRect(origin: .zero, size: size))
+                ctx.restoreGState()
+                if let maskedCG = ctx.makeImage() {
+                    let finalRep = NSBitmapImageRep(cgImage: maskedCG)
+                    finalRep.size = size
+                    if let data = finalRep.representation(using: .png, properties: [:]) {
+                        try data.write(to: destinationURL, options: .atomic)
+                        return
+                    }
+                }
+            }
+        }
+
+        if let data = rawRep.representation(using: .png, properties: [:]) {
             try data.write(to: destinationURL, options: .atomic)
         }
     }
@@ -308,5 +428,65 @@ public enum PinShowcaseRenderer {
         ]
         doc.serialNextNumber = 2
         return doc
+    }
+}
+
+private final class PinShowcasePopoverSurfaceView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 4, bounds.height > 4,
+              let ctx = NSGraphicsContext.current?.cgContext else {
+            return
+        }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let radius: CGFloat = 13.0
+            let fill = isDark
+                ? NSColor(srgbRed: 0.16, green: 0.17, blue: 0.20, alpha: 0.97)
+                : NSColor(srgbRed: 0.945, green: 0.948, blue: 0.962, alpha: 0.98)
+
+            ctx.saveGState()
+            let outerPath = PinUtilities.continuousRoundedPath(in: bounds, radius: radius)
+            ctx.addPath(outerPath)
+            ctx.clip()
+            ctx.setFillColor(fill.cgColor)
+            ctx.fill(bounds)
+
+            let outerStroke = PinUtilities.continuousRoundedPath(
+                in: bounds.insetBy(dx: 0.25, dy: 0.25),
+                radius: radius - 0.25
+            )
+            ctx.addPath(outerStroke)
+            ctx.setLineWidth(0.5)
+            ctx.setStrokeColor((isDark
+                ? NSColor.black.withAlphaComponent(0.55)
+                : NSColor.black.withAlphaComponent(0.16)).cgColor)
+            ctx.strokePath()
+
+            let innerStroke = PinUtilities.continuousRoundedPath(
+                in: bounds.insetBy(dx: 0.75, dy: 0.75),
+                radius: radius - 0.75
+            )
+            ctx.addPath(innerStroke)
+            ctx.setLineWidth(0.5)
+            ctx.setStrokeColor((isDark
+                ? NSColor.white.withAlphaComponent(0.16)
+                : NSColor.white.withAlphaComponent(0.75)).cgColor)
+            ctx.strokePath()
+            ctx.restoreGState()
+        }
     }
 }
