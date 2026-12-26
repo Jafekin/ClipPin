@@ -142,6 +142,14 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         }
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        if let container = textContainerView, let style = editingStyle {
+            styleTextEditorContainer(container, style: style, unitScale: currentUnitScale())
+        }
+        needsDisplay = true
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let existing = trackingArea {

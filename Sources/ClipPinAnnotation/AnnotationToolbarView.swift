@@ -79,6 +79,7 @@ enum ToolbarDrawing {
             ]
             let line = CTLineCreateWithAttributedString(NSAttributedString(string: "Aa", attributes: attrs))
             let ink = CTLineGetBoundsWithOptions(line, [.useGlyphPathBounds])
+            cg.textMatrix = .identity
             cg.textPosition = CGPoint(
                 x: rect.midX - ink.midX,
                 y: rect.midY - ink.midY
@@ -113,9 +114,120 @@ enum ToolbarDrawing {
         if isFlippedContext {
             ctx.scaleBy(x: 1, y: -1)
         }
+        ctx.textMatrix = .identity
         ctx.textPosition = CGPoint(x: -inkBounds.midX, y: -refBounds.midY)
         CTLineDraw(line, ctx)
         ctx.restoreGState()
+    }
+}
+
+/// Dynamic Light/Dark vertical hairline divider that resolves color at draw time (never freezing a stale `CGColor`).
+private final class ToolbarHairlineDividerView: NSView {
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let color = isDark
+            ? NSColor.white.withAlphaComponent(0.16)
+            : NSColor.black.withAlphaComponent(0.13)
+        ctx.setFillColor(color.cgColor)
+        ctx.fill(bounds)
+    }
+}
+
+/// Appearance-reactive rounded input slot for `.watermark` text editing, updating Light/Dark fill & border
+/// dynamically on `viewDidChangeEffectiveAppearance()` and optically centering its single-line `NSTextField`.
+final class WatermarkInputContainerView: NSView {
+    let textField: NSTextField
+
+    init(frame frameRect: NSRect, text: String, delegate: NSTextFieldDelegate?) {
+        let tf = NSTextField(frame: .zero)
+        self.textField = tf
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 6.5
+        layer?.cornerCurve = .continuous
+        layer?.borderWidth = 0.75
+
+        tf.isBordered = false
+        tf.drawsBackground = false
+        tf.focusRingType = .none
+        tf.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        tf.textColor = .labelColor
+        tf.lineBreakMode = .byTruncatingTail
+        tf.cell?.wraps = false
+        tf.cell?.isScrollable = true
+        tf.cell?.usesSingleLineMode = true
+        tf.placeholderString = "水印文字"
+        tf.setAccessibilityLabel("水印文字输入框")
+        tf.stringValue = text
+        tf.delegate = delegate
+        addSubview(tf)
+
+        layoutTextField()
+        updateAppearanceColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layout() {
+        super.layout()
+        layoutTextField()
+    }
+
+    private func layoutTextField() {
+        let fitH = ceil(textField.fittingSize.height)
+        let tfH = min(bounds.height, max(14.0, fitH))
+        let tfY = round((bounds.height - tfH) * 0.5)
+        textField.frame = CGRect(
+            x: 7.0,
+            y: tfY,
+            width: max(16.0, bounds.width - 14.0),
+            height: tfH
+        )
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateAppearanceColors()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearanceColors()
+    }
+
+    func updateAppearanceColors() {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            if isDark {
+                layer?.backgroundColor = NSColor.black.withAlphaComponent(0.32).cgColor
+                layer?.borderColor = NSColor.white.withAlphaComponent(0.20).cgColor
+            } else {
+                layer?.backgroundColor = NSColor.white.withAlphaComponent(0.90).cgColor
+                layer?.borderColor = NSColor.black.withAlphaComponent(0.15).cgColor
+            }
+        }
+        needsDisplay = true
     }
 }
 
@@ -416,11 +528,44 @@ final class ToolbarPillSegmentedControl: NSControl {
         trackingAreaRef = area
     }
 
+    private func computedSegmentRects() -> [CGRect] {
+        guard !items.isEmpty else { return [] }
+        let innerBounds = bounds.insetBy(dx: 2.0, dy: 2.0)
+        guard innerBounds.width > 4 else { return [] }
+
+        let measureFont = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+        let measuredWidths: [CGFloat] = items.map { title in
+            let line = CTLineCreateWithAttributedString(
+                NSAttributedString(string: title, attributes: [.font: measureFont])
+            )
+            let ink = CTLineGetBoundsWithOptions(line, [.useGlyphPathBounds])
+            return max(14.0, ceil(ink.width))
+        }
+        let totalTextW = measuredWidths.reduce(0, +)
+        let extraPerSeg = max(4.0, (innerBounds.width - totalTextW) / CGFloat(items.count))
+        let rawSegWidths = measuredWidths.map { $0 + extraPerSeg }
+        let rawTotal = max(1.0, rawSegWidths.reduce(0, +))
+        let scale = innerBounds.width / rawTotal
+
+        var rects: [CGRect] = []
+        var cursorX = innerBounds.minX
+        for i in items.indices {
+            let w = (i == items.count - 1)
+                ? max(1.0, innerBounds.maxX - cursorX)
+                : round(rawSegWidths[i] * scale)
+            rects.append(CGRect(x: cursorX, y: innerBounds.minY, width: w, height: innerBounds.height))
+            cursorX += w
+        }
+        return rects
+    }
+
     private func segmentIndex(at point: CGPoint) -> Int? {
         guard !items.isEmpty, bounds.contains(point) else { return nil }
-        let segW = bounds.width / CGFloat(items.count)
-        let idx = Int(point.x / max(segW, 1))
-        return min(max(idx, 0), items.count - 1)
+        let rects = computedSegmentRects()
+        for (i, r) in rects.enumerated() where point.x <= r.maxX || i == rects.count - 1 {
+            return i
+        }
+        return nil
     }
 
     override func mouseMoved(with event: NSEvent) {
@@ -473,13 +618,12 @@ final class ToolbarPillSegmentedControl: NSControl {
         ctx.strokePath()
 
         let count = items.count
-        let innerBounds = bounds.insetBy(dx: 2.0, dy: 2.0)
-        let segW = innerBounds.width / CGFloat(count)
+        let segRects = computedSegmentRects()
 
         // Subtle hairline divider only between two inactive segments
-        for i in 1..<count {
+        for i in 1..<count where segRects.indices.contains(i) {
             if i != selectedSegment && (i - 1) != selectedSegment {
-                let divX = round(innerBounds.minX + CGFloat(i) * segW) + 0.25
+                let divX = round(segRects[i].minX) + 0.25
                 ctx.setStrokeColor(NSColor.labelColor.withAlphaComponent(isDark ? 0.16 : 0.13).cgColor)
                 ctx.setLineWidth(0.5)
                 ctx.move(to: CGPoint(x: divX, y: bounds.minY + 6.5))
@@ -488,13 +632,8 @@ final class ToolbarPillSegmentedControl: NSControl {
             }
         }
 
-        for (i, title) in items.enumerated() {
-            let segRect = CGRect(
-                x: innerBounds.minX + CGFloat(i) * segW,
-                y: innerBounds.minY,
-                width: segW,
-                height: innerBounds.height
-            )
+        for (i, title) in items.enumerated() where segRects.indices.contains(i) {
+            let segRect = segRects[i]
             let isSelected = (i == selectedSegment)
             let isHovered = (i == hoveredSegment)
 
@@ -1038,6 +1177,23 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
         positionCapsulesWithinBounds()
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshAppearanceRecursively(in: self)
+    }
+
+    private func refreshAppearanceRecursively(in root: NSView) {
+        if let iconBtn = root as? ToolbarIconButton {
+            iconBtn.updateAppearance()
+        } else if let wmBox = root as? WatermarkInputContainerView {
+            wmBox.updateAppearanceColors()
+        }
+        root.needsDisplay = true
+        for child in root.subviews {
+            refreshAppearanceRecursively(in: child)
+        }
+    }
+
     func rebuildAll() {
         rebuildPrimaryBar()
         rebuildSecondaryBar()
@@ -1406,7 +1562,8 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
             slider.controlSize = .small
             slider.isContinuous = true
             slider.setAccessibilityLabel("\(label)调节滑块")
-            slider.frame = CGRect(x: x, y: (secondaryHeight - 16) * 0.5, width: width, height: 16)
+            let sliderH = Swift.max(18.0, ceil(slider.fittingSize.height))
+            slider.frame = CGRect(x: x, y: round((secondaryHeight - sliderH) * 0.5), width: width, height: sliderH)
             host.addSubview(slider)
             x += width + 6
         }
@@ -1550,35 +1707,17 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
             addSegment(items: ["文字", "水印"], selected: 1, width: 88, tooltip: "文字 (T) / 水印 (W)", action: #selector(handleTextSubtool(_:)))
             addSep()
             let isOn = delegate.document.watermark?.isEnabled ?? false
-            addToggle(title: isOn ? "已开" : "开启", isOn: isOn, width: 44, action: #selector(handleWatermarkToggle(_:)))
+            addToggle(title: isOn ? "已开" : "开启", isOn: isOn, width: 46, action: #selector(handleWatermarkToggle(_:)))
 
-            let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            let tfBox = NSView(frame: CGRect(x: x, y: (secondaryHeight - 24) * 0.5, width: 86, height: 24))
-            tfBox.wantsLayer = true
-            tfBox.layer?.cornerRadius = 6.5
-            tfBox.layer?.cornerCurve = .continuous
-            tfBox.layer?.backgroundColor = (isDark
-                ? NSColor.black.withAlphaComponent(0.28)
-                : NSColor.white.withAlphaComponent(0.75)).cgColor
-            tfBox.layer?.borderWidth = 0.75
-            tfBox.layer?.borderColor = (isDark
-                ? NSColor.white.withAlphaComponent(0.16)
-                : NSColor.black.withAlphaComponent(0.12)).cgColor
-
-            let tf = NSTextField(frame: CGRect(x: 6, y: 3, width: 74, height: 17))
-            tf.isBordered = false
-            tf.drawsBackground = false
-            tf.focusRingType = .none
-            tf.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-            tf.textColor = .labelColor
-            tf.placeholderString = "水印文字"
-            tf.setAccessibilityLabel("水印文字输入框")
-            tf.stringValue = delegate.document.watermark?.text ?? style.watermarkText
-            tf.delegate = self
-            tfBox.addSubview(tf)
+            let wmText = delegate.document.watermark?.text ?? style.watermarkText
+            let tfBox = WatermarkInputContainerView(
+                frame: CGRect(x: x, y: (secondaryHeight - 24) * 0.5, width: 92, height: 24),
+                text: wmText,
+                delegate: self
+            )
             host.addSubview(tfBox)
-            watermarkTextField = tf
-            x += 91
+            watermarkTextField = tfBox.textField
+            x += 98
 
             addSlider(label: "透明", value: delegate.document.watermark?.opacity ?? style.watermarkOpacity, min: 0.08, max: 0.75, width: 52, action: #selector(handleWatermarkOpacity(_:)))
             addSlider(label: "字号", value: delegate.document.watermark?.fontSize ?? style.watermarkFontSize, min: 12, max: 52, width: 50, action: #selector(handleWatermarkFontSize(_:)))
@@ -1601,10 +1740,10 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
 
         case .mosaicRect, .mosaicBrush, .autoMosaic:
             let subIdx: Int = (tool == .mosaicBrush) ? 1 : ((tool == .autoMosaic) ? 2 : 0)
-            addSegment(items: ["框选", "涂抹", "智能文字"], selected: subIdx, width: 144, tooltip: "马赛克框选 (X) / 涂抹 / 智能文字打码", action: #selector(handleMosaicSubtool(_:)))
+            addSegment(items: ["框选", "涂抹", "智能文字"], selected: subIdx, width: 162, tooltip: "马赛克框选 (X) / 涂抹 / 智能文字打码", action: #selector(handleMosaicSubtool(_:)))
             addSep()
-            addSegment(items: ["像素", "模糊"], selected: style.mosaicMode == .pixelate ? 0 : 1, width: 86, action: #selector(handleMosaicModeChange(_:)))
-            addSlider(label: "强度", value: style.mosaicStrength, min: 4, max: 40, width: 60, action: #selector(handleMosaicStrengthSlider(_:)))
+            addSegment(items: ["像素", "模糊"], selected: style.mosaicMode == .pixelate ? 0 : 1, width: 88, tooltip: "打码样式：像素化 / 高斯模糊", action: #selector(handleMosaicModeChange(_:)))
+            addSlider(label: "强度", value: style.mosaicStrength, min: 4, max: 40, width: 62, action: #selector(handleMosaicStrengthSlider(_:)))
             if tool == .mosaicBrush {
                 addStrokeDots(currentWidth: style.mosaicBrushWidth, presets: [14.0, 24.0, 38.0], dotDiameters: [5.5, 8.5, 12.0])
             } else if tool == .autoMosaic {
@@ -1621,7 +1760,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
                     title: "全部打码",
                     tooltip: "一键打码所有检测到的文字",
                     enabled: delegate.autoMosaicBoxCount > 0,
-                    width: 68,
+                    width: 72,
                     action: #selector(handleAutoMosaicAll)
                 )
             }
@@ -1667,10 +1806,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
     }
 
     private func makeDivider(x: CGFloat, height: CGFloat) -> NSView {
-        let v = NSView(frame: CGRect(x: x, y: 9, width: 0.75, height: height - 18))
-        v.wantsLayer = true
-        v.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.14).cgColor
-        return v
+        ToolbarHairlineDividerView(frame: CGRect(x: x, y: 9, width: 0.75, height: height - 18))
     }
 
     // MARK: - Actions

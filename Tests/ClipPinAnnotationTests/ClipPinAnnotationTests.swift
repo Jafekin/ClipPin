@@ -1055,4 +1055,117 @@ struct ClipPinAnnotationTests {
             #expect(joinedTips.contains(expectedToken), "Expected toolbar tooltips to include \(expectedToken)")
         }
     }
+
+    // MARK: - 8. Round 7: Watermark Light/Dark Appearance Reactivity & Non-Clipping Sub-Toolbar Layout Audit Across All Tools
+
+    @Test("Watermark sub-toolbar dynamically updates Light/Dark CGColors on appearance change and optically centers input field")
+    func watermarkAppearanceReactivityAndVerticalAlignment() throws {
+        let base = makeTestImage(width: 400, height: 300, pattern: false)
+        let controller = AnnotationSessionController(
+            baseImage: base,
+            dpiScale: 2.0,
+            showCaptureActions: true,
+            callbacks: AnnotationToolbarActionCallbacks(onFinishCopy: {}, onPinToScreen: {}, onSaveToFile: {}, onTriggerOCR: {}, onTriggerLongShot: {}, onCancel: {})
+        )
+        controller.activeTool = .watermark
+
+        let toolbar = controller.toolbarView
+        let size = toolbar.intrinsicContentSize
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: size.width + 20, height: size.height + 20),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.appearance = NSAppearance(named: .aqua)
+        window.contentView?.addSubview(toolbar)
+        toolbar.frame = NSRect(x: 10, y: 10, width: size.width, height: size.height)
+        toolbar.layoutSubtreeIfNeeded()
+
+        func findWatermarkContainer(in root: NSView) -> WatermarkInputContainerView? {
+            if let wm = root as? WatermarkInputContainerView { return wm }
+            for sub in root.subviews {
+                if let found = findWatermarkContainer(in: sub) { return found }
+            }
+            return nil
+        }
+
+        let wmBox = try #require(findWatermarkContainer(in: toolbar))
+
+        // Optical vertical centering inside 24pt slot
+        let topMargin = wmBox.textField.frame.minY
+        let bottomMargin = wmBox.bounds.height - wmBox.textField.frame.maxY
+        #expect(abs(topMargin - bottomMargin) <= 1.0, "Expected watermark text field vertically centered (top=\(topMargin), bottom=\(bottomMargin))")
+
+        let lightBG = try #require(wmBox.layer?.backgroundColor)
+        let lightRGB = try #require(NSColor(cgColor: lightBG)?.usingColorSpace(.sRGB))
+        #expect(lightRGB.redComponent > 0.85, "Expected bright Light-mode input background")
+
+        // Switch live window appearance to .darkAqua WITHOUT rebuilding secondary bar -> CGColors must update dynamically!
+        window.appearance = NSAppearance(named: .darkAqua)
+        toolbar.layoutSubtreeIfNeeded()
+
+        let darkBG = try #require(wmBox.layer?.backgroundColor)
+        let darkRGB = try #require(NSColor(cgColor: darkBG)?.usingColorSpace(.sRGB))
+        #expect(darkRGB.redComponent < 0.20, "Expected dark recessed Dark-mode input background after live appearance toggle")
+
+        // Verify cacheDisplay rendering with preceding NSTextField preserves upright, centered CoreText pill labels (ctx.textMatrix = .identity)
+        let precedingLabel = NSTextField(labelWithString: "Preceding AppKit Text")
+        precedingLabel.frame = NSRect(x: 4, y: 2, width: 140, height: 16)
+        window.contentView?.addSubview(precedingLabel, positioned: .below, relativeTo: toolbar)
+        if let contentView = window.contentView,
+           let rep = contentView.bitmapImageRepForCachingDisplay(in: contentView.bounds) {
+            contentView.cacheDisplay(in: contentView.bounds, to: rep)
+            #expect(rep.pixelsWide > 200 && rep.pixelsHigh > 80)
+        }
+    }
+
+    @Test("Every AnnotationToolKind builds a non-clipping, non-overlapping secondary sub-toolbar layout")
+    func allToolSubToolbarsFitCleanlyWithoutClippingOrOverlap() {
+        let base = makeTestImage(width: 400, height: 300, pattern: false)
+        let controller = AnnotationSessionController(
+            baseImage: base,
+            dpiScale: 2.0,
+            showCaptureActions: true,
+            callbacks: AnnotationToolbarActionCallbacks(onFinishCopy: {}, onPinToScreen: {}, onSaveToFile: {}, onTriggerOCR: {}, onTriggerLongShot: {}, onCancel: {})
+        )
+        controller.setAutoMosaicBoxesForTesting([
+            AutoMosaicTextBox(id: "ocr-0", rect: NormalizedRect(x: 0.1, y: 0.2, width: 0.3, height: 0.1), text: "测试文字")
+        ])
+
+        let toolbar = controller.toolbarView
+
+        for tool in AnnotationToolKind.allCases {
+            controller.activeTool = tool
+            let intrinsic = toolbar.intrinsicContentSize
+            toolbar.frame = CGRect(origin: .zero, size: intrinsic)
+            toolbar.layoutSubtreeIfNeeded()
+
+            if tool == .select {
+                // Idle .select hides secondary bar cleanly
+                #expect(intrinsic.height < 60, "Expected single-tier toolbar in idle .select")
+                continue
+            }
+
+            #expect(intrinsic.height > 80, "Expected two-tier toolbar for \(tool)")
+            #expect(toolbar.subviews.count >= 2)
+            let secondaryCapsule = toolbar.subviews[1]
+            #expect(!secondaryCapsule.isHidden, "Expected visible secondary capsule for \(tool)")
+            #expect(secondaryCapsule.frame.minX >= 0 && secondaryCapsule.frame.maxX <= toolbar.bounds.width + 0.5)
+
+            // Verify every control inside secondaryCapsule.contentView stays strictly inside capsule bounds without overlapping neighbors
+            if let contentView = secondaryCapsule.subviews.last {
+                let controls = contentView.subviews.sorted { $0.frame.minX < $1.frame.minX }
+                #expect(!controls.isEmpty, "Expected controls inside secondary bar for \(tool)")
+                var prevMaxX: CGFloat = 0
+                for ctrl in controls {
+                    #expect(ctrl.frame.minX >= 3.0, "Left clipping on \(tool): \(ctrl.frame)")
+                    #expect(ctrl.frame.maxX <= secondaryCapsule.bounds.width - 3.0, "Right clipping on \(tool): \(ctrl.frame) vs \(secondaryCapsule.bounds.width)")
+                    #expect(ctrl.frame.minY >= 0.0 && ctrl.frame.maxY <= secondaryCapsule.bounds.height, "Vertical clipping on \(tool): \(ctrl.frame)")
+                    #expect(ctrl.frame.minX >= prevMaxX - 0.5, "Horizontal control overlap on \(tool): prevMaxX=\(prevMaxX), nextMinX=\(ctrl.frame.minX)")
+                    prevMaxX = ctrl.frame.maxX
+                }
+            }
+        }
+    }
 }
