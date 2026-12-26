@@ -187,7 +187,21 @@ enum DemoPreviewHelper {
         }
         NSApp.activate(ignoringOtherApps: true)
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+        Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { _ in
+            MainActor.assumeIsolated {
+                performSnapshotSuiteBody(
+                    outputDirectoryPath: outputDirectoryPath,
+                    settingsController: settingsController
+                )
+            }
+        }
+    }
+
+    @MainActor
+    private static func performSnapshotSuiteBody(
+        outputDirectoryPath: String,
+        settingsController: SettingsWindowController
+    ) {
             let outputDir = URL(
                 fileURLWithPath: NSString(string: outputDirectoryPath).expandingTildeInPath,
                 isDirectory: true
@@ -279,6 +293,10 @@ enum DemoPreviewHelper {
             }
             settingsController.closeWindowForSnapshot()
             pumpRunLoop(seconds: 0.06)
+
+            // Pre-start async Vision OCR for the `.autoMosaic` toolbar showcase right after Settings snapshots
+            // so `autoMosaicQueue` finishes in the background while Clipboard, Pin, and Capture snapshots run.
+            let prewarmedAnnotation = prepareAnnotationShowcaseContext()
 
             let demoRecords = buildRichDemoRecords()
 
@@ -472,34 +490,35 @@ enum DemoPreviewHelper {
             }
 
             // 6. Annotation Two-Tier Toolbar (Light & Dark, activeTool = .arrow/.text/.autoMosaic/.watermark) + Full Vector Primitives Showcase
-            autoreleasepool {
-                generatedFiles.append(contentsOf: renderAnnotationShowcasePNGs(into: outputDir))
+            //    Yields back to top-level `NSApp.run()` in 0.05s timer increments while `.autoMosaic` Vision OCR settles
+            //    on `DispatchQueue.main` so `annotation_toolbar_mosaic_light/dark.png` captures settled OCR count + active `[全部打码]`.
+            renderAnnotationShowcasePNGs(into: outputDir, context: prewarmedAnnotation) { annotationFiles in
+                generatedFiles.append(contentsOf: annotationFiles)
+
+                // 7. macOS Menu Bar Status Icon Showcase (Light & Dark menu-bar vibrancy, normal + conflict template + SF Symbols)
+                autoreleasepool {
+                    generatedFiles.append(contentsOf: renderMenuBarStatusShowcasePNGs(into: outputDir))
+                }
+
+                // Reset appearance and restore user's untouched AppSettings / UserDefaults before exit
+                NSApp.appearance = nil
+                restoreIsolatedSettingsIfNeeded()
+
+                let summary: [String: Any] = [
+                    "outputDirectory": outputDir.path,
+                    "screenCaptureUsed": canUseScreenCapture,
+                    "count": generatedFiles.count,
+                    "files": generatedFiles
+                ]
+                if let data = try? JSONSerialization.data(withJSONObject: summary, options: [.sortedKeys]),
+                   let json = String(data: data, encoding: .utf8) {
+                    print(json)
+                    fflush(stdout)
+                }
+
+                cleanupTemporaryAssets()
+                NSApp.terminate(nil)
             }
-
-            // 7. macOS Menu Bar Status Icon Showcase (Light & Dark menu-bar vibrancy, normal + conflict template + SF Symbols)
-            autoreleasepool {
-                generatedFiles.append(contentsOf: renderMenuBarStatusShowcasePNGs(into: outputDir))
-            }
-
-            // Reset appearance and restore user's untouched AppSettings / UserDefaults before exit
-            NSApp.appearance = nil
-            restoreIsolatedSettingsIfNeeded()
-
-            let summary: [String: Any] = [
-                "outputDirectory": outputDir.path,
-                "screenCaptureUsed": canUseScreenCapture,
-                "count": generatedFiles.count,
-                "files": generatedFiles
-            ]
-            if let data = try? JSONSerialization.data(withJSONObject: summary, options: [.sortedKeys]),
-               let json = String(data: data, encoding: .utf8) {
-                print(json)
-                fflush(stdout)
-            }
-
-            cleanupTemporaryAssets()
-            NSApp.terminate(nil)
-        }
     }
 
     static func cleanupTemporaryAssets() {
@@ -719,18 +738,32 @@ enum DemoPreviewHelper {
     private static func pumpRunLoop(seconds: TimeInterval) {
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline {
-            let sliceEnd = min(deadline, Date().addingTimeInterval(0.015))
             while let event = NSApp.nextEvent(
                 matching: .any,
-                until: sliceEnd,
+                until: .distantPast,
                 inMode: .default,
                 dequeue: true
             ) {
                 NSApp.sendEvent(event)
             }
             NSApp.updateWindows()
-            _ = RunLoop.main.run(mode: .default, before: sliceEnd)
+            let remaining = deadline.timeIntervalSinceNow
+            guard remaining > 0 else { break }
+            _ = CFRunLoopRunInMode(.defaultMode, min(0.015, remaining), false)
         }
+    }
+
+    private static func viewContainsAutoMosaicPendingLabel(_ view: NSView) -> Bool {
+        if let textField = view as? NSTextField, !textField.isEditable {
+            let trimmed = textField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("识别中") || trimmed == "待识别" {
+                return true
+            }
+        }
+        for sub in view.subviews where viewContainsAutoMosaicPendingLabel(sub) {
+            return true
+        }
+        return false
     }
 
     // MARK: - Rich Demo Dataset & Vector Sample Assets
@@ -1055,211 +1088,267 @@ enum DemoPreviewHelper {
 
     // MARK: - Annotation Toolbar & Vector Showcase Snapshots
 
-    private static func renderAnnotationShowcasePNGs(into outputDir: URL) -> [String] {
-        var written: [String] = []
+    private struct AnnotationShowcaseContext {
+        let canvasLogical: CGSize
+        let dpiScale: CGFloat
+        let baseCG: CGImage
+        let showcaseDoc: AnnotationDocument
+        let session: AnnotationSessionController
+    }
+
+    private static func prepareAnnotationShowcaseContext() -> AnnotationShowcaseContext? {
         let dpiScale: CGFloat = 2.0
+        let canvasLogical = CGSize(width: 720, height: 420)
+        guard let baseCG = renderVectorShowcaseBackdrop(logicalSize: canvasLogical, dpiScale: dpiScale) else {
+            return nil
+        }
+
+        let showcaseDoc = AnnotationDocument(
+            items: [
+                AnnotationItem(
+                    payload: .spotlight(
+                        mode: .cutoutDim,
+                        rect: NormalizedRect(x: 0.05, y: 0.09, width: 0.48, height: 0.56),
+                        color: .black,
+                        opacity: 0.42,
+                        isRounded: true
+                    )
+                ),
+                AnnotationItem(
+                    payload: .shape(
+                        kind: .rectangle,
+                        rect: NormalizedRect(x: 0.07, y: 0.13, width: 0.44, height: 0.48),
+                        color: .red,
+                        lineWidth: 3.0,
+                        isFilled: false,
+                        isRounded: true
+                    )
+                ),
+                AnnotationItem(
+                    payload: .arrow(
+                        start: NormalizedPoint(x: 0.69, y: 0.18),
+                        end: NormalizedPoint(x: 0.52, y: 0.34),
+                        color: .red,
+                        lineWidth: 4.0,
+                        hasArrowhead: true
+                    )
+                ),
+                AnnotationItem(
+                    payload: .arrow(
+                        start: NormalizedPoint(x: 0.69, y: 0.49),
+                        end: NormalizedPoint(x: 0.52, y: 0.42),
+                        color: .white,
+                        lineWidth: 4.0,
+                        hasArrowhead: true
+                    )
+                ),
+                AnnotationItem(
+                    payload: .serial(
+                        center: NormalizedPoint(x: 0.73, y: 0.15),
+                        number: 1,
+                        radiusPoints: 14.0,
+                        color: .red,
+                        isFilled: true
+                    )
+                ),
+                AnnotationItem(
+                    payload: .serial(
+                        center: NormalizedPoint(x: 0.80, y: 0.15),
+                        number: 12,
+                        radiusPoints: 14.0,
+                        color: .blue,
+                        isFilled: true
+                    )
+                ),
+                AnnotationItem(
+                    payload: .magnifier(
+                        sourceCenter: NormalizedPoint(x: 0.25, y: 0.36),
+                        sourceRadiusRatio: 0.11,
+                        lensCenter: NormalizedPoint(x: 0.78, y: 0.70),
+                        lensRadiusRatio: 0.20,
+                        zoom: 2.2,
+                        shape: .circle,
+                        borderColor: .blue,
+                        borderWidth: 2.8
+                    )
+                ),
+                AnnotationItem(
+                    payload: .text(
+                        origin: NormalizedPoint(x: 0.08, y: 0.78),
+                        text: "CleanShot / PixPin 矢量标注 · 中文输入零跳动",
+                        fontSize: 15.0,
+                        isBold: true,
+                        color: .yellow,
+                        hasPillBackground: true
+                    )
+                )
+            ],
+            watermark: nil,
+            serialNextNumber: 13
+        )
+
+        let session = AnnotationSessionController(
+            baseImage: baseCG,
+            dpiScale: dpiScale,
+            document: showcaseDoc,
+            showCaptureActions: true
+        )
+        session.activeTool = .autoMosaic
+        return AnnotationShowcaseContext(
+            canvasLogical: canvasLogical,
+            dpiScale: dpiScale,
+            baseCG: baseCG,
+            showcaseDoc: showcaseDoc,
+            session: session
+        )
+    }
+
+    private static func renderAnnotationShowcasePNGs(
+        into outputDir: URL,
+        context: AnnotationShowcaseContext?,
+        completion: @escaping ([String]) -> Void
+    ) {
+        var written: [String] = []
+        let dpiScale = context?.dpiScale ?? 2.0
+        let canvasLogical = context?.canvasLogical ?? CGSize(width: 720, height: 420)
+
+        guard let ctx = context ?? prepareAnnotationShowcaseContext() else {
+            if let magneticURL = renderMagneticAlignmentGuidesShowcasePNG(
+                into: outputDir,
+                logicalSize: canvasLogical,
+                dpiScale: dpiScale
+            ) {
+                written.append(magneticURL)
+            }
+            completion(written)
+            return
+        }
 
         // 1. Render full vector primitives showcase (`annotation_vectors_showcase.png`)
-        let canvasLogical = CGSize(width: 720, height: 420)
-        if let baseCG = renderVectorShowcaseBackdrop(logicalSize: canvasLogical, dpiScale: dpiScale) {
-            let showcaseDoc = AnnotationDocument(
-                items: [
-                    AnnotationItem(
-                        payload: .spotlight(
-                            mode: .cutoutDim,
-                            rect: NormalizedRect(x: 0.05, y: 0.09, width: 0.48, height: 0.56),
-                            color: .black,
-                            opacity: 0.42,
-                            isRounded: true
-                        )
-                    ),
-                    AnnotationItem(
-                        payload: .shape(
-                            kind: .rectangle,
-                            rect: NormalizedRect(x: 0.07, y: 0.13, width: 0.44, height: 0.48),
-                            color: .red,
-                            lineWidth: 3.0,
-                            isFilled: false,
-                            isRounded: true
-                        )
-                    ),
-                    AnnotationItem(
-                        payload: .arrow(
-                            start: NormalizedPoint(x: 0.69, y: 0.18),
-                            end: NormalizedPoint(x: 0.52, y: 0.34),
-                            color: .red,
-                            lineWidth: 4.0,
-                            hasArrowhead: true
-                        )
-                    ),
-                    AnnotationItem(
-                        payload: .arrow(
-                            start: NormalizedPoint(x: 0.69, y: 0.49),
-                            end: NormalizedPoint(x: 0.52, y: 0.42),
-                            color: .white,
-                            lineWidth: 4.0,
-                            hasArrowhead: true
-                        )
-                    ),
-                    AnnotationItem(
-                        payload: .serial(
-                            center: NormalizedPoint(x: 0.73, y: 0.15),
-                            number: 1,
-                            radiusPoints: 14.0,
-                            color: .red,
-                            isFilled: true
-                        )
-                    ),
-                    AnnotationItem(
-                        payload: .serial(
-                            center: NormalizedPoint(x: 0.80, y: 0.15),
-                            number: 12,
-                            radiusPoints: 14.0,
-                            color: .blue,
-                            isFilled: true
-                        )
-                    ),
-                    AnnotationItem(
-                        payload: .magnifier(
-                            sourceCenter: NormalizedPoint(x: 0.25, y: 0.36),
-                            sourceRadiusRatio: 0.11,
-                            lensCenter: NormalizedPoint(x: 0.78, y: 0.70),
-                            lensRadiusRatio: 0.20,
-                            zoom: 2.2,
-                            shape: .circle,
-                            borderColor: .blue,
-                            borderWidth: 2.8
-                        )
-                    ),
-                    AnnotationItem(
-                        payload: .text(
-                            origin: NormalizedPoint(x: 0.08, y: 0.78),
-                            text: "CleanShot / PixPin 矢量标注 · 中文输入零跳动",
-                            fontSize: 15.0,
-                            isBold: true,
-                            color: .yellow,
-                            hasPillBackground: true
-                        )
-                    )
-                ],
-                watermark: nil,
-                serialNextNumber: 13
-            )
+        let renderer = AnnotationRenderer()
+        let composite = renderer.renderCompositeCGImage(
+            baseImage: ctx.baseCG,
+            dpiScale: dpiScale,
+            document: ctx.showcaseDoc
+        )
+        let vectorURL = outputDir.appendingPathComponent("annotation_vectors_showcase.png")
+        if let pngData = ImageCodec.encodePNGData(from: composite, dpiScale: dpiScale),
+           (try? pngData.write(to: vectorURL, options: .atomic)) != nil {
+            written.append(vectorURL.path)
+        }
 
-            let renderer = AnnotationRenderer()
-            let composite = renderer.renderCompositeCGImage(
-                baseImage: baseCG,
-                dpiScale: dpiScale,
-                document: showcaseDoc
-            )
-            let vectorURL = outputDir.appendingPathComponent("annotation_vectors_showcase.png")
-            if let pngData = ImageCodec.encodePNGData(from: composite, dpiScale: dpiScale),
-               (try? pngData.write(to: vectorURL, options: .atomic)) != nil {
-                written.append(vectorURL.path)
-            }
+        // 2. Yield to top-level `NSApp.run()` in 0.05s increments (up to 5.0s) so `DispatchQueue.main.async`
+        //    drains cleanly and `autoMosaicStatusText` settles before capturing all 4 two-tier toolbars!
+        let session = ctx.session
+        session.activeTool = .autoMosaic
 
-            // 2. Render Two-Tier Floating Annotation Toolbars across Arrow, Text, AutoMosaic & Watermark (Light & Dark)
-            let session = AnnotationSessionController(
-                baseImage: baseCG,
-                dpiScale: dpiScale,
-                document: showcaseDoc,
-                showCaptureActions: true
-            )
-            let toolbarVariants: [(baseName: String, tool: AnnotationToolKind)] = [
-                ("annotation_toolbar", .arrow),
-                ("annotation_toolbar_text", .text),
-                ("annotation_toolbar_mosaic", .autoMosaic),
-                ("annotation_toolbar_watermark", .watermark)
-            ]
+        var waited: TimeInterval = 0
+        Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { timer in
+            MainActor.assumeIsolated {
+                waited += 0.05
+                if waited < 5.0 && viewContainsAutoMosaicPendingLabel(session.toolbarView) {
+                    return
+                }
+                timer.invalidate()
 
-            for variant in toolbarVariants {
-                NSApp.appearance = NSAppearance(named: .aqua)
-                session.activeTool = variant.tool
-                pumpRunLoop(seconds: variant.tool == .autoMosaic ? 0.75 : 0.06)
+                let toolbarVariants: [(baseName: String, tool: AnnotationToolKind)] = [
+                    ("annotation_toolbar", .arrow),
+                    ("annotation_toolbar_text", .text),
+                    ("annotation_toolbar_mosaic", .autoMosaic),
+                    ("annotation_toolbar_watermark", .watermark)
+                ]
 
-                let toolbarView = session.toolbarView
-                toolbarView.layoutSubtreeIfNeeded()
-                let intrinsic = toolbarView.intrinsicContentSize
-                let tbSize = NSSize(
-                    width: max(toolbarView.bounds.size.width, intrinsic.width),
-                    height: max(toolbarView.bounds.size.height, intrinsic.height)
-                )
-                guard tbSize.width > 20, tbSize.height > 20 else { continue }
-
-                let pad: CGFloat = 10
-                let hostSize = NSSize(width: tbSize.width + pad * 2, height: tbSize.height + pad * 2)
-                let hostWindow = NSPanel(
-                    contentRect: NSRect(origin: .zero, size: hostSize),
-                    styleMask: [.borderless, .nonactivatingPanel],
-                    backing: .buffered,
-                    defer: false
-                )
-                hostWindow.isOpaque = false
-                hostWindow.backgroundColor = .clear
-                hostWindow.hasShadow = false
-                let hostView = NSView(frame: NSRect(origin: .zero, size: hostSize))
-                hostView.wantsLayer = true
-                toolbarView.removeFromSuperview()
-                toolbarView.frame = NSRect(x: pad, y: pad, width: tbSize.width, height: tbSize.height)
-                hostView.addSubview(toolbarView)
-                hostWindow.contentView = hostView
-                centerWindowOnMainScreen(hostWindow)
-                hostWindow.orderFrontRegardless()
-                hostWindow.makeFirstResponder(nil)
-
-                for (suffix, appName) in [("light", NSAppearance.Name.aqua), ("dark", NSAppearance.Name.darkAqua)] {
-                    guard let appearance = NSAppearance(named: appName) else { continue }
-                    NSApp.appearance = appearance
-                    hostWindow.appearance = appearance
-                    hostView.appearance = appearance
-                    toolbarView.appearance = appearance
-                    invalidateViewHierarchy(hostView)
+                for variant in toolbarVariants {
+                    NSApp.appearance = NSAppearance(named: .aqua)
+                    session.activeTool = variant.tool
                     pumpRunLoop(seconds: 0.06)
 
-                    let pxW = max(1, Int((hostSize.width * dpiScale).rounded()))
-                    let pxH = max(1, Int((hostSize.height * dpiScale).rounded()))
-                    guard let rep = NSBitmapImageRep(
-                        bitmapDataPlanes: nil,
-                        pixelsWide: pxW,
-                        pixelsHigh: pxH,
-                        bitsPerSample: 8,
-                        samplesPerPixel: 4,
-                        hasAlpha: true,
-                        isPlanar: false,
-                        colorSpaceName: .deviceRGB,
-                        bytesPerRow: 0,
-                        bitsPerPixel: 0
-                    ) else { continue }
-                    rep.size = hostSize
+                    let toolbarView = session.toolbarView
+                    invalidateViewHierarchy(toolbarView)
+                    toolbarView.layoutSubtreeIfNeeded()
+                    let intrinsic = toolbarView.intrinsicContentSize
+                    let tbSize = (intrinsic.width > 20 && intrinsic.height > 20)
+                        ? intrinsic
+                        : NSSize(
+                            width: max(toolbarView.bounds.size.width, intrinsic.width),
+                            height: max(toolbarView.bounds.size.height, intrinsic.height)
+                        )
+                    guard tbSize.width > 20, tbSize.height > 20 else { continue }
 
-                    appearance.performAsCurrentDrawingAppearance {
-                        hostView.cacheDisplay(in: hostView.bounds, to: rep)
-                    }
+                    let pad: CGFloat = 10
+                    let hostSize = NSSize(width: tbSize.width + pad * 2, height: tbSize.height + pad * 2)
+                    let hostWindow = NSPanel(
+                        contentRect: NSRect(origin: .zero, size: hostSize),
+                        styleMask: [.borderless, .nonactivatingPanel],
+                        backing: .buffered,
+                        defer: false
+                    )
+                    hostWindow.isOpaque = false
+                    hostWindow.backgroundColor = .clear
+                    hostWindow.hasShadow = false
+                    let hostView = NSView(frame: NSRect(origin: .zero, size: hostSize))
+                    hostView.wantsLayer = true
+                    toolbarView.removeFromSuperview()
+                    toolbarView.frame = NSRect(x: pad, y: pad, width: tbSize.width, height: tbSize.height)
+                    toolbarView.layoutSubtreeIfNeeded()
+                    hostView.addSubview(toolbarView)
+                    hostWindow.contentView = hostView
+                    centerWindowOnMainScreen(hostWindow)
+                    hostWindow.orderFrontRegardless()
+                    hostWindow.makeFirstResponder(nil)
 
-                    let outURL = outputDir.appendingPathComponent("\(variant.baseName)_\(suffix).png")
-                    if let cg = rep.cgImage,
-                       let data = ImageCodec.encodePNGData(from: cg, dpiScale: dpiScale),
-                       (try? data.write(to: outURL, options: .atomic)) != nil {
-                        written.append(outURL.path)
+                    for (suffix, appName) in [("light", NSAppearance.Name.aqua), ("dark", NSAppearance.Name.darkAqua)] {
+                        guard let appearance = NSAppearance(named: appName) else { continue }
+                        NSApp.appearance = appearance
+                        hostWindow.appearance = appearance
+                        hostView.appearance = appearance
+                        toolbarView.appearance = appearance
+                        invalidateViewHierarchy(hostView)
+                        pumpRunLoop(seconds: 0.06)
+
+                        let pxW = max(1, Int((hostSize.width * dpiScale).rounded()))
+                        let pxH = max(1, Int((hostSize.height * dpiScale).rounded()))
+                        guard let rep = NSBitmapImageRep(
+                            bitmapDataPlanes: nil,
+                            pixelsWide: pxW,
+                            pixelsHigh: pxH,
+                            bitsPerSample: 8,
+                            samplesPerPixel: 4,
+                            hasAlpha: true,
+                            isPlanar: false,
+                            colorSpaceName: .deviceRGB,
+                            bytesPerRow: 0,
+                            bitsPerPixel: 0
+                        ) else { continue }
+                        rep.size = hostSize
+
+                        appearance.performAsCurrentDrawingAppearance {
+                            hostView.cacheDisplay(in: hostView.bounds, to: rep)
+                        }
+
+                        let outURL = outputDir.appendingPathComponent("\(variant.baseName)_\(suffix).png")
+                        if let cg = rep.cgImage,
+                           let data = ImageCodec.encodePNGData(from: cg, dpiScale: dpiScale),
+                           (try? data.write(to: outURL, options: .atomic)) != nil {
+                            written.append(outURL.path)
+                        }
                     }
+                    toolbarView.removeFromSuperview()
+                    hostWindow.orderOut(nil)
                 }
-                toolbarView.removeFromSuperview()
-                hostWindow.orderOut(nil)
+
+                // 3. Render live Smart Magnetic Alignment Guides showcase (`annotation_magnetic_guides_showcase.png`)
+                if let magneticURL = renderMagneticAlignmentGuidesShowcasePNG(
+                    into: outputDir,
+                    logicalSize: canvasLogical,
+                    dpiScale: dpiScale
+                ) {
+                    written.append(magneticURL)
+                }
+
+                completion(written)
             }
         }
-
-        // 3. Render live Smart Magnetic Alignment Guides showcase (`annotation_magnetic_guides_showcase.png`)
-        //    driving `session.canvasView` (`activeTool = .select`) with real synthetic `mouseDown` + `mouseDragged`
-        //    `NSEvent`s within <= 2pt of sibling edges & canvas center, then releasing cleanly via `mouseUp`.
-        if let magneticURL = renderMagneticAlignmentGuidesShowcasePNG(
-            into: outputDir,
-            logicalSize: canvasLogical,
-            dpiScale: dpiScale
-        ) {
-            written.append(magneticURL)
-        }
-
-        return written
     }
 
     private static func renderMagneticAlignmentGuidesShowcasePNG(
