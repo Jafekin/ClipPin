@@ -479,36 +479,55 @@ enum PinUtilities {
         let typo = textTypography(for: text, zoomScale: zoomScale)
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = typo.lineSpacing
+        paragraph.lineBreakMode = .byWordWrapping
 
-        // 14pt left + 14pt right + 8pt NSTextView container padding + scroller breathing room
-        let horizontalChrome: CGFloat = 40.0
-        // 30pt metadata header + 10pt top + 14pt bottom + text container inset
+        // Exact horizontal chrome inside PinTextCardView: 12+12 scrollView + 4+4 containerInset + 2+2 lineFragmentPadding = 36pt
+        let exactHorizontalChrome: CGFloat = 36.0
+        // 30pt metadata header + 6.5pt top + 10pt bottom + 4+4 containerInset + 4pt breathing room
         let verticalChrome: CGFloat = PinConstants.textHeaderHeight + 28.0
 
-        let baseWidth: CGFloat = typo.isCode ? 360.0 : PinConstants.defaultTextWidth
-        let maxWidthCap = min(600.0, max(240.0, maxScreenWidth * 0.66))
-        let targetWidth = clamp(
-            baseWidth * max(0.78, min(zoomScale, 2.0)),
+        let scaleFactor = max(0.78, min(zoomScale, 2.0))
+        let maxWidthCap = min(typo.isCode ? 660.0 : 580.0, max(240.0, maxScreenWidth * 0.68))
+        // Allow code pins up to 560pt at 100% zoom so 55-68 col lines fit cleanly on single lines without wrapping
+        let baseMaxWidth: CGFloat = typo.isCode ? 560.0 : PinConstants.defaultTextWidth
+        let maxCardWidth = clamp(
+            baseMaxWidth * scaleFactor,
             min: 204.0,
             max: maxWidthCap
         )
-        let innerWidth = max(120.0, targetWidth - horizontalChrome)
-        let sampleText = text.isEmpty ? " " : text
+
+        let rawSample = text.isEmpty ? " " : text
+        let displaySample = typo.isCode ? PinCodeSyntaxHighlighter.insertPunctuationSoftBreaks(in: rawSample) : rawSample
+
+        // Measure longest unwrapped line so short snippets stay compact while 55-68 col code lines expand up to maxCardWidth
+        let measureFont = typo.isCode
+            ? NSFont.monospacedSystemFont(ofSize: typo.font.pointSize, weight: .medium)
+            : typo.font
+        let maxUnwrappedLineWidth: CGFloat = rawSample
+            .components(separatedBy: "\n")
+            .map { line -> CGFloat in
+                let w = (line as NSString).size(withAttributes: [.font: measureFont]).width
+                return ceil(w)
+            }
+            .max() ?? 120.0
+
+        let desiredWidth = clamp(
+            maxUnwrappedLineWidth + exactHorizontalChrome + (typo.isCode ? 28.0 : 12.0),
+            min: typo.isCode ? 224.0 : 204.0,
+            max: maxCardWidth
+        )
+        let innerTextWidth = max(120.0, desiredWidth - exactHorizontalChrome)
+
         let attributed = NSAttributedString(
-            string: sampleText,
+            string: displaySample,
             attributes: [
                 .font: typo.font,
                 .paragraphStyle: paragraph
             ]
         )
         let bounding = attributed.boundingRect(
-            with: CGSize(width: innerWidth, height: .greatestFiniteMagnitude),
+            with: CGSize(width: innerTextWidth, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading]
-        )
-        let desiredWidth = clamp(
-            max(min(ceil(bounding.width) + horizontalChrome + 6.0, targetWidth), 204.0),
-            min: 204.0,
-            max: targetWidth
         )
         let desiredHeight = clamp(
             ceil(bounding.height) + verticalChrome,
