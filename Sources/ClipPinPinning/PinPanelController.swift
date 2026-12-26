@@ -1311,6 +1311,10 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
                 PasteboardService.shared.copyTextToClipboard(text, recordInHistory: false)
                 self?.showHUD("已复制内容")
             },
+            onOpenURL: { [weak self] url in
+                NSWorkspace.shared.open(url)
+                self?.ocrPopover?.performClose(nil)
+            },
             onClearHighlights: { [weak self] in
                 self?.tearDownOCR()
             },
@@ -1318,12 +1322,26 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
                 self?.ocrPopover?.performClose(nil)
             }
         )
+        let popSize = vc.computedPopoverSize
         let popover = NSPopover()
         popover.behavior = .applicationDefined
+        popover.contentSize = popSize
         popover.delegate = self
         popover.contentViewController = vc
         ocrPopover = popover
-        popover.show(relativeTo: rootView.bounds, of: rootView, preferredEdge: .maxX)
+
+        let screenFrame = PinUtilities.bestScreen(for: panel.frame).visibleFrame
+        let preferredEdge: NSRectEdge
+        if panel.frame.maxX + popSize.width + 20 <= screenFrame.maxX {
+            preferredEdge = .maxX
+        } else if panel.frame.minX - popSize.width - 20 >= screenFrame.minX {
+            preferredEdge = .minX
+        } else if panel.frame.minY - popSize.height - 20 >= screenFrame.minY {
+            preferredEdge = .minY
+        } else {
+            preferredEdge = .maxY
+        }
+        popover.show(relativeTo: rootView.bounds, of: rootView, preferredEdge: preferredEdge)
 
         if result.blocks.isEmpty && result.qrPayloads.isEmpty {
             showHUD("未检测到文字或二维码")
