@@ -2,21 +2,47 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+VERSION="$(cat "$REPO_ROOT/VERSION")"
+if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+    echo "VERSION must contain a numeric version such as 1.0.0" >&2
+    exit 1
+fi
+ARCHIVE=false
+if [[ "${1:-}" == "--archive" ]]; then
+    ARCHIVE=true
+    shift
+fi
 SCRATCH_PATH="${1:-${CLIPPIN_SCRATCH_PATH:-/tmp/clippin-build-release}}"
 DIST_DIR="$REPO_ROOT/dist"
 APP_DIR="$DIST_DIR/ClipPin.app"
 INSTALL_DIR="$HOME/Applications/ClipPin.app"
 
-echo "==> Building ClipPin (release) in $SCRATCH_PATH"
-swift build -c release --package-path "$REPO_ROOT" --product ClipPin --scratch-path "$SCRATCH_PATH"
+build_binary() {
+    local scratch="$1"
+    shift
+    local args=(-c release --package-path "$REPO_ROOT" --product ClipPin --scratch-path "$scratch" "$@")
+    swift build "${args[@]}" >&2 || return 1
+    local bin_dir
+    bin_dir="$(swift build "${args[@]}" --show-bin-path)" || return 1
+    printf '%s/ClipPin\n' "$bin_dir"
+}
 
-BIN_PATH="$SCRATCH_PATH/release/ClipPin"
-if [[ ! -f "$BIN_PATH" ]]; then
-    BIN_PATH="$SCRATCH_PATH/release/ClipPinApp"
-fi
-if [[ ! -f "$BIN_PATH" ]]; then
-    echo "ERROR: Built executable not found under $SCRATCH_PATH/release/" >&2
-    exit 1
+verify_universal() {
+    local arch
+    for arch in arm64 x86_64; do
+        xcrun lipo "$1" -verify_arch "$arch"
+    done
+}
+
+echo "==> Building ClipPin $VERSION in $SCRATCH_PATH"
+if [[ "$ARCHIVE" == true ]]; then
+    ARM_BIN="$(build_binary "$SCRATCH_PATH/arm64" --triple arm64-apple-macosx14.0)"
+    INTEL_BIN="$(build_binary "$SCRATCH_PATH/x86_64" --triple x86_64-apple-macosx14.0)"
+    BIN_PATH="$SCRATCH_PATH/ClipPin-universal"
+    xcrun lipo -create "$ARM_BIN" "$INTEL_BIN" -output "$BIN_PATH"
+    verify_universal "$BIN_PATH"
+else
+    BIN_PATH="$(build_binary "$SCRATCH_PATH")"
 fi
 
 echo "==> Assembling $APP_DIR"
@@ -25,6 +51,7 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources/zh-Hans.lproj" "
 
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/ClipPin"
 chmod +x "$APP_DIR/Contents/MacOS/ClipPin"
+cp "$REPO_ROOT/LICENSE" "$APP_DIR/Contents/Resources/LICENSE"
 
 cat > "$APP_DIR/Contents/Resources/zh-Hans.lproj/InfoPlist.strings" <<'STRINGS'
 "CFBundleDisplayName" = "ClipPin";
@@ -33,9 +60,11 @@ STRINGS
 cp "$APP_DIR/Contents/Resources/zh-Hans.lproj/InfoPlist.strings" "$APP_DIR/Contents/Resources/zh_CN.lproj/InfoPlist.strings"
 
 echo "==> Generating AppIcon.icns"
-swift "$REPO_ROOT/scripts/generate_icon.swift" "$APP_DIR/Contents/Resources/AppIcon.icns"
+swiftc "$REPO_ROOT/Sources/ClipPinCore/AppIconStyle.swift" "$REPO_ROOT/scripts/generate_icon.swift" \
+    -o "$SCRATCH_PATH/generate_icon"
+"$SCRATCH_PATH/generate_icon" "$APP_DIR/Contents/Resources/AppIcon.icns"
 
-cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
+cat > "$APP_DIR/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -62,9 +91,9 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>$VERSION</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>$VERSION</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
@@ -90,11 +119,28 @@ echo "==> Validating plist & signature"
 plutil -lint "$APP_DIR/Contents/Info.plist"
 codesign --verify --deep --strict "$APP_DIR"
 
+if [[ "$ARCHIVE" == true ]]; then
+    cd "$DIST_DIR"
+    ZIP="ClipPin-$VERSION-macOS-universal.zip"
+    VERIFY_DIR="$(mktemp -d)"
+    trap 'rm -rf "$VERIFY_DIR"' EXIT
+    ditto -c -k --keepParent "$APP_DIR" "$VERIFY_DIR/$ZIP"
+    ditto -x -k "$VERIFY_DIR/$ZIP" "$VERIFY_DIR/extracted"
+    EXTRACTED="$VERIFY_DIR/extracted/ClipPin.app"
+    codesign --verify --deep --strict "$EXTRACTED"
+    verify_universal "$EXTRACTED/Contents/MacOS/ClipPin"
+    mv "$VERIFY_DIR/$ZIP" "$ZIP"
+    shasum -a 256 "$ZIP" > "$ZIP.sha256"
+    shasum -a 256 -c "$ZIP.sha256"
+    echo "==> Created $DIST_DIR/$ZIP and $ZIP.sha256"
+    exit 0
+fi
+
 echo "==> Installing to $INSTALL_DIR"
 mkdir -p "$HOME/Applications"
 rm -rf "$INSTALL_DIR"
 ditto "$APP_DIR" "$INSTALL_DIR"
 
-BIN_SIZE="$(ls -lh "$APP_DIR/Contents/MacOS/ClipPin" | awk '{print $5}')"
+BIN_SIZE="$(du -h "$APP_DIR/Contents/MacOS/ClipPin" | awk '{print $1}')"
 APP_SIZE="$(du -sh "$APP_DIR" | awk '{print $1}')"
 echo "==> Done! Binary: $BIN_SIZE | Bundle: $APP_SIZE | Installed: $INSTALL_DIR"

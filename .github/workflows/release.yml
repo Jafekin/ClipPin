@@ -1,0 +1,70 @@
+name: Publish ClipPin
+
+on:
+  push:
+    branches: [master]
+    paths: [VERSION]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: clippin-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/master'
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Run the test suite
+        run: swift test
+
+      - name: Build and verify the universal app
+        env:
+          CLIPPIN_SCRATCH_PATH: ${{ runner.temp }}/clippin-release
+        run: bash scripts/build_app.sh --archive
+
+      - name: Publish the tested commit and both assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(cat VERSION)"
+          tag="v$version"
+          archive="ClipPin-$version-macOS-universal.zip"
+          test "$(plutil -extract CFBundleShortVersionString raw dist/ClipPin.app/Contents/Info.plist)" = "$version"
+          (cd dist && shasum -a 256 -c "$archive.sha256")
+
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            if [[ "$(git rev-parse "refs/tags/$tag^{commit}")" != "$GITHUB_SHA" ]]; then
+              echo "::error::$tag points to a different commit. Update VERSION to cut a new release."
+              exit 1
+            fi
+            if [[ "$(gh release view "$tag" --json isDraft --jq .isDraft)" == false ]]; then
+              echo "$tag is already published."
+              exit 0
+            fi
+          fi
+
+          notes="macOS 14+ · Apple Silicon / Intel
+
+          下载 **$archive**，解压后将 ClipPin.app 放进「应用程序」。首次截图需要屏幕录制权限。
+
+          此版本使用临时签名，未经 Apple 公证。The app is ad hoc signed and is not notarized by Apple.
+
+          [安装与用法](https://github.com/$GITHUB_REPOSITORY/blob/$tag/README.md) · [English](https://github.com/$GITHUB_REPOSITORY/blob/$tag/README.en.md)"
+          if [[ -f "docs/releases/$tag.md" ]]; then
+            notes+=$'\n\n'"$(cat "docs/releases/$tag.md")"
+          fi
+          gh release create "$tag" "dist/$archive" "dist/$archive.sha256" \
+            --target "$GITHUB_SHA" --title "ClipPin $version" --generate-notes --notes "$notes"
+          gh release view "$tag" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
