@@ -126,8 +126,8 @@ enum ClipboardFormatting {
         case .timestamp(let ts):
             return ts.isMilliseconds ? "毫秒级 (13 位)" : "秒级 (10 位)"
 
-        case .jwt(let jwt):
-            return "\(jwt.algorithm ?? "JWT") · 离线解析"
+        case .jwt:
+            return "未验证签名"
 
         case .file(let summary):
             if summary.entries.count > 1 {
@@ -141,7 +141,7 @@ enum ClipboardFormatting {
             return entry.exists ? "已就绪" : "未找到"
 
         case .url(let summary):
-            return summary.isSecureHTTPS ? "HTTPS" : "HTTP"
+            return summary.isSecureHTTPS ? "HTTPS" : "HTTP 明文"
 
         case .text(_, let charCount, let lineCount):
             var parts = ["\(charCount) 字符", "\(lineCount) 行"]

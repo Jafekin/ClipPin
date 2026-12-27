@@ -106,6 +106,7 @@ final class CaptureOverlayView: NSView {
     private weak var mountedCanvasView: NSView?
     private weak var mountedToolbarView: NSView?
     private var toolbarFrameObserver: NSObjectProtocol?
+    private var isPositioningToolbar = false
     private var windowSnapshots: [WindowSnapshot] = []
     private var trackingArea: NSTrackingArea?
 
@@ -327,7 +328,10 @@ final class CaptureOverlayView: NSView {
     }
 
     func positionToolbarSmartly() {
-        guard let toolbar = mountedToolbarView, let sel = selectionLocalRect else { return }
+        guard !isPositioningToolbar, let toolbar = mountedToolbarView, let sel = selectionLocalRect else { return }
+        // Setting the frame below posts a synchronous frame-change notification.
+        isPositioningToolbar = true
+        defer { isPositioningToolbar = false }
         toolbar.layoutSubtreeIfNeeded()
 
         let intrinsic = toolbar.intrinsicContentSize
@@ -347,8 +351,14 @@ final class CaptureOverlayView: NSView {
         let gap: CGFloat = 13
         let fullInset: CGFloat = 16
 
-        let maxW = max(160, safe.width - margin * 2)
-        size.width = min(size.width, maxW)
+        // Scale the whole toolbar on narrow displays so its trailing buttons
+        // remain visible and AppKit converts clicks into the same logical bounds.
+        let contentSize = size
+        let maxW = max(1, safe.width - margin * 2)
+        if size.width > maxW {
+            size.height *= maxW / size.width
+            size.width = maxW
+        }
 
         // Center horizontally on selection midpoint (clamped within safeVisibleBounds),
         // falling back to clean bottom-right safe inset on full-screen / tall selections.
@@ -386,6 +396,11 @@ final class CaptureOverlayView: NSView {
         let targetFrame = CGRect(x: round(x), y: round(y), width: round(size.width), height: round(size.height))
         if toolbar.frame.integral != targetFrame.integral {
             toolbar.frame = targetFrame
+        }
+        if toolbar.bounds.size != contentSize {
+            toolbar.bounds.size = contentSize
+            toolbar.needsLayout = true
+            toolbar.layoutSubtreeIfNeeded()
         }
     }
 
@@ -500,11 +515,12 @@ final class CaptureOverlayView: NSView {
 
     // Intercept clicks on toolbar, resize handles, Space-panning, and border band before annotation canvas sees them.
     override func hitTest(_ point: NSPoint) -> NSView? {
-        guard bounds.contains(point) else { return nil }
+        // NSView.hitTest expects its superview's coordinates. Both children share this overlay as their superview.
         let local = convert(point, from: superview)
+        guard bounds.contains(local) else { return nil }
 
         if let toolbar = mountedToolbarView, !toolbar.isHidden, toolbar.frame.contains(local) {
-            return toolbar.hitTest(toolbar.convert(local, from: self)) ?? toolbar
+            return toolbar.hitTest(local) ?? toolbar
         }
 
         if phase == .editing, let sel = selectionLocalRect {
@@ -518,7 +534,7 @@ final class CaptureOverlayView: NSView {
                 return self
             }
             if let canvas = mountedCanvasView, canvas.frame.contains(local) {
-                return canvas.hitTest(canvas.convert(local, from: self)) ?? canvas
+                return canvas.hitTest(local) ?? canvas
             }
         }
         return self

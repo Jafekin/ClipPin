@@ -41,13 +41,13 @@ enum SettingsTab: String, CaseIterable, Hashable {
     var preferredContentHeight: CGFloat {
         switch self {
         case .hotkeys:
-            return 450
+            return 364
         case .clipboard:
             return 566
         case .general:
-            return 442
+            return 524
         case .about:
-            return 392
+            return 336
         }
     }
 

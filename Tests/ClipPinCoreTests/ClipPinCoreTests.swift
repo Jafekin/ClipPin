@@ -311,6 +311,15 @@ final class ClipPinCoreTests {
         #expect(thumb1 !== thumb2)
     }
 
+    @Test func clipboardMousePlacementIsOptInAndPersists() {
+        #expect(!settings.clipboardOpensAtMouse)
+        settings.clipboardOpensAtMouse = true
+        let reloaded = AppSettings(userDefaults: testDefaults)
+        #expect(reloaded.clipboardOpensAtMouse)
+        reloaded.clipboardOpensAtMouse = false
+        #expect(!AppSettings(userDefaults: testDefaults).clipboardOpensAtMouse)
+    }
+
     @Test func keyComboDisplayStringAndSettingsPersistence() {
         #expect(settings.maxHistoryItems == 200)
         #expect(settings.hotkey(for: .screenshotEdit).displayString == "⌃⇧A")

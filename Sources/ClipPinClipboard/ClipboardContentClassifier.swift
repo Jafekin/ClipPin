@@ -243,7 +243,7 @@ struct ClipboardParsedTimestamp: Equatable {
 
 struct ClipboardParsedJWT: Equatable {
     enum ExpirationState: Equatable {
-        case valid(Date)
+        case unexpired(Date)
         case expired(Date)
         case none
     }
@@ -261,14 +261,14 @@ struct ClipboardParsedJWT: Equatable {
 
     func expirationState(relativeTo now: Date = Date()) -> ExpirationState {
         guard let exp = expirationDate else { return .none }
-        return exp > now ? .valid(exp) : .expired(exp)
+        return exp > now ? .unexpired(exp) : .expired(exp)
     }
 
     func compactRowSubtitle(relativeTo now: Date = Date()) -> String {
         let alg = algorithm ?? "JWT"
         switch expirationState(relativeTo: now) {
-        case .valid:
-            return "\(alg) · 有效"
+        case .unexpired:
+            return "\(alg) · 未过期"
         case .expired:
             return "\(alg) · 已过期"
         case .none:
@@ -278,12 +278,12 @@ struct ClipboardParsedJWT: Equatable {
 
     func expirationBadgeText(relativeTo now: Date = Date()) -> String {
         switch expirationState(relativeTo: now) {
-        case .valid(let exp):
-            return "有效 · 至 \(ClipboardTimestampParser.formatShortLocalDateTime(exp))"
+        case .unexpired(let exp):
+            return "\(ClipboardTimestampParser.formatShortLocalDateTime(exp)) 到期"
         case .expired(let exp):
             return "已过期 · \(ClipboardTimestampParser.formatShortLocalDateTime(exp))"
         case .none:
-            return "未声明 exp 过期时间"
+            return "未指定过期时间"
         }
     }
 

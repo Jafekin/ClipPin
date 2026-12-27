@@ -151,15 +151,15 @@ extension HotkeyAction {
     var localizedDescription: String {
         switch self {
         case .screenshotEdit:
-            return "冻结屏幕并进入窗口吸附与向量标注"
+            return "选取区域或窗口后添加标注"
         case .screenshotCopy:
-            return "框选或单击窗口后直接复制 PNG 到剪贴板"
+            return "直接将所选区域或窗口复制到剪贴板"
         case .pinFromClipboard:
-            return "将当前剪贴板中的图片或文本悬浮贴在桌面"
+            return "将刚复制的图片或文字置于其他窗口上方"
         case .toggleClipboard:
-            return "显示或隐藏双栏剪贴板历史搜索面板"
+            return "搜索和粘贴之前复制的内容"
         case .toggleAllPins:
-            return "一键临时隐藏或恢复全部桌面贴图"
+            return "暂时隐藏贴图，再按一次恢复"
         }
     }
 }

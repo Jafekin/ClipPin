@@ -293,17 +293,6 @@ private final class ToolbarCapsuleChromeView: NSView {
         ctx.setLineWidth(0.75)
         ctx.strokePath()
 
-        // Inner crisp glass highlight rim
-        let innerRect = bounds.insetBy(dx: 1.0, dy: 1.0)
-        if innerRect.width > 2 && innerRect.height > 2 {
-            let innerPath = ToolbarDrawing.continuousRoundedCGPath(in: innerRect, radius: max(1, cornerRadius - 1.0))
-            ctx.addPath(innerPath)
-            ctx.setStrokeColor((isDark
-                ? NSColor.white.withAlphaComponent(0.16)
-                : NSColor.white.withAlphaComponent(0.72)).cgColor)
-            ctx.setLineWidth(0.5)
-            ctx.strokePath()
-        }
         ctx.restoreGState()
     }
 }
@@ -380,7 +369,7 @@ final class ToolbarIconButton: NSButton {
     var customTint: NSColor? {
         didSet { needsDisplay = true; updateAppearance() }
     }
-    var isPrimaryAccentPill = false {
+    var isPrimaryAction = false {
         didSet { needsDisplay = true; updateAppearance() }
     }
     var explicitAccessibilityLabel: String?
@@ -444,11 +433,10 @@ final class ToolbarIconButton: NSButton {
 
     func updateAppearance() {
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        if isPrimaryAccentPill {
+        if isPrimaryAction {
             let accent = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? .systemBlue
             layer?.backgroundColor = accent.withAlphaComponent(isHovered ? 0.88 : 1.0).cgColor
-            layer?.borderWidth = 0.5
-            layer?.borderColor = NSColor.white.withAlphaComponent(0.28).cgColor
+            layer?.borderWidth = 0
             contentTintColor = .white
             return
         }
@@ -461,9 +449,8 @@ final class ToolbarIconButton: NSButton {
         if isSelectedTool {
             let accent = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? .systemBlue
             layer?.backgroundColor = accent.withAlphaComponent(isDark ? 0.30 : 0.16).cgColor
-            layer?.borderWidth = 0.75
-            layer?.borderColor = accent.withAlphaComponent(isDark ? 0.58 : 0.36).cgColor
-            contentTintColor = accent
+            layer?.borderWidth = 0
+            contentTintColor = isDark ? .white : .controlAccentColor
         } else if isHovered {
             layer?.borderWidth = 0
             if customTint == .systemRed {
@@ -483,8 +470,7 @@ final class ToolbarIconButton: NSButton {
     }
 }
 
-/// Custom continuous pill segmented control with CoreText ink-centered `11.5pt` medium labels,
-/// vibrant active accent pill, hover feedback, and zero boxy AppKit `NSSegmentedControl` chrome.
+/// Text segments sized to the labels, including mixed CJK and Latin glyphs.
 final class ToolbarPillSegmentedControl: NSControl {
     var items: [String] {
         didSet { needsDisplay = true }
@@ -616,9 +602,7 @@ final class ToolbarPillSegmentedControl: NSControl {
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext, !items.isEmpty else { return }
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let accent = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? .systemBlue
-
-        // Outer recessed continuous pill track
+        // Keep the style controls visually quieter than the primary copy action.
         let trackPath = ToolbarDrawing.continuousRoundedCGPath(in: bounds, radius: 7.5)
         ctx.saveGState()
         ctx.addPath(trackPath)
@@ -626,14 +610,6 @@ final class ToolbarPillSegmentedControl: NSControl {
             ? NSColor.white.withAlphaComponent(0.08)
             : NSColor.black.withAlphaComponent(0.055)).cgColor)
         ctx.fillPath()
-
-        let trackBorderPath = ToolbarDrawing.continuousRoundedCGPath(in: bounds.insetBy(dx: 0.25, dy: 0.25), radius: 7.25)
-        ctx.addPath(trackBorderPath)
-        ctx.setStrokeColor((isDark
-            ? NSColor.white.withAlphaComponent(0.11)
-            : NSColor.black.withAlphaComponent(0.08)).cgColor)
-        ctx.setLineWidth(0.5)
-        ctx.strokePath()
 
         let count = items.count
         let segRects = computedSegmentRects()
@@ -664,15 +640,9 @@ final class ToolbarPillSegmentedControl: NSControl {
                     color: NSColor.black.withAlphaComponent(isDark ? 0.32 : 0.18).cgColor
                 )
                 ctx.addPath(pillPath)
-                ctx.setFillColor(accent.cgColor)
+                ctx.setFillColor((isDark ? NSColor(white: 0.39, alpha: 1) : NSColor.white).cgColor)
                 ctx.fillPath()
                 ctx.restoreGState()
-
-                let innerRim = ToolbarDrawing.continuousRoundedCGPath(in: segRect.insetBy(dx: 0.35, dy: 0.35), radius: 5.45)
-                ctx.addPath(innerRim)
-                ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.24).cgColor)
-                ctx.setLineWidth(0.5)
-                ctx.strokePath()
             } else if isHovered {
                 let hoverPath = ToolbarDrawing.continuousRoundedCGPath(in: segRect.insetBy(dx: 0.5, dy: 0.5), radius: 5.5)
                 ctx.addPath(hoverPath)
@@ -683,9 +653,7 @@ final class ToolbarPillSegmentedControl: NSControl {
             }
 
             let font = NSFont.systemFont(ofSize: 11.5, weight: isSelected ? .semibold : .medium)
-            let textColor = isSelected
-                ? NSColor.white
-                : NSColor.labelColor.withAlphaComponent(isDark ? 0.88 : 0.82)
+            let textColor = isSelected ? NSColor.labelColor : NSColor.secondaryLabelColor
             ToolbarDrawing.drawCenteredLabel(
                 title,
                 in: segRect,
@@ -807,19 +775,11 @@ final class ToolbarPillButton: NSButton {
             ctx.addPath(path)
             ctx.setFillColor(accent.withAlphaComponent(isDark ? 0.30 : 0.16).cgColor)
             ctx.fillPath()
-            ctx.addPath(path)
-            ctx.setStrokeColor(accent.withAlphaComponent(isDark ? 0.62 : 0.40).cgColor)
-            ctx.setLineWidth(0.75)
-            ctx.strokePath()
         } else {
             let bgAlpha: CGFloat = isHovered ? (isDark ? 0.13 : 0.08) : (isDark ? 0.08 : 0.05)
             ctx.addPath(path)
             ctx.setFillColor((isDark ? NSColor.white : NSColor.black).withAlphaComponent(bgAlpha).cgColor)
             ctx.fillPath()
-            ctx.addPath(path)
-            ctx.setStrokeColor((isDark ? NSColor.white.withAlphaComponent(0.11) : NSColor.black.withAlphaComponent(0.08)).cgColor)
-            ctx.setLineWidth(0.5)
-            ctx.strokePath()
         }
 
         let labelColor = active
@@ -1036,10 +996,6 @@ final class StrokeWidthDotButton: NSButton {
             ctx.addPath(pillPath)
             ctx.setFillColor(accent.withAlphaComponent(isDark ? 0.30 : 0.16).cgColor)
             ctx.fillPath()
-            ctx.addPath(pillPath)
-            ctx.setStrokeColor(accent.withAlphaComponent(isDark ? 0.58 : 0.36).cgColor)
-            ctx.setLineWidth(0.75)
-            ctx.strokePath()
         } else if isHovered {
             ctx.addPath(pillPath)
             ctx.setFillColor((isDark ? NSColor.white.withAlphaComponent(0.11) : NSColor.black.withAlphaComponent(0.06)).cgColor)
@@ -1092,6 +1048,8 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
     private var undoButton: ToolbarIconButton?
     private var redoButton: ToolbarIconButton?
     private var watermarkTextField: NSTextField?
+    private weak var watermarkToggle: ToolbarPillButton?
+    private var isApplyingLiveEdit = false
     private var strokePresetsInFlight: [Double] = [2.0, 4.0, 7.0]
     private var wasMountedInWindow = false
 
@@ -1109,13 +1067,13 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
     private enum PrimaryGroup: String, CaseIterable {
         case select
         case shape
-        case spotlight
         case arrow
         case brush
-        case magnifier
         case text
         case serial
         case mosaic
+        case spotlight
+        case magnifier
         case eraser
 
         func defaultTool(current: AnnotationToolKind) -> AnnotationToolKind {
@@ -1157,7 +1115,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
             case .shape:
                 return activeTool == .ellipse ? "circle" : "square"
             case .spotlight:
-                return "scope"
+                return "rectangle.inset.filled"
             case .arrow:
                 if activeTool == .polyline {
                     return "point.topleft.down.curvedto.point.bottomright.up"
@@ -1167,11 +1125,11 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
                 }
                 return "arrow.up.right"
             case .brush:
-                return activeTool == .marker ? "highlighter" : "pencil.tip"
+                return activeTool == .marker ? "highlighter" : "pencil"
             case .magnifier:
                 return "plus.magnifyingglass"
             case .text:
-                return activeTool == .watermark ? "seal" : "textformat"
+                return activeTool == .watermark ? "text.rectangle" : "textformat"
             case .serial:
                 return "1.circle"
             case .mosaic:
@@ -1192,15 +1150,15 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
 
         var tooltip: String {
             switch self {
-            case .select: return "选择与移动 (V) · ⌥拖拽复制 · ⌃拖拽关闭吸附 · Tab 切换 · 方向键微移 · ⌘[/] 调层级 · ⌘D 复制 · ⌫ 删除"
-            case .shape: return "形状：矩形 (R) / 椭圆 (O) · 按住 ⇧ 正方/正圆"
+            case .select: return "选择与移动 (V)"
+            case .shape: return "矩形 (R) / 椭圆 (O)"
             case .spotlight: return "聚光灯 / 高亮 (S)"
-            case .arrow: return "箭头 / 直线 (A / L) · 折线 (⇧L) · 按住 ⇧ 45° 吸附"
+            case .arrow: return "箭头 / 直线 (A / L) / 折线 (⇧L)"
             case .brush: return "画笔 / 荧光笔 (B / H)"
             case .magnifier: return "放大镜 (M)"
             case .text: return "文字 (T) / 水印 (W)"
             case .serial: return "序号标记 (N)"
-            case .mosaic: return "马赛克 / 模糊 / 智能文字打码 (X)"
+            case .mosaic: return "马赛克 / 模糊 / 文字打码 (X)"
             case .eraser: return "橡皮擦 (E)"
             }
         }
@@ -1285,6 +1243,13 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
         undoButton?.updateAppearance()
         redoButton?.isEnabled = delegate.canRedo
         redoButton?.updateAppearance()
+
+        // A field editor or a slider is still tracking its input while its action
+        // synchronously updates the document. Keep that control in the view tree.
+        if isApplyingLiveEdit {
+            watermarkToggle?.state = delegate.document.watermark?.isEnabled == true ? .on : .off
+            return
+        }
         rebuildSecondaryBar()
         relayoutCapsules()
     }
@@ -1330,6 +1295,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
 
         let symConfig = NSImage.SymbolConfiguration(pointSize: 14.0, weight: .medium)
         for group in PrimaryGroup.allCases {
+            if group == .shape || group == .mosaic { x += 6 }
             let btn = makeIconButton(
                 symbol: group.symbolName(activeTool: active, style: style),
                 tooltip: group.tooltip,
@@ -1429,20 +1395,8 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
                 target: self,
                 action: #selector(handleCancel)
             )
-            cancelBtn.customTint = .systemRed
             host.addSubview(cancelBtn)
             x += step + 2
-
-            let doneBtn = makeIconButton(
-                symbol: "checkmark",
-                tooltip: "完成并复制 (↵ / ⌘C)",
-                frame: CGRect(x: x, y: midY, width: 36, height: btnSize),
-                target: self,
-                action: #selector(handleFinishCopy)
-            )
-            doneBtn.isPrimaryAccentPill = true
-            host.addSubview(doneBtn)
-            x += 38
         } else {
             let ocrBtn = makeIconButton(
                 symbol: "text.viewfinder",
@@ -1472,23 +1426,25 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
                     target: self,
                     action: #selector(handleCancel)
                 )
-                cancelBtn.customTint = .systemRed
                 host.addSubview(cancelBtn)
                 x += step + 2
             }
-
-            let doneBtn = makeIconButton(
-                symbol: "checkmark",
-                tooltip: "完成标注 (ESC)",
-                frame: CGRect(x: x, y: midY, width: 36, height: btnSize),
-                target: self,
-                action: #selector(handleFinishCopy)
-            )
-            doneBtn.isPrimaryAccentPill = true
-            host.addSubview(doneBtn)
-            x += 38
         }
 
+        let doneBtn = makeIconButton(
+            tooltip: delegate.showCaptureActions ? "完成并复制 (↵ / ⌘C)" : "完成标注 (ESC)",
+            frame: CGRect(x: x, y: midY, width: 50, height: btnSize),
+            target: self,
+            action: #selector(handleFinishCopy)
+        )
+        doneBtn.identifier = NSUserInterfaceItemIdentifier("finish")
+        doneBtn.isPrimaryAction = true
+        doneBtn.attributedTitle = NSAttributedString(
+            string: delegate.showCaptureActions ? "复制" : "完成",
+            attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: NSColor.white]
+        )
+        host.addSubview(doneBtn)
+        x += doneBtn.frame.width + 2
         primaryCapsule.frame = CGRect(x: 0, y: 0, width: x + 7, height: primaryHeight)
     }
 
@@ -1590,7 +1546,8 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
             x += width + 6
         }
 
-        func addToggle(title: String, tooltip: String? = nil, isOn: Bool, width: CGFloat, action: Selector) {
+        @discardableResult
+        func addToggle(title: String, tooltip: String? = nil, isOn: Bool, width: CGFloat, action: Selector) -> ToolbarPillButton {
             let btn = ToolbarPillButton(
                 title: title,
                 isToggle: true,
@@ -1602,6 +1559,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
             btn.toolTip = tooltip ?? title
             host.addSubview(btn)
             x += width + 5
+            return btn
         }
 
         func addActionPill(title: String, tooltip: String? = nil, enabled: Bool = true, width: CGFloat, action: Selector) {
@@ -1787,7 +1745,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
             addSegment(items: ["文字", "水印"], selected: 1, width: 88, tooltip: "文字 (T) / 水印 (W)", action: #selector(handleTextSubtool(_:)))
             addSep()
             let isOn = delegate.document.watermark?.isEnabled ?? false
-            addToggle(title: isOn ? "已开" : "开启", isOn: isOn, width: 46, action: #selector(handleWatermarkToggle(_:)))
+            watermarkToggle = addToggle(title: "显示水印", isOn: isOn, width: 64, action: #selector(handleWatermarkToggle(_:)))
 
             let wmText = delegate.document.watermark?.text ?? style.watermarkText
             let tfBox = WatermarkInputContainerView(
@@ -1865,7 +1823,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
     // MARK: - UI Factory
 
     private func makeIconButton(
-        symbol: String,
+        symbol: String? = nil,
         tooltip: String,
         frame: CGRect,
         target: AnyObject,
@@ -1875,9 +1833,11 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
         btn.isBordered = false
         btn.title = ""
         btn.toolTip = tooltip
-        btn.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tooltip)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 14.0, weight: .medium))
-        btn.imagePosition = .imageOnly
+        if let symbol {
+            btn.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tooltip)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 14.0, weight: .medium))
+            btn.imagePosition = .imageOnly
+        }
         btn.target = target
         btn.action = action
         btn.updateAppearance()
@@ -2017,9 +1977,20 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
         delegate?.toolbarDidUpdateStyle { $0.serialFilled = on }
     }
 
+    private func applyLiveEdit(_ edit: () -> Void) {
+        isApplyingLiveEdit = true
+        defer { isApplyingLiveEdit = false }
+        edit()
+    }
+
+    private func updateSlider(_ sender: NSSlider, _ key: WritableKeyPath<AnnotationToolStyle, Double>) {
+        applyLiveEdit {
+            delegate?.toolbarDidUpdateStyle { $0[keyPath: key] = sender.doubleValue }
+        }
+    }
+
     @objc private func handleFontSizeSlider(_ sender: NSSlider) {
-        let val = sender.doubleValue
-        delegate?.toolbarDidUpdateStyle { $0.fontSize = val }
+        updateSlider(sender, \.fontSize)
     }
 
     @objc private func handleSpotlightModeChange(_ sender: ToolbarPillSegmentedControl) {
@@ -2037,8 +2008,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
     }
 
     @objc private func handleSpotlightOpacitySlider(_ sender: NSSlider) {
-        let val = sender.doubleValue
-        delegate?.toolbarDidUpdateStyle { $0.spotlightOpacity = val }
+        updateSlider(sender, \.spotlightOpacity)
     }
 
     @objc private func handleMosaicModeChange(_ sender: ToolbarPillSegmentedControl) {
@@ -2047,8 +2017,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
     }
 
     @objc private func handleMosaicStrengthSlider(_ sender: NSSlider) {
-        let val = sender.doubleValue
-        delegate?.toolbarDidUpdateStyle { $0.mosaicStrength = val }
+        updateSlider(sender, \.mosaicStrength)
     }
 
     @objc private func handleMagnifierShapeChange(_ sender: ToolbarPillSegmentedControl) {
@@ -2062,8 +2031,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
     }
 
     @objc private func handleSerialSizeSlider(_ sender: NSSlider) {
-        let val = sender.doubleValue
-        delegate?.toolbarDidUpdateStyle { $0.serialRadius = val }
+        updateSlider(sender, \.serialRadius)
     }
 
     @objc private func handleWatermarkToggle(_ sender: NSButton) {
@@ -2071,22 +2039,20 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
     }
 
     @objc private func handleWatermarkOpacity(_ sender: NSSlider) {
-        let val = sender.doubleValue
-        delegate?.toolbarDidUpdateStyle { $0.watermarkOpacity = val }
+        updateSlider(sender, \.watermarkOpacity)
     }
 
     @objc private func handleWatermarkFontSize(_ sender: NSSlider) {
-        let val = sender.doubleValue
-        delegate?.toolbarDidUpdateStyle { $0.watermarkFontSize = val }
+        updateSlider(sender, \.watermarkFontSize)
     }
 
     @objc private func handleWatermarkRotation(_ sender: NSSlider) {
-        let val = sender.doubleValue
-        delegate?.toolbarDidUpdateStyle { $0.watermarkRotation = val }
+        updateSlider(sender, \.watermarkRotation)
     }
 
     func controlTextDidChange(_ obj: Notification) {
         guard let tf = obj.object as? NSTextField, tf === watermarkTextField else { return }
-        delegate?.toolbarDidChangeWatermarkText(tf.stringValue)
+        guard (tf.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return }
+        applyLiveEdit { delegate?.toolbarDidChangeWatermarkText(tf.stringValue) }
     }
 }

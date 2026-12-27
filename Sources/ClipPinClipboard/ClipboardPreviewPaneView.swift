@@ -17,7 +17,7 @@ final class ClipboardPreviewPaneView: NSView {
 
     private let leftDivider = ClipboardHairlineView()
 
-    // Header bar (type badge + summary + contextual pill + icon toolbar)
+    // Preview title and actions
     private let toolbarView = NSView()
     private let headerDivider = ClipboardHairlineView()
     private let typeBadgeBox = NSView()
@@ -25,7 +25,7 @@ final class ClipboardPreviewPaneView: NSView {
     private let typeBadgeLabel = NSTextField(labelWithString: "")
     private let headerSummaryLabel = NSTextField(labelWithString: "")
 
-    private let contextualActionPill = ClipboardActionPillButton()
+    private let contextualActionButton = ClipboardActionButton()
     private let pinToDesktopButton: ClipboardIconButton
     private let pinToListButton: ClipboardIconButton
     private let pasteButton: ClipboardIconButton
@@ -38,9 +38,7 @@ final class ClipboardPreviewPaneView: NSView {
     private let textContainerBox = NSView()
     private let textScrollView = NSScrollView()
     private let textView = ClipboardCodeSafeTextView()
-    private var isCodeStyledText = false
-    private var activeCodeSourceText: String?
-    private var activeCodeLanguageBadge: String?
+    private var activeText: (source: String, flavor: ClipboardTextFlavor)?
     private var activeSearchQuery: String = ""
 
     // 2) Image + OCR preview
@@ -48,7 +46,7 @@ final class ClipboardPreviewPaneView: NSView {
     private let imageStageBox = NSView()
     private let previewImageView = ClipboardFittedImagePreviewView()
     private let ocrBox = NSView()
-    private let ocrHeaderLabel = NSTextField(labelWithString: "图中识别文字")
+    private let ocrHeaderLabel = NSTextField(labelWithString: "图片中的文字")
     private let ocrScrollView = NSScrollView()
     private let ocrTextView = NSTextView()
 
@@ -62,20 +60,12 @@ final class ClipboardPreviewPaneView: NSView {
 
     // 4) URL preview card
     private let urlPreviewContainer = NSView()
-    private let urlCardBox = NSView()
-    private let urlGlobeIconBox = NSView()
-    private let urlGlobeIconView = NSImageView()
-    private let urlHostLabel = NSTextField(labelWithString: "")
-    private let urlSecurityPillBox = NSView()
-    private let urlSecurityDot = NSView()
-    private let urlSecurityLabel = NSTextField(labelWithString: "")
     private var urlHostSpecRow: ClipboardColorSpecRowView!
     private var urlPathSpecRow: ClipboardColorSpecRowView!
     private let urlFullBox = NSView()
     private let urlFullHeaderLabel = NSTextField(labelWithString: "完整链接")
     private let urlFullStringTextView = ClipboardCodeSafeTextView()
     private let urlFullScrollView = NSScrollView()
-    private var currentURLIsHTTPS = true
 
     // 5) File preview card + file list
     private let filePreviewContainer = NSView()
@@ -88,30 +78,22 @@ final class ClipboardPreviewPaneView: NSView {
 
     // 5b) Unix Epoch Timestamp preview card
     private let timestampPreviewContainer = NSView()
-    private let timestampHeroCardBox = NSView()
-    private let timestampIconBox = NSView()
-    private let timestampIconView = NSImageView()
+    private let timestampHeader = NSView()
     private let timestampLocalHeroLabel = NSTextField(labelWithString: "")
     private let timestampRelativeSubLabel = NSTextField(labelWithString: "")
-    private let timestampCopyISOPill = ClipboardActionPillButton()
+    private let timestampCopyISOButton = ClipboardActionButton()
     private let timestampSpecsStack = NSStackView()
     private var timestampSpecRows: [ClipboardColorSpecRowView] = []
     private var timestampISOHandler: (() -> Void)?
 
     // 5c) Offline JWT Token preview card
     private let jwtPreviewContainer = NSView()
-    private let jwtStatusCardBox = NSView()
-    private let jwtIconBox = NSView()
-    private let jwtIconView = NSImageView()
     private let jwtClaimsSummaryLabel = NSTextField(labelWithString: "")
-    private let jwtExpPillBox = NSView()
-    private let jwtExpDot = NSView()
     private let jwtExpLabel = NSTextField(labelWithString: "")
     private let jwtCodeBox = NSView()
     private let jwtScrollView = NSScrollView()
     private let jwtTextView = ClipboardCodeSafeTextView()
     private var activeParsedJWT: ClipboardParsedJWT?
-    private var currentJWTExpState: ClipboardParsedJWT.ExpirationState = .none
 
     // 6) Empty state
     private let emptyStateView = NSView()
@@ -162,6 +144,7 @@ final class ClipboardPreviewPaneView: NSView {
         deleteButton.isDestructive = true
 
         super.init(frame: frameRect)
+        wantsLayer = true
         setupHierarchy()
         wireButtons()
         updateColors()
@@ -181,10 +164,10 @@ final class ClipboardPreviewPaneView: NSView {
         pasteButton.action = #selector(handlePaste)
         deleteButton.target = self
         deleteButton.action = #selector(handleDelete)
-        contextualActionPill.onClick = { [weak self] in
+        contextualActionButton.onClick = { [weak self] in
             self?.contextualActionHandler?()
         }
-        timestampCopyISOPill.onClick = { [weak self] in
+        timestampCopyISOButton.onClick = { [weak self] in
             self?.timestampISOHandler?()
         }
     }
@@ -200,11 +183,6 @@ final class ClipboardPreviewPaneView: NSView {
         headerDivider.translatesAutoresizingMaskIntoConstraints = false
         addSubview(headerDivider)
 
-        typeBadgeBox.wantsLayer = true
-        typeBadgeBox.layer?.cornerRadius = 5.5
-        typeBadgeBox.layer?.cornerCurve = .continuous
-        typeBadgeBox.layer?.masksToBounds = true
-        typeBadgeBox.layer?.borderWidth = 0.5
         typeBadgeBox.setContentHuggingPriority(.required, for: .horizontal)
         typeBadgeBox.setContentCompressionResistancePriority(.required, for: .horizontal)
         typeBadgeBox.translatesAutoresizingMaskIntoConstraints = false
@@ -213,7 +191,7 @@ final class ClipboardPreviewPaneView: NSView {
         typeBadgeIcon.translatesAutoresizingMaskIntoConstraints = false
         typeBadgeBox.addSubview(typeBadgeIcon)
 
-        typeBadgeLabel.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        typeBadgeLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
         typeBadgeLabel.lineBreakMode = .byClipping
         typeBadgeLabel.setContentHuggingPriority(.required, for: .horizontal)
         typeBadgeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -232,10 +210,10 @@ final class ClipboardPreviewPaneView: NSView {
         headerSpacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
         headerSpacer.translatesAutoresizingMaskIntoConstraints = false
 
-        contextualActionPill.isHidden = true
-        contextualActionPill.setContentHuggingPriority(.required, for: .horizontal)
-        contextualActionPill.setContentCompressionResistancePriority(.required, for: .horizontal)
-        contextualActionPill.translatesAutoresizingMaskIntoConstraints = false
+        contextualActionButton.isHidden = true
+        contextualActionButton.setContentHuggingPriority(.required, for: .horizontal)
+        contextualActionButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        contextualActionButton.translatesAutoresizingMaskIntoConstraints = false
 
         let buttonStack = NSStackView(views: [pinToDesktopButton, pinToListButton, pasteButton, deleteButton])
         buttonStack.orientation = .horizontal
@@ -249,7 +227,7 @@ final class ClipboardPreviewPaneView: NSView {
             typeBadgeBox,
             headerSummaryLabel,
             headerSpacer,
-            contextualActionPill,
+            contextualActionButton,
             buttonStack,
         ])
         headerBarStack.orientation = .horizontal
@@ -298,13 +276,13 @@ final class ClipboardPreviewPaneView: NSView {
 
             typeBadgeBox.heightAnchor.constraint(equalToConstant: 21),
 
-            typeBadgeIcon.leadingAnchor.constraint(equalTo: typeBadgeBox.leadingAnchor, constant: 6.5),
+            typeBadgeIcon.leadingAnchor.constraint(equalTo: typeBadgeBox.leadingAnchor),
             typeBadgeIcon.centerYAnchor.constraint(equalTo: typeBadgeBox.centerYAnchor),
             typeBadgeIcon.widthAnchor.constraint(equalToConstant: 11),
             typeBadgeIcon.heightAnchor.constraint(equalToConstant: 11),
 
             typeBadgeLabel.leadingAnchor.constraint(equalTo: typeBadgeIcon.trailingAnchor, constant: 4),
-            typeBadgeLabel.trailingAnchor.constraint(equalTo: typeBadgeBox.trailingAnchor, constant: -7),
+            typeBadgeLabel.trailingAnchor.constraint(equalTo: typeBadgeBox.trailingAnchor),
             typeBadgeLabel.centerYAnchor.constraint(equalTo: typeBadgeBox.centerYAnchor),
 
             headerDivider.leadingAnchor.constraint(equalTo: leftDivider.trailingAnchor, constant: 14),
@@ -370,7 +348,6 @@ final class ClipboardPreviewPaneView: NSView {
         imageStageBox.layer?.cornerRadius = 9
         imageStageBox.layer?.cornerCurve = .continuous
         imageStageBox.layer?.masksToBounds = true
-        imageStageBox.layer?.borderWidth = 0.5
         imageStageBox.translatesAutoresizingMaskIntoConstraints = false
         imagePreviewContainer.addSubview(imageStageBox)
 
@@ -381,7 +358,6 @@ final class ClipboardPreviewPaneView: NSView {
         ocrBox.layer?.cornerRadius = 8.5
         ocrBox.layer?.cornerCurve = .continuous
         ocrBox.layer?.masksToBounds = true
-        ocrBox.layer?.borderWidth = 0.5
         ocrBox.isHidden = true
         ocrBox.translatesAutoresizingMaskIntoConstraints = false
         imagePreviewContainer.addSubview(ocrBox)
@@ -530,55 +506,6 @@ final class ClipboardPreviewPaneView: NSView {
         urlPreviewContainer.translatesAutoresizingMaskIntoConstraints = false
         contentArea.addSubview(urlPreviewContainer)
 
-        urlCardBox.wantsLayer = true
-        urlCardBox.layer?.cornerRadius = 10
-        urlCardBox.layer?.cornerCurve = .continuous
-        urlCardBox.layer?.masksToBounds = true
-        urlCardBox.layer?.borderWidth = 0.5
-        urlCardBox.translatesAutoresizingMaskIntoConstraints = false
-        urlPreviewContainer.addSubview(urlCardBox)
-
-        urlGlobeIconBox.wantsLayer = true
-        urlGlobeIconBox.layer?.cornerRadius = 8
-        urlGlobeIconBox.layer?.cornerCurve = .continuous
-        urlGlobeIconBox.translatesAutoresizingMaskIntoConstraints = false
-        urlCardBox.addSubview(urlGlobeIconBox)
-
-        let globeCfg = NSImage.SymbolConfiguration(pointSize: 16, weight: .medium)
-        urlGlobeIconView.image = NSImage(systemSymbolName: "safari.fill", accessibilityDescription: nil)?
-            .withSymbolConfiguration(globeCfg)
-        urlGlobeIconView.contentTintColor = .controlAccentColor
-        urlGlobeIconView.translatesAutoresizingMaskIntoConstraints = false
-        urlGlobeIconBox.addSubview(urlGlobeIconView)
-
-        urlHostLabel.font = NSFont.systemFont(ofSize: 14, weight: .semibold)
-        urlHostLabel.textColor = .labelColor
-        urlHostLabel.lineBreakMode = .byTruncatingTail
-        urlHostLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        urlHostLabel.translatesAutoresizingMaskIntoConstraints = false
-        urlCardBox.addSubview(urlHostLabel)
-
-        urlSecurityPillBox.wantsLayer = true
-        urlSecurityPillBox.layer?.cornerRadius = 5
-        urlSecurityPillBox.layer?.cornerCurve = .continuous
-        urlSecurityPillBox.layer?.masksToBounds = true
-        urlSecurityPillBox.setContentHuggingPriority(.required, for: .horizontal)
-        urlSecurityPillBox.setContentCompressionResistancePriority(.required, for: .horizontal)
-        urlSecurityPillBox.translatesAutoresizingMaskIntoConstraints = false
-        urlCardBox.addSubview(urlSecurityPillBox)
-
-        urlSecurityDot.wantsLayer = true
-        urlSecurityDot.layer?.cornerRadius = 2.5
-        urlSecurityDot.translatesAutoresizingMaskIntoConstraints = false
-        urlSecurityPillBox.addSubview(urlSecurityDot)
-
-        urlSecurityLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
-        urlSecurityLabel.lineBreakMode = .byClipping
-        urlSecurityLabel.setContentHuggingPriority(.required, for: .horizontal)
-        urlSecurityLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        urlSecurityLabel.translatesAutoresizingMaskIntoConstraints = false
-        urlSecurityPillBox.addSubview(urlSecurityLabel)
-
         urlHostSpecRow = ClipboardColorSpecRowView(label: "域名")
         urlHostSpecRow.onCopy = { [weak self] val in self?.onCopyColorValue?(val) }
         urlHostSpecRow.translatesAutoresizingMaskIntoConstraints = false
@@ -593,7 +520,6 @@ final class ClipboardPreviewPaneView: NSView {
         urlFullBox.layer?.cornerRadius = 9.5
         urlFullBox.layer?.cornerCurve = .continuous
         urlFullBox.layer?.masksToBounds = true
-        urlFullBox.layer?.borderWidth = 0.5
         urlFullBox.translatesAutoresizingMaskIntoConstraints = false
         urlPreviewContainer.addSubview(urlFullBox)
 
@@ -628,39 +554,9 @@ final class ClipboardPreviewPaneView: NSView {
             urlPreviewContainer.topAnchor.constraint(equalTo: contentArea.topAnchor, constant: 6),
             urlPreviewContainer.bottomAnchor.constraint(equalTo: contentArea.bottomAnchor, constant: -6),
 
-            urlCardBox.leadingAnchor.constraint(equalTo: urlPreviewContainer.leadingAnchor),
-            urlCardBox.trailingAnchor.constraint(equalTo: urlPreviewContainer.trailingAnchor),
-            urlCardBox.topAnchor.constraint(equalTo: urlPreviewContainer.topAnchor),
-            urlCardBox.heightAnchor.constraint(equalToConstant: 58),
-
-            urlGlobeIconBox.leadingAnchor.constraint(equalTo: urlCardBox.leadingAnchor, constant: 12),
-            urlGlobeIconBox.centerYAnchor.constraint(equalTo: urlCardBox.centerYAnchor),
-            urlGlobeIconBox.widthAnchor.constraint(equalToConstant: 34),
-            urlGlobeIconBox.heightAnchor.constraint(equalToConstant: 34),
-
-            urlGlobeIconView.centerXAnchor.constraint(equalTo: urlGlobeIconBox.centerXAnchor),
-            urlGlobeIconView.centerYAnchor.constraint(equalTo: urlGlobeIconBox.centerYAnchor),
-
-            urlHostLabel.leadingAnchor.constraint(equalTo: urlGlobeIconBox.trailingAnchor, constant: 10),
-            urlHostLabel.trailingAnchor.constraint(lessThanOrEqualTo: urlSecurityPillBox.leadingAnchor, constant: -8),
-            urlHostLabel.centerYAnchor.constraint(equalTo: urlCardBox.centerYAnchor),
-
-            urlSecurityPillBox.trailingAnchor.constraint(equalTo: urlCardBox.trailingAnchor, constant: -12),
-            urlSecurityPillBox.centerYAnchor.constraint(equalTo: urlCardBox.centerYAnchor),
-            urlSecurityPillBox.heightAnchor.constraint(equalToConstant: 21),
-
-            urlSecurityDot.leadingAnchor.constraint(equalTo: urlSecurityPillBox.leadingAnchor, constant: 7),
-            urlSecurityDot.centerYAnchor.constraint(equalTo: urlSecurityPillBox.centerYAnchor),
-            urlSecurityDot.widthAnchor.constraint(equalToConstant: 5),
-            urlSecurityDot.heightAnchor.constraint(equalToConstant: 5),
-
-            urlSecurityLabel.leadingAnchor.constraint(equalTo: urlSecurityDot.trailingAnchor, constant: 4.5),
-            urlSecurityLabel.trailingAnchor.constraint(equalTo: urlSecurityPillBox.trailingAnchor, constant: -7.5),
-            urlSecurityLabel.centerYAnchor.constraint(equalTo: urlSecurityPillBox.centerYAnchor),
-
             urlHostSpecRow.leadingAnchor.constraint(equalTo: urlPreviewContainer.leadingAnchor),
             urlHostSpecRow.trailingAnchor.constraint(equalTo: urlPreviewContainer.trailingAnchor),
-            urlHostSpecRow.topAnchor.constraint(equalTo: urlCardBox.bottomAnchor, constant: 8),
+            urlHostSpecRow.topAnchor.constraint(equalTo: urlPreviewContainer.topAnchor),
 
             urlPathSpecRow.leadingAnchor.constraint(equalTo: urlPreviewContainer.leadingAnchor),
             urlPathSpecRow.trailingAnchor.constraint(equalTo: urlPreviewContainer.trailingAnchor),
@@ -690,7 +586,6 @@ final class ClipboardPreviewPaneView: NSView {
         fileImageStageBox.layer?.cornerRadius = 9
         fileImageStageBox.layer?.cornerCurve = .continuous
         fileImageStageBox.layer?.masksToBounds = true
-        fileImageStageBox.layer?.borderWidth = 0.5
         fileImageStageBox.isHidden = true
         fileImageStageBox.translatesAutoresizingMaskIntoConstraints = false
         filePreviewContainer.addSubview(fileImageStageBox)
@@ -759,30 +654,12 @@ final class ClipboardPreviewPaneView: NSView {
         timestampPreviewContainer.translatesAutoresizingMaskIntoConstraints = false
         contentArea.addSubview(timestampPreviewContainer)
 
-        timestampHeroCardBox.wantsLayer = true
-        timestampHeroCardBox.layer?.cornerRadius = 10.5
-        timestampHeroCardBox.layer?.cornerCurve = .continuous
-        timestampHeroCardBox.layer?.masksToBounds = true
-        timestampHeroCardBox.layer?.borderWidth = 0.5
-        timestampHeroCardBox.translatesAutoresizingMaskIntoConstraints = false
-        timestampPreviewContainer.addSubview(timestampHeroCardBox)
-
-        timestampIconBox.wantsLayer = true
-        timestampIconBox.layer?.cornerRadius = 9
-        timestampIconBox.layer?.cornerCurve = .continuous
-        timestampIconBox.translatesAutoresizingMaskIntoConstraints = false
-        timestampHeroCardBox.addSubview(timestampIconBox)
-
-        let clockCfg = NSImage.SymbolConfiguration(pointSize: 16.5, weight: .medium)
-        timestampIconView.image = NSImage(systemSymbolName: "clock.fill", accessibilityDescription: nil)?
-            .withSymbolConfiguration(clockCfg)
-        timestampIconView.contentTintColor = .controlAccentColor
-        timestampIconView.translatesAutoresizingMaskIntoConstraints = false
-        timestampIconBox.addSubview(timestampIconView)
+        timestampHeader.translatesAutoresizingMaskIntoConstraints = false
+        timestampPreviewContainer.addSubview(timestampHeader)
 
         timestampLocalHeroLabel.font = NSFont.monospacedSystemFont(ofSize: 16.0, weight: .semibold)
         timestampLocalHeroLabel.textColor = .labelColor
-        timestampLocalHeroLabel.lineBreakMode = .byClipping
+        timestampLocalHeroLabel.lineBreakMode = .byTruncatingTail
         timestampLocalHeroLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         timestampLocalHeroLabel.translatesAutoresizingMaskIntoConstraints = false
 
@@ -797,17 +674,17 @@ final class ClipboardPreviewPaneView: NSView {
         heroTextStack.alignment = .leading
         heroTextStack.spacing = 2
         heroTextStack.translatesAutoresizingMaskIntoConstraints = false
-        timestampHeroCardBox.addSubview(heroTextStack)
+        timestampHeader.addSubview(heroTextStack)
 
-        timestampCopyISOPill.configure(
+        timestampCopyISOButton.configure(
             symbolName: "globe",
             title: "复制 ISO 8601",
             tooltip: "复制 UTC ISO-8601 标准时间"
         )
-        timestampCopyISOPill.setContentHuggingPriority(.required, for: .horizontal)
-        timestampCopyISOPill.setContentCompressionResistancePriority(.required, for: .horizontal)
-        timestampCopyISOPill.translatesAutoresizingMaskIntoConstraints = false
-        timestampHeroCardBox.addSubview(timestampCopyISOPill)
+        timestampCopyISOButton.setContentHuggingPriority(.required, for: .horizontal)
+        timestampCopyISOButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        timestampCopyISOButton.translatesAutoresizingMaskIntoConstraints = false
+        timestampHeader.addSubview(timestampCopyISOButton)
 
         let rowSpecs: [(label: String, toast: String)] = [
             ("本地时间", "已复制本地时间"),
@@ -844,29 +721,21 @@ final class ClipboardPreviewPaneView: NSView {
             timestampPreviewContainer.topAnchor.constraint(equalTo: contentArea.topAnchor, constant: 6),
             tsBottomConstraint,
 
-            timestampHeroCardBox.leadingAnchor.constraint(equalTo: timestampPreviewContainer.leadingAnchor),
-            timestampHeroCardBox.trailingAnchor.constraint(equalTo: timestampPreviewContainer.trailingAnchor),
-            timestampHeroCardBox.topAnchor.constraint(equalTo: timestampPreviewContainer.topAnchor),
-            timestampHeroCardBox.heightAnchor.constraint(equalToConstant: 72),
+            timestampHeader.leadingAnchor.constraint(equalTo: timestampPreviewContainer.leadingAnchor),
+            timestampHeader.trailingAnchor.constraint(equalTo: timestampPreviewContainer.trailingAnchor),
+            timestampHeader.topAnchor.constraint(equalTo: timestampPreviewContainer.topAnchor),
+            timestampHeader.heightAnchor.constraint(equalToConstant: 56),
 
-            timestampIconBox.leadingAnchor.constraint(equalTo: timestampHeroCardBox.leadingAnchor, constant: 12),
-            timestampIconBox.centerYAnchor.constraint(equalTo: timestampHeroCardBox.centerYAnchor),
-            timestampIconBox.widthAnchor.constraint(equalToConstant: 36),
-            timestampIconBox.heightAnchor.constraint(equalToConstant: 36),
+            heroTextStack.leadingAnchor.constraint(equalTo: timestampHeader.leadingAnchor, constant: 10),
+            heroTextStack.trailingAnchor.constraint(lessThanOrEqualTo: timestampCopyISOButton.leadingAnchor, constant: -10),
+            heroTextStack.centerYAnchor.constraint(equalTo: timestampHeader.centerYAnchor),
 
-            timestampIconView.centerXAnchor.constraint(equalTo: timestampIconBox.centerXAnchor),
-            timestampIconView.centerYAnchor.constraint(equalTo: timestampIconBox.centerYAnchor),
-
-            heroTextStack.leadingAnchor.constraint(equalTo: timestampIconBox.trailingAnchor, constant: 10),
-            heroTextStack.trailingAnchor.constraint(lessThanOrEqualTo: timestampCopyISOPill.leadingAnchor, constant: -10),
-            heroTextStack.centerYAnchor.constraint(equalTo: timestampHeroCardBox.centerYAnchor),
-
-            timestampCopyISOPill.trailingAnchor.constraint(equalTo: timestampHeroCardBox.trailingAnchor, constant: -12),
-            timestampCopyISOPill.centerYAnchor.constraint(equalTo: timestampHeroCardBox.centerYAnchor),
+            timestampCopyISOButton.trailingAnchor.constraint(equalTo: timestampHeader.trailingAnchor, constant: -12),
+            timestampCopyISOButton.centerYAnchor.constraint(equalTo: timestampHeader.centerYAnchor),
 
             timestampSpecsStack.leadingAnchor.constraint(equalTo: timestampPreviewContainer.leadingAnchor),
             timestampSpecsStack.trailingAnchor.constraint(equalTo: timestampPreviewContainer.trailingAnchor),
-            timestampSpecsStack.topAnchor.constraint(equalTo: timestampHeroCardBox.bottomAnchor, constant: 10),
+            timestampSpecsStack.topAnchor.constraint(equalTo: timestampHeader.bottomAnchor, constant: 10),
             timestampSpecsStack.bottomAnchor.constraint(equalTo: timestampPreviewContainer.bottomAnchor),
         ])
 
@@ -880,62 +749,23 @@ final class ClipboardPreviewPaneView: NSView {
         jwtPreviewContainer.translatesAutoresizingMaskIntoConstraints = false
         contentArea.addSubview(jwtPreviewContainer)
 
-        jwtStatusCardBox.wantsLayer = true
-        jwtStatusCardBox.layer?.cornerRadius = 9.5
-        jwtStatusCardBox.layer?.cornerCurve = .continuous
-        jwtStatusCardBox.layer?.masksToBounds = true
-        jwtStatusCardBox.layer?.borderWidth = 0.5
-        jwtStatusCardBox.translatesAutoresizingMaskIntoConstraints = false
-        jwtPreviewContainer.addSubview(jwtStatusCardBox)
-
-        jwtIconBox.wantsLayer = true
-        jwtIconBox.layer?.cornerRadius = 7
-        jwtIconBox.layer?.cornerCurve = .continuous
-        jwtIconBox.translatesAutoresizingMaskIntoConstraints = false
-        jwtStatusCardBox.addSubview(jwtIconBox)
-
-        let keyCfg = NSImage.SymbolConfiguration(pointSize: 12.5, weight: .medium)
-        jwtIconView.image = (
-            NSImage(systemSymbolName: "key.horizontal.fill", accessibilityDescription: nil)
-            ?? NSImage(systemSymbolName: "key.fill", accessibilityDescription: nil)
-        )?.withSymbolConfiguration(keyCfg)
-        jwtIconView.contentTintColor = .controlAccentColor
-        jwtIconView.translatesAutoresizingMaskIntoConstraints = false
-        jwtIconBox.addSubview(jwtIconView)
-
-        jwtClaimsSummaryLabel.font = NSFont.systemFont(ofSize: 12.0, weight: .semibold)
-        jwtClaimsSummaryLabel.textColor = .labelColor
+        jwtClaimsSummaryLabel.font = .systemFont(ofSize: 12)
         jwtClaimsSummaryLabel.lineBreakMode = .byTruncatingTail
         jwtClaimsSummaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         jwtClaimsSummaryLabel.translatesAutoresizingMaskIntoConstraints = false
-        jwtStatusCardBox.addSubview(jwtClaimsSummaryLabel)
+        jwtPreviewContainer.addSubview(jwtClaimsSummaryLabel)
 
-        jwtExpPillBox.wantsLayer = true
-        jwtExpPillBox.layer?.cornerRadius = 5
-        jwtExpPillBox.layer?.cornerCurve = .continuous
-        jwtExpPillBox.layer?.masksToBounds = true
-        jwtExpPillBox.setContentHuggingPriority(.required, for: .horizontal)
-        jwtExpPillBox.setContentCompressionResistancePriority(.required, for: .horizontal)
-        jwtExpPillBox.translatesAutoresizingMaskIntoConstraints = false
-        jwtStatusCardBox.addSubview(jwtExpPillBox)
-
-        jwtExpDot.wantsLayer = true
-        jwtExpDot.layer?.cornerRadius = 2.5
-        jwtExpDot.translatesAutoresizingMaskIntoConstraints = false
-        jwtExpPillBox.addSubview(jwtExpDot)
-
-        jwtExpLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
+        jwtExpLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         jwtExpLabel.lineBreakMode = .byClipping
         jwtExpLabel.setContentHuggingPriority(.required, for: .horizontal)
         jwtExpLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         jwtExpLabel.translatesAutoresizingMaskIntoConstraints = false
-        jwtExpPillBox.addSubview(jwtExpLabel)
+        jwtPreviewContainer.addSubview(jwtExpLabel)
 
         jwtCodeBox.wantsLayer = true
         jwtCodeBox.layer?.cornerRadius = 9
         jwtCodeBox.layer?.cornerCurve = .continuous
         jwtCodeBox.layer?.masksToBounds = true
-        jwtCodeBox.layer?.borderWidth = 0.5
         jwtCodeBox.translatesAutoresizingMaskIntoConstraints = false
         jwtPreviewContainer.addSubview(jwtCodeBox)
 
@@ -965,39 +795,15 @@ final class ClipboardPreviewPaneView: NSView {
             jwtPreviewContainer.topAnchor.constraint(equalTo: contentArea.topAnchor, constant: 6),
             jwtPreviewContainer.bottomAnchor.constraint(equalTo: contentArea.bottomAnchor, constant: -6),
 
-            jwtStatusCardBox.leadingAnchor.constraint(equalTo: jwtPreviewContainer.leadingAnchor),
-            jwtStatusCardBox.trailingAnchor.constraint(equalTo: jwtPreviewContainer.trailingAnchor),
-            jwtStatusCardBox.topAnchor.constraint(equalTo: jwtPreviewContainer.topAnchor),
-            jwtStatusCardBox.heightAnchor.constraint(equalToConstant: 46),
-
-            jwtIconBox.leadingAnchor.constraint(equalTo: jwtStatusCardBox.leadingAnchor, constant: 10),
-            jwtIconBox.centerYAnchor.constraint(equalTo: jwtStatusCardBox.centerYAnchor),
-            jwtIconBox.widthAnchor.constraint(equalToConstant: 28),
-            jwtIconBox.heightAnchor.constraint(equalToConstant: 28),
-
-            jwtIconView.centerXAnchor.constraint(equalTo: jwtIconBox.centerXAnchor),
-            jwtIconView.centerYAnchor.constraint(equalTo: jwtIconBox.centerYAnchor),
-
-            jwtClaimsSummaryLabel.leadingAnchor.constraint(equalTo: jwtIconBox.trailingAnchor, constant: 9),
-            jwtClaimsSummaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: jwtExpPillBox.leadingAnchor, constant: -8),
-            jwtClaimsSummaryLabel.centerYAnchor.constraint(equalTo: jwtStatusCardBox.centerYAnchor),
-
-            jwtExpPillBox.trailingAnchor.constraint(equalTo: jwtStatusCardBox.trailingAnchor, constant: -10),
-            jwtExpPillBox.centerYAnchor.constraint(equalTo: jwtStatusCardBox.centerYAnchor),
-            jwtExpPillBox.heightAnchor.constraint(equalToConstant: 21),
-
-            jwtExpDot.leadingAnchor.constraint(equalTo: jwtExpPillBox.leadingAnchor, constant: 7),
-            jwtExpDot.centerYAnchor.constraint(equalTo: jwtExpPillBox.centerYAnchor),
-            jwtExpDot.widthAnchor.constraint(equalToConstant: 5),
-            jwtExpDot.heightAnchor.constraint(equalToConstant: 5),
-
-            jwtExpLabel.leadingAnchor.constraint(equalTo: jwtExpDot.trailingAnchor, constant: 4.5),
-            jwtExpLabel.trailingAnchor.constraint(equalTo: jwtExpPillBox.trailingAnchor, constant: -7.5),
-            jwtExpLabel.centerYAnchor.constraint(equalTo: jwtExpPillBox.centerYAnchor),
+            jwtClaimsSummaryLabel.leadingAnchor.constraint(equalTo: jwtPreviewContainer.leadingAnchor),
+            jwtClaimsSummaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: jwtExpLabel.leadingAnchor, constant: -8),
+            jwtClaimsSummaryLabel.topAnchor.constraint(equalTo: jwtPreviewContainer.topAnchor, constant: 2),
+            jwtExpLabel.trailingAnchor.constraint(equalTo: jwtPreviewContainer.trailingAnchor),
+            jwtExpLabel.centerYAnchor.constraint(equalTo: jwtClaimsSummaryLabel.centerYAnchor),
 
             jwtCodeBox.leadingAnchor.constraint(equalTo: jwtPreviewContainer.leadingAnchor),
             jwtCodeBox.trailingAnchor.constraint(equalTo: jwtPreviewContainer.trailingAnchor),
-            jwtCodeBox.topAnchor.constraint(equalTo: jwtStatusCardBox.bottomAnchor, constant: 8),
+            jwtCodeBox.topAnchor.constraint(equalTo: jwtClaimsSummaryLabel.bottomAnchor, constant: 10),
             jwtCodeBox.bottomAnchor.constraint(equalTo: jwtPreviewContainer.bottomAnchor),
 
             jwtScrollView.leadingAnchor.constraint(equalTo: jwtCodeBox.leadingAnchor),
@@ -1015,7 +821,6 @@ final class ClipboardPreviewPaneView: NSView {
         emptyIconBadgeBox.layer?.cornerRadius = 11
         emptyIconBadgeBox.layer?.cornerCurve = .continuous
         emptyIconBadgeBox.layer?.masksToBounds = true
-        emptyIconBadgeBox.layer?.borderWidth = 0.5
         emptyIconBadgeBox.translatesAutoresizingMaskIntoConstraints = false
         emptyStateView.addSubview(emptyIconBadgeBox)
 
@@ -1023,18 +828,18 @@ final class ClipboardPreviewPaneView: NSView {
         emptyIconView.image = NSImage(systemSymbolName: "sidebar.right", accessibilityDescription: nil)?
             .withSymbolConfiguration(emptyConfig)
         emptyIconView.imageScaling = .scaleProportionallyDown
-        emptyIconView.contentTintColor = .tertiaryLabelColor
+        emptyIconView.contentTintColor = .secondaryLabelColor
         emptyIconView.translatesAutoresizingMaskIntoConstraints = false
         emptyIconBadgeBox.addSubview(emptyIconView)
 
         emptyLabel.font = NSFont.systemFont(ofSize: 13, weight: .medium)
-        emptyLabel.textColor = .secondaryLabelColor
+        emptyLabel.textColor = .labelColor
         emptyLabel.alignment = .center
         emptyLabel.translatesAutoresizingMaskIntoConstraints = false
         emptyStateView.addSubview(emptyLabel)
 
         emptySubtitleLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
-        emptySubtitleLabel.textColor = .tertiaryLabelColor
+        emptySubtitleLabel.textColor = .secondaryLabelColor
         emptySubtitleLabel.alignment = .center
         emptySubtitleLabel.maximumNumberOfLines = 2
         emptySubtitleLabel.preferredMaxLayoutWidth = 320
@@ -1169,156 +974,43 @@ final class ClipboardPreviewPaneView: NSView {
 
     private func updateColors() {
         performWithEffectiveAppearance { isDark in
-            if isDark {
-                typeBadgeBox.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
-                typeBadgeBox.layer?.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
-                typeBadgeLabel.textColor = .labelColor
-                typeBadgeIcon.contentTintColor = .secondaryLabelColor
-
-                imageStageBox.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.04).cgColor
-                imageStageBox.layer?.borderColor = NSColor.white.withAlphaComponent(0.13).cgColor
-
-                fileImageStageBox.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.04).cgColor
-                fileImageStageBox.layer?.borderColor = NSColor.white.withAlphaComponent(0.13).cgColor
-
-                ocrBox.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.055).cgColor
-                ocrBox.layer?.borderColor = NSColor.white.withAlphaComponent(0.11).cgColor
-
-                urlCardBox.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.055).cgColor
-                urlCardBox.layer?.borderColor = NSColor.white.withAlphaComponent(0.11).cgColor
-                urlFullBox.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.045).cgColor
-                urlFullBox.layer?.borderColor = NSColor.white.withAlphaComponent(0.10).cgColor
-                urlGlobeIconBox.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.22).cgColor
-
-                timestampHeroCardBox.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.055).cgColor
-                timestampHeroCardBox.layer?.borderColor = NSColor.white.withAlphaComponent(0.11).cgColor
-                timestampIconBox.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.22).cgColor
-
-                jwtStatusCardBox.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.055).cgColor
-                jwtStatusCardBox.layer?.borderColor = NSColor.white.withAlphaComponent(0.11).cgColor
-                jwtIconBox.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.22).cgColor
-                jwtCodeBox.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.045).cgColor
-                jwtCodeBox.layer?.borderColor = NSColor.white.withAlphaComponent(0.10).cgColor
-
-                emptyIconBadgeBox.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.045).cgColor
-                emptyIconBadgeBox.layer?.borderColor = NSColor.white.withAlphaComponent(0.10).cgColor
-            } else {
-                typeBadgeBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.045).cgColor
-                typeBadgeBox.layer?.borderColor = NSColor.black.withAlphaComponent(0.075).cgColor
-                typeBadgeLabel.textColor = .labelColor
-                typeBadgeIcon.contentTintColor = .secondaryLabelColor
-
-                imageStageBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.028).cgColor
-                imageStageBox.layer?.borderColor = NSColor.black.withAlphaComponent(0.095).cgColor
-
-                fileImageStageBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.028).cgColor
-                fileImageStageBox.layer?.borderColor = NSColor.black.withAlphaComponent(0.095).cgColor
-
-                ocrBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.032).cgColor
-                ocrBox.layer?.borderColor = NSColor.black.withAlphaComponent(0.075).cgColor
-
-                urlCardBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.032).cgColor
-                urlCardBox.layer?.borderColor = NSColor.black.withAlphaComponent(0.075).cgColor
-                urlFullBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.028).cgColor
-                urlFullBox.layer?.borderColor = NSColor.black.withAlphaComponent(0.072).cgColor
-                urlGlobeIconBox.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.11).cgColor
-
-                timestampHeroCardBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.032).cgColor
-                timestampHeroCardBox.layer?.borderColor = NSColor.black.withAlphaComponent(0.075).cgColor
-                timestampIconBox.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.11).cgColor
-
-                jwtStatusCardBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.032).cgColor
-                jwtStatusCardBox.layer?.borderColor = NSColor.black.withAlphaComponent(0.075).cgColor
-                jwtIconBox.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.11).cgColor
-                jwtCodeBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.032).cgColor
-                jwtCodeBox.layer?.borderColor = NSColor.black.withAlphaComponent(0.075).cgColor
-
-                emptyIconBadgeBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.028).cgColor
-                emptyIconBadgeBox.layer?.borderColor = NSColor.black.withAlphaComponent(0.072).cgColor
+            layer?.backgroundColor = NSColor.textBackgroundColor.withAlphaComponent(0.78).cgColor
+            typeBadgeIcon.contentTintColor = .secondaryLabelColor
+            let insetColor = NSColor.labelColor.withAlphaComponent(isDark ? 0.06 : 0.045).cgColor
+            for view in [imageStageBox, fileImageStageBox, ocrBox, urlFullBox, jwtCodeBox] {
+                view.layer?.backgroundColor = insetColor
             }
-
-            updateURLSecurityPillAppearance(isDark: isDark)
-            updateJWTExpirationPillAppearance(isDark: isDark)
-            updateTextContainerAppearance(isDark: isDark)
             if let jwt = activeParsedJWT {
                 jwtTextView.textStorage?.setAttributedString(
                     Self.makeJWTAttributedInspectorText(jwt: jwt, query: activeSearchQuery, isDark: isDark)
                 )
             }
-            if isCodeStyledText,
-               let codeSource = activeCodeSourceText,
-               let badge = activeCodeLanguageBadge {
-                let highlighted = Self.applyCodeSearchHighlights(
-                    to: ClipboardSyntaxHighlighter.formatCodeAttributedString(
-                        codeSource,
-                        languageBadge: badge,
-                        isDark: isDark
-                    ),
-                    query: activeSearchQuery,
-                    isDark: isDark
-                )
-                textView.textStorage?.setAttributedString(highlighted)
-            }
+            renderTextPreview(isDark: isDark)
         }
     }
 
-    private func updateURLSecurityPillAppearance(isDark: Bool) {
-        if currentURLIsHTTPS {
-            urlSecurityDot.layer?.backgroundColor = NSColor.systemGreen.cgColor
-            urlSecurityLabel.textColor = isDark
-                ? NSColor.systemGreen
-                : NSColor(srgbRed: 0.10, green: 0.52, blue: 0.22, alpha: 1.0)
-            urlSecurityPillBox.layer?.backgroundColor = NSColor.systemGreen.withAlphaComponent(isDark ? 0.16 : 0.11).cgColor
-        } else {
-            urlSecurityDot.layer?.backgroundColor = NSColor.systemOrange.cgColor
-            urlSecurityLabel.textColor = isDark
-                ? NSColor.systemOrange
-                : NSColor(srgbRed: 0.68, green: 0.36, blue: 0.04, alpha: 1.0)
-            urlSecurityPillBox.layer?.backgroundColor = NSColor.systemOrange.withAlphaComponent(isDark ? 0.16 : 0.11).cgColor
+    private func renderTextPreview(isDark: Bool) {
+        guard let activeText else { return }
+        let content: NSAttributedString
+        switch activeText.flavor {
+        case .code(let language):
+            textView.textContainerInset = NSSize(width: 12, height: 10)
+            textContainerBox.layer?.backgroundColor = NSColor.labelColor
+                .withAlphaComponent(isDark ? 0.06 : 0.045).cgColor
+            let code = ClipboardSyntaxHighlighter.formatCodeAttributedString(
+                activeText.source, languageBadge: language, isDark: isDark
+            )
+            content = Self.applyCodeSearchHighlights(to: code, query: activeSearchQuery, isDark: isDark)
+        case .prose:
+            textView.textContainerInset = NSSize(width: 2, height: 6)
+            textContainerBox.layer?.backgroundColor = nil
+            content = Self.makePreviewHighlightedText(
+                activeText.source, query: activeSearchQuery, font: .systemFont(ofSize: 13.5),
+                lineSpacing: 4.5, isDark: isDark
+            )
         }
+        textView.textStorage?.setAttributedString(content)
     }
-
-    private func updateJWTExpirationPillAppearance(isDark: Bool) {
-        switch currentJWTExpState {
-        case .valid:
-            jwtExpDot.layer?.backgroundColor = NSColor.systemGreen.cgColor
-            jwtExpLabel.textColor = isDark
-                ? NSColor.systemGreen
-                : NSColor(srgbRed: 0.10, green: 0.52, blue: 0.22, alpha: 1.0)
-            jwtExpPillBox.layer?.backgroundColor = NSColor.systemGreen.withAlphaComponent(isDark ? 0.16 : 0.11).cgColor
-        case .expired:
-            jwtExpDot.layer?.backgroundColor = NSColor.systemOrange.cgColor
-            jwtExpLabel.textColor = isDark
-                ? NSColor.systemOrange
-                : NSColor(srgbRed: 0.68, green: 0.36, blue: 0.04, alpha: 1.0)
-            jwtExpPillBox.layer?.backgroundColor = NSColor.systemOrange.withAlphaComponent(isDark ? 0.16 : 0.11).cgColor
-        case .none:
-            jwtExpDot.layer?.backgroundColor = NSColor.secondaryLabelColor.cgColor
-            jwtExpLabel.textColor = .secondaryLabelColor
-            jwtExpPillBox.layer?.backgroundColor = (
-                isDark ? NSColor.white.withAlphaComponent(0.08) : NSColor.black.withAlphaComponent(0.05)
-            ).cgColor
-        }
-    }
-
-    private func updateTextContainerAppearance(isDark: Bool) {
-        if isCodeStyledText {
-            textContainerBox.layer?.borderWidth = 0.5
-            if isDark {
-                textContainerBox.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.045).cgColor
-                textContainerBox.layer?.borderColor = NSColor.white.withAlphaComponent(0.10).cgColor
-            } else {
-                textContainerBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.032).cgColor
-                textContainerBox.layer?.borderColor = NSColor.black.withAlphaComponent(0.075).cgColor
-            }
-        } else {
-            textContainerBox.layer?.borderWidth = 0
-            textContainerBox.layer?.backgroundColor = NSColor.clear.cgColor
-            textContainerBox.layer?.borderColor = nil
-        }
-    }
-
-    // MARK: - Content Binding
 
     func update(
         record: ClipboardItemRecord?,
@@ -1351,7 +1043,7 @@ final class ClipboardPreviewPaneView: NSView {
 
         // Pin state
         pinToListButton.setSymbol(record.isPinned ? "pin.fill" : "pin")
-        pinToListButton.isActiveAccent = record.isPinned
+        pinToListButton.isActive = record.isPinned
         pinToListButton.toolTip = record.isPinned ? "取消固定 (⌥P)" : "固定到列表顶部 (⌥P)"
 
         // Footer metadata
@@ -1381,13 +1073,13 @@ final class ClipboardPreviewPaneView: NSView {
 
             let ocr = record.ocrText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if !ocr.isEmpty {
-                contextualActionPill.configure(
+                contextualActionButton.configure(
                     symbolName: "doc.text.viewfinder",
                     title: "复制图中文字",
                     tooltip: "将识别到的图中文字复制到剪贴板"
                 )
                 contextualActionHandler = { [weak self] in self?.onCopyOCRText?() }
-                contextualActionPill.isHidden = false
+                contextualActionButton.isHidden = false
 
                 ocrBox.isHidden = false
                 performWithEffectiveAppearance { isDark in
@@ -1429,7 +1121,7 @@ final class ClipboardPreviewPaneView: NSView {
                 row.valueString = values[idx]
             }
 
-            contextualActionPill.configure(
+            contextualActionButton.configure(
                 symbolName: "eyedropper",
                 title: "复制 HEX",
                 tooltip: "复制标准 HEX 色值 (\(color.hexString))"
@@ -1437,7 +1129,7 @@ final class ClipboardPreviewPaneView: NSView {
             contextualActionHandler = { [weak self] in
                 self?.onCopyColorValue?(color.hexString)
             }
-            contextualActionPill.isHidden = false
+            contextualActionButton.isHidden = false
 
         case .timestamp(let ts):
             timestampPreviewContainer.isHidden = false
@@ -1458,26 +1150,28 @@ final class ClipboardPreviewPaneView: NSView {
                 self?.onCopyTransformedJSON?(ts.utcISO8601String, "已复制 ISO 8601")
             }
 
-            contextualActionPill.configure(
+            contextualActionButton.configure(
                 symbolName: "clock",
                 title: "复制本地时间",
-                shortcut: "⌘↩",
                 tooltip: "复制格式化本地时间到剪贴板 (⌘↩)"
             )
             contextualActionHandler = { [weak self] in
                 self?.onCopyTransformedJSON?(ts.localFormattedString, "已复制本地时间")
             }
-            contextualActionPill.isHidden = false
+            contextualActionButton.isHidden = false
 
         case .jwt(let jwt):
             jwtPreviewContainer.isHidden = false
             activeParsedJWT = jwt
-            currentJWTExpState = jwt.expirationState()
             jwtClaimsSummaryLabel.stringValue = jwt.claimsSummaryTitle
             jwtExpLabel.stringValue = jwt.expirationBadgeText()
 
             performWithEffectiveAppearance { isDark in
-                updateJWTExpirationPillAppearance(isDark: isDark)
+                if case .expired = jwt.expirationState() {
+                    jwtExpLabel.textColor = .systemRed
+                } else {
+                    jwtExpLabel.textColor = .secondaryLabelColor
+                }
                 jwtTextView.textStorage?.setAttributedString(
                     Self.makeJWTAttributedInspectorText(jwt: jwt, query: searchQuery, isDark: isDark)
                 )
@@ -1485,27 +1179,20 @@ final class ClipboardPreviewPaneView: NSView {
             jwtScrollView.contentView.scroll(to: .zero)
             jwtScrollView.reflectScrolledClipView(jwtScrollView.contentView)
 
-            contextualActionPill.configure(
+            contextualActionButton.configure(
                 symbolName: "curlybraces",
-                title: "复制解码 JSON",
-                shortcut: "⌘↩",
+                title: "复制 JSON",
                 tooltip: "复制解码后的 Header 与 Payload JSON (⌘↩)"
             )
             contextualActionHandler = { [weak self] in
-                self?.onCopyTransformedJSON?(jwt.combinedDecodedJSON, "已复制解码 JSON")
+                self?.onCopyTransformedJSON?(jwt.combinedDecodedJSON, "已复制 JSON")
             }
-            contextualActionPill.isHidden = false
+            contextualActionButton.isHidden = false
 
         case .url(let urlSummary):
             urlPreviewContainer.isHidden = false
-            currentURLIsHTTPS = urlSummary.isSecureHTTPS
-            urlHostLabel.stringValue = urlSummary.host
-            urlSecurityLabel.stringValue = urlSummary.isSecureHTTPS ? "HTTPS 加密" : "HTTP 明文"
             urlHostSpecRow.valueString = urlSummary.host
             urlPathSpecRow.valueString = urlSummary.pathSummary
-            performWithEffectiveAppearance { isDark in
-                updateURLSecurityPillAppearance(isDark: isDark)
-            }
 
             let para = NSMutableParagraphStyle()
             para.lineSpacing = 4.0
@@ -1524,16 +1211,15 @@ final class ClipboardPreviewPaneView: NSView {
             urlFullScrollView.contentView.scroll(to: .zero)
             urlFullScrollView.reflectScrolledClipView(urlFullScrollView.contentView)
 
-            contextualActionPill.configure(
+            contextualActionButton.configure(
                 symbolName: "safari",
-                title: "在浏览器中打开",
-                shortcut: "⌘↩",
+                title: "打开链接",
                 tooltip: "在默认浏览器中打开链接 (⌘↩)"
             )
             contextualActionHandler = { [weak self] in
                 self?.onOpenURL?(urlSummary.url)
             }
-            contextualActionPill.isHidden = false
+            contextualActionButton.isHidden = false
 
         case .file(let fileSummary):
             filePreviewContainer.isHidden = false
@@ -1554,98 +1240,56 @@ final class ClipboardPreviewPaneView: NSView {
             fileListScrollView.reflectScrolledClipView(fileListScrollView.contentView)
 
             if fileSummary.anyExists {
-                contextualActionPill.configure(
+                contextualActionButton.configure(
                     symbolName: "folder",
                     title: "在访达中显示",
-                    shortcut: "⌘↩",
                     tooltip: "在访达中定位所选文件 (⌘↩)"
                 )
                 contextualActionHandler = { [weak self] in
                     self?.onRevealInFinder?(fileSummary)
                 }
-                contextualActionPill.isHidden = false
+                contextualActionButton.isHidden = false
             }
 
         case .text(let flavor, _, _):
             textContainerBox.isHidden = false
-            isCodeStyledText = flavor.isMonospaced
             let rawText = record.textContent ?? ""
-
-            switch flavor {
-            case .code(let languageBadge):
-                let displayCodeText: String
-                if languageBadge == "JSON", let jsonInfo = ClipboardJSONFormatter.inspect(rawText) {
-                    displayCodeText = jsonInfo.prettyPrinted
-                    let byteCount = Int64(max(record.byteSize, rawText.utf8.count))
-                    if jsonInfo.wasOriginallyMinified {
-                        headerSummaryLabel.stringValue = "已自动格式化预览"
-                        var jsonMetaParts = ["单行原稿", ClipboardFormatting.formatBytes(byteCount)]
-                        if record.isPinned {
-                            jsonMetaParts.append("已固定")
-                        }
-                        rightMetaDetailLabel.stringValue = jsonMetaParts.joined(separator: " · ")
-
-                        contextualActionPill.configure(
-                            symbolName: "curlybraces",
-                            title: "复制格式化 JSON",
-                            shortcut: "⌘↩",
-                            tooltip: "复制 2 空格缩进的格式化 JSON 到剪贴板 (⌘↩)"
-                        )
-                        contextualActionHandler = { [weak self] in
-                            self?.onCopyTransformedJSON?(jsonInfo.prettyPrinted, "已复制格式化 JSON")
-                        }
-                    } else {
-                        headerSummaryLabel.stringValue = "\(jsonInfo.prettyLineCount) 行 · \(ClipboardFormatting.formatBytes(byteCount))"
-                        contextualActionPill.configure(
-                            symbolName: "arrow.down.right.and.arrow.up.left",
-                            title: "复制压缩 JSON",
-                            shortcut: "⌘↩",
-                            tooltip: "复制单行压缩 JSON 到剪贴板 (⌘↩)"
-                        )
-                        contextualActionHandler = { [weak self] in
-                            self?.onCopyTransformedJSON?(jsonInfo.minified, "已复制压缩 JSON")
-                        }
+            var displayText = rawText
+            if case .code("JSON") = flavor, let jsonInfo = ClipboardJSONFormatter.inspect(rawText) {
+                displayText = jsonInfo.prettyPrinted
+                let byteCount = Int64(max(record.byteSize, rawText.utf8.count))
+                if jsonInfo.wasOriginallyMinified {
+                    headerSummaryLabel.stringValue = "格式化预览"
+                    var jsonMetaParts = ["单行原稿", ClipboardFormatting.formatBytes(byteCount)]
+                    if record.isPinned {
+                        jsonMetaParts.append("已固定")
                     }
-                    contextualActionPill.isHidden = false
+                    rightMetaDetailLabel.stringValue = jsonMetaParts.joined(separator: " · ")
+
+                    contextualActionButton.configure(
+                        symbolName: "curlybraces",
+                        title: "复制格式化 JSON",
+                        tooltip: "复制 2 空格缩进的格式化 JSON 到剪贴板 (⌘↩)"
+                    )
+                    contextualActionHandler = { [weak self] in
+                        self?.onCopyTransformedJSON?(jsonInfo.prettyPrinted, "已复制格式化 JSON")
+                    }
                 } else {
-                    displayCodeText = rawText
-                }
-
-                activeCodeSourceText = displayCodeText
-                activeCodeLanguageBadge = languageBadge
-                textView.textContainerInset = NSSize(width: 12, height: 10)
-                performWithEffectiveAppearance { isDark in
-                    updateTextContainerAppearance(isDark: isDark)
-                    let highlighted = Self.applyCodeSearchHighlights(
-                        to: ClipboardSyntaxHighlighter.formatCodeAttributedString(
-                            displayCodeText,
-                            languageBadge: languageBadge,
-                            isDark: isDark
-                        ),
-                        query: searchQuery,
-                        isDark: isDark
+                    headerSummaryLabel.stringValue = "\(jsonInfo.prettyLineCount) 行 · \(ClipboardFormatting.formatBytes(byteCount))"
+                    contextualActionButton.configure(
+                        symbolName: "arrow.down.right.and.arrow.up.left",
+                        title: "复制压缩 JSON",
+                        tooltip: "复制单行压缩 JSON 到剪贴板 (⌘↩)"
                     )
-                    textView.textStorage?.setAttributedString(highlighted)
+                    contextualActionHandler = { [weak self] in
+                        self?.onCopyTransformedJSON?(jsonInfo.minified, "已复制压缩 JSON")
+                    }
                 }
-
-            case .prose:
-                activeCodeSourceText = nil
-                activeCodeLanguageBadge = nil
-                textView.textContainerInset = NSSize(width: 2, height: 6)
-                performWithEffectiveAppearance { isDark in
-                    updateTextContainerAppearance(isDark: isDark)
-                    textView.textStorage?.setAttributedString(
-                        Self.makePreviewHighlightedText(
-                            rawText,
-                            query: searchQuery,
-                            font: NSFont.systemFont(ofSize: 13.5, weight: .regular),
-                            lineSpacing: 4.5,
-                            isDark: isDark
-                        )
-                    )
-                }
+                contextualActionButton.isHidden = false
             }
 
+            activeText = (displayText, flavor)
+            performWithEffectiveAppearance { renderTextPreview(isDark: $0) }
             textScrollView.contentView.scroll(to: .zero)
             textScrollView.reflectScrolledClipView(textScrollView.contentView)
         }
@@ -1680,7 +1324,7 @@ final class ClipboardPreviewPaneView: NSView {
         ]
 
         let combined = NSMutableAttributedString()
-        combined.append(NSAttributedString(string: "HEADER · 头部声明\n", attributes: headingAttrs))
+        combined.append(NSAttributedString(string: "Header\n", attributes: headingAttrs))
         combined.append(
             ClipboardSyntaxHighlighter.formatCodeAttributedString(
                 jwt.headerPrettyJSON,
@@ -1688,7 +1332,7 @@ final class ClipboardPreviewPaneView: NSView {
                 isDark: isDark
             )
         )
-        combined.append(NSAttributedString(string: "\n\nPAYLOAD · 载荷数据\n", attributes: headingAttrs))
+        combined.append(NSAttributedString(string: "\n\nPayload\n", attributes: headingAttrs))
         combined.append(
             ClipboardSyntaxHighlighter.formatCodeAttributedString(
                 jwt.payloadPrettyJSON,
@@ -1772,11 +1416,10 @@ final class ClipboardPreviewPaneView: NSView {
         jwtPreviewContainer.isHidden = true
         urlPreviewContainer.isHidden = true
         filePreviewContainer.isHidden = true
-        contextualActionPill.isHidden = true
+        contextualActionButton.isHidden = true
         contextualActionHandler = nil
         timestampISOHandler = nil
-        activeCodeSourceText = nil
-        activeCodeLanguageBadge = nil
+        activeText = nil
         activeParsedJWT = nil
         activeSearchQuery = ""
     }
@@ -1810,17 +1453,17 @@ final class ClipboardPreviewPaneView: NSView {
 
         emptyLabel.stringValue = title
         if hasSearchQuery {
-            emptySubtitleLabel.stringValue = "按 ESC 清空搜索词，或按 Tab 切换筛选分类"
+            emptySubtitleLabel.stringValue = "按 Esc 清空搜索，按 Tab 切换分类。"
         } else if isFiltered {
-            emptySubtitleLabel.stringValue = "按 Tab 切换筛选分类，或按 ⌘1 查看全部记录"
+            emptySubtitleLabel.stringValue = "按 ⌘1 查看全部记录。"
         } else {
-            emptySubtitleLabel.stringValue = "复制文本、图片、链接或文件后将在此显示详情"
+            emptySubtitleLabel.stringValue = "选择一条记录即可预览。"
         }
         emptyStateView.isHidden = false
 
         setActionButtonsEnabled(false)
         pinToListButton.setSymbol("pin")
-        pinToListButton.isActiveAccent = false
+        pinToListButton.isActive = false
 
         appIconView.image = nil
         appValueLabel.stringValue = "—"
@@ -1834,8 +1477,7 @@ final class ClipboardPreviewPaneView: NSView {
         previewImageView.image = nil
         filePreviewImageView.image = nil
         colorHeroSwatch.parsedColor = nil
-        activeCodeSourceText = nil
-        activeCodeLanguageBadge = nil
+        activeText = nil
         activeParsedJWT = nil
         textView.string = ""
         ocrTextView.string = ""
@@ -2012,10 +1654,8 @@ private final class ClipboardColorSpecRowView: NSView {
     init(label: String, keyWidth: CGFloat = 44) {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 7
+        layer?.cornerRadius = 6
         layer?.cornerCurve = .continuous
-        layer?.masksToBounds = true
-        layer?.borderWidth = 0.5
 
         keyLabel.stringValue = label
         keyLabel.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
@@ -2118,15 +1758,8 @@ private final class ClipboardColorSpecRowView: NSView {
 
     private func updateAppearance() {
         performWithEffectiveAppearance { isDark in
-            if isDark {
-                copyHintLabel.textColor = .white
-                layer?.backgroundColor = NSColor.white.withAlphaComponent(isHovered ? 0.095 : 0.048).cgColor
-                layer?.borderColor = NSColor.white.withAlphaComponent(isHovered ? 0.16 : 0.09).cgColor
-            } else {
-                copyHintLabel.textColor = .controlAccentColor
-                layer?.backgroundColor = NSColor.black.withAlphaComponent(isHovered ? 0.055 : 0.028).cgColor
-                layer?.borderColor = NSColor.black.withAlphaComponent(isHovered ? 0.11 : 0.068).cgColor
-            }
+            copyHintLabel.textColor = isDark ? .white : .controlAccentColor
+            layer?.backgroundColor = isHovered ? NSColor.labelColor.withAlphaComponent(0.07).cgColor : nil
         }
     }
 }
@@ -2136,19 +1769,14 @@ private final class ClipboardFileItemCardView: NSView {
     private let iconView = NSImageView()
     private let nameLabel = NSTextField(labelWithString: "")
     private let pathLabel = NSTextField(labelWithString: "")
-    private let statusPillBox = NSView()
-    private let statusDot = NSView()
     private let statusLabel = NSTextField(labelWithString: "")
 
     init(entry: ClipboardFileEntry, icon: NSImage) {
         self.entry = entry
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 8.5
+        layer?.cornerRadius = 6
         layer?.cornerCurve = .continuous
-        layer?.masksToBounds = true
-        layer?.borderWidth = 0.5
-
         iconView.image = icon
         iconView.imageScaling = .scaleProportionallyUpOrDown
         iconView.translatesAutoresizingMaskIntoConstraints = false
@@ -2175,20 +1803,6 @@ private final class ClipboardFileItemCardView: NSView {
         textStack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(textStack)
 
-        statusPillBox.wantsLayer = true
-        statusPillBox.layer?.cornerRadius = 5
-        statusPillBox.layer?.cornerCurve = .continuous
-        statusPillBox.layer?.masksToBounds = true
-        statusPillBox.setContentHuggingPriority(.required, for: .horizontal)
-        statusPillBox.setContentCompressionResistancePriority(.required, for: .horizontal)
-        statusPillBox.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(statusPillBox)
-
-        statusDot.wantsLayer = true
-        statusDot.layer?.cornerRadius = 2.5
-        statusDot.translatesAutoresizingMaskIntoConstraints = false
-        statusPillBox.addSubview(statusDot)
-
         if entry.exists {
             if entry.isDirectory {
                 statusLabel.stringValue = "文件夹"
@@ -2205,7 +1819,7 @@ private final class ClipboardFileItemCardView: NSView {
         statusLabel.setContentHuggingPriority(.required, for: .horizontal)
         statusLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
-        statusPillBox.addSubview(statusLabel)
+        addSubview(statusLabel)
 
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: 52),
@@ -2216,21 +1830,11 @@ private final class ClipboardFileItemCardView: NSView {
             iconView.heightAnchor.constraint(equalToConstant: 28),
 
             textStack.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 9),
-            textStack.trailingAnchor.constraint(lessThanOrEqualTo: statusPillBox.leadingAnchor, constant: -8),
+            textStack.trailingAnchor.constraint(lessThanOrEqualTo: statusLabel.leadingAnchor, constant: -8),
             textStack.centerYAnchor.constraint(equalTo: centerYAnchor),
 
-            statusPillBox.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            statusPillBox.centerYAnchor.constraint(equalTo: centerYAnchor),
-            statusPillBox.heightAnchor.constraint(equalToConstant: 20),
-
-            statusDot.leadingAnchor.constraint(equalTo: statusPillBox.leadingAnchor, constant: 6.5),
-            statusDot.centerYAnchor.constraint(equalTo: statusPillBox.centerYAnchor),
-            statusDot.widthAnchor.constraint(equalToConstant: 5),
-            statusDot.heightAnchor.constraint(equalToConstant: 5),
-
-            statusLabel.leadingAnchor.constraint(equalTo: statusDot.trailingAnchor, constant: 4.5),
-            statusLabel.trailingAnchor.constraint(equalTo: statusPillBox.trailingAnchor, constant: -7),
-            statusLabel.centerYAnchor.constraint(equalTo: statusPillBox.centerYAnchor),
+            statusLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            statusLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
 
         updateAppearance()
@@ -2258,28 +1862,9 @@ private final class ClipboardFileItemCardView: NSView {
     }
 
     private func updateAppearance() {
-        performWithEffectiveAppearance { isDark in
-            if isDark {
-                layer?.backgroundColor = NSColor.white.withAlphaComponent(0.05).cgColor
-                layer?.borderColor = NSColor.white.withAlphaComponent(0.10).cgColor
-            } else {
-                layer?.backgroundColor = NSColor.black.withAlphaComponent(0.028).cgColor
-                layer?.borderColor = NSColor.black.withAlphaComponent(0.07).cgColor
-            }
-
-            if entry.exists {
-                statusDot.layer?.backgroundColor = NSColor.systemGreen.cgColor
-                statusLabel.textColor = isDark
-                    ? NSColor.systemGreen
-                    : NSColor(srgbRed: 0.10, green: 0.52, blue: 0.22, alpha: 1.0)
-                statusPillBox.layer?.backgroundColor = NSColor.systemGreen.withAlphaComponent(isDark ? 0.16 : 0.11).cgColor
-            } else {
-                statusDot.layer?.backgroundColor = NSColor.systemOrange.cgColor
-                statusLabel.textColor = isDark
-                    ? NSColor.systemOrange
-                    : NSColor(srgbRed: 0.68, green: 0.36, blue: 0.04, alpha: 1.0)
-                statusPillBox.layer?.backgroundColor = NSColor.systemOrange.withAlphaComponent(isDark ? 0.16 : 0.11).cgColor
-            }
+        performWithEffectiveAppearance { _ in
+            layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.045).cgColor
+            statusLabel.textColor = entry.exists ? .secondaryLabelColor : .systemRed
         }
     }
 }

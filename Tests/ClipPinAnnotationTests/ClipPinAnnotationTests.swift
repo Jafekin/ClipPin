@@ -1058,6 +1058,53 @@ struct ClipPinAnnotationTests {
 
     // MARK: - 8. Round 7: Watermark Light/Dark Appearance Reactivity & Non-Clipping Sub-Toolbar Layout Audit Across All Tools
 
+    @Test("Live edits keep the watermark field editor and sliders mounted")
+    func watermarkLiveEdits() throws {
+        _ = NSApplication.shared
+        let store = AnnotationStyleStore.shared
+        let original = store.style(for: .watermark)
+        defer { store.setStyle(original, for: .watermark) }
+
+        let controller = AnnotationSessionController(baseImage: makeTestImage(), dpiScale: 1)
+        controller.activeTool = .watermark
+        let toolbar = controller.toolbarView
+        let window = NSWindow(
+            contentRect: toolbar.bounds, styleMask: [.borderless], backing: .buffered, defer: false
+        )
+        window.contentView?.addSubview(toolbar)
+        toolbar.layoutSubtreeIfNeeded()
+
+        func descendants(_ view: NSView) -> [NSView] {
+            [view] + view.subviews.flatMap { descendants($0) }
+        }
+
+        let controls = descendants(toolbar)
+        let field = try #require(controls.compactMap { $0 as? WatermarkInputTextField }.first)
+        let toggle = try #require(controls.compactMap { $0 as? ToolbarPillButton }.first { $0.isToggleMode })
+        let slider = try #require(controls.compactMap { $0 as? ToolbarContinuousSlider }.first)
+        #expect(window.makeFirstResponder(field))
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        editor.selectAll(nil)
+        for character in ["水", "印", "1"] {
+            editor.insertText(character, replacementRange: editor.selectedRange())
+            try #require(field.currentEditor() === editor)
+            #expect(window.firstResponder === editor)
+        }
+        #expect(controller.document.watermark?.text == "水印1")
+        #expect(toggle.state == .on)
+        #expect(controller.canUndo)
+        window.makeFirstResponder(nil)
+        for opacity in [0.31, 0.50] {
+            slider.doubleValue = opacity
+            #expect(slider.sendAction(slider.action, to: slider.target))
+            #expect(slider.window === window)
+            #expect(controller.document.watermark?.opacity == opacity)
+        }
+        controller.activeTool = .text
+        #expect(field.window == nil)
+        #expect(slider.window == nil)
+    }
+
     @Test("Watermark sub-toolbar dynamically updates Light/Dark CGColors on appearance change and optically centers input field")
     func watermarkAppearanceReactivityAndVerticalAlignment() throws {
         let base = makeTestImage(width: 400, height: 300, pattern: false)

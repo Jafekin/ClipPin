@@ -50,6 +50,18 @@ let package = Package(
         .testTarget(
             name: "ClipPinAnnotationTests",
             dependencies: ["ClipPinAnnotation"]
+        ),
+        .testTarget(
+            name: "ClipPinCaptureTests",
+            dependencies: ["ClipPinCapture", "ClipPinAnnotation"]
+        ),
+        .testTarget(
+            name: "ClipPinClipboardTests",
+            dependencies: ["ClipPinClipboard"]
+        ),
+        .testTarget(
+            name: "ClipPinPinningTests",
+            dependencies: ["ClipPinPinning", "ClipPinAnnotation"]
         )
     ]
 )

@@ -22,7 +22,10 @@ enum DemoPreviewHelper {
         let autoSaveScreenshots: Bool
         let autoSaveDirectoryPath: String
         let clipboardPreviewExpanded: Bool
+        let clipboardOpensAtMouse: Bool
         let colorFormatIsRGB: Bool
+        let appIconStyle: AppIconStyle
+        let colorMenuBarIcon: Bool
         let hotkeys: [HotkeyAction: KeyCombo]
 
         private static var trackedDefaultsKeys: [String] {
@@ -35,7 +38,10 @@ enum DemoPreviewHelper {
                 "ClipPin.autoSaveScreenshots",
                 "ClipPin.autoSaveDirectoryPath",
                 "ClipPin.clipboardPreviewExpanded",
-                "ClipPin.colorFormatIsRGB"
+                "ClipPin.clipboardOpensAtMouse",
+                "ClipPin.colorFormatIsRGB",
+                AppIconStyle.defaultsKey,
+                "ClipPin.colorMenuBarIcon"
             ]
             for action in HotkeyAction.allCases {
                 keys.append("ClipPin.hotkey.\(action.rawValue)")
@@ -64,7 +70,10 @@ enum DemoPreviewHelper {
                 autoSaveScreenshots: settings.autoSaveScreenshots,
                 autoSaveDirectoryPath: settings.autoSaveDirectoryPath,
                 clipboardPreviewExpanded: settings.clipboardPreviewExpanded,
+                clipboardOpensAtMouse: settings.clipboardOpensAtMouse,
                 colorFormatIsRGB: settings.colorFormatIsRGB,
+                appIconStyle: settings.appIconStyle,
+                colorMenuBarIcon: settings.colorMenuBarIcon,
                 hotkeys: combos
             )
         }
@@ -79,7 +88,10 @@ enum DemoPreviewHelper {
             settings.autoSaveScreenshots = false
             settings.autoSaveDirectoryPath = "~/Pictures/截图"
             settings.clipboardPreviewExpanded = false
+            settings.clipboardOpensAtMouse = false
             settings.colorFormatIsRGB = false
+            settings.appIconStyle = .porcelain
+            settings.colorMenuBarIcon = false
             for action in HotkeyAction.allCases {
                 settings.setHotkey(AppSettings.defaultHotkey(for: action), for: action)
             }
@@ -95,7 +107,10 @@ enum DemoPreviewHelper {
             settings.autoSaveScreenshots = autoSaveScreenshots
             settings.autoSaveDirectoryPath = autoSaveDirectoryPath
             settings.clipboardPreviewExpanded = clipboardPreviewExpanded
+            settings.clipboardOpensAtMouse = clipboardOpensAtMouse
             settings.colorFormatIsRGB = colorFormatIsRGB
+            settings.appIconStyle = appIconStyle
+            settings.colorMenuBarIcon = colorMenuBarIcon
             for (action, combo) in hotkeys {
                 settings.setHotkey(combo, for: action)
             }
@@ -366,11 +381,11 @@ enum DemoPreviewHelper {
                         }
                     }
 
-                    // Spotlight search highlighting ("OCR") & empty search state ("不存在的关键词_404")
+                    // Search results for text in the poster ("海边") & empty search state ("不存在的关键词_404")
                     if let root = clipWindow.contentView,
                        let searchField = findEditableSearchTextField(in: root) {
                         let searchScenarios: [(baseName: String, query: String)] = [
-                            ("clipboard_search", "OCR"),
+                            ("clipboard_search", "海边"),
                             ("clipboard_empty", "不存在的关键词_404")
                         ]
                         for scenario in searchScenarios {
@@ -791,9 +806,9 @@ enum DemoPreviewHelper {
         let tempDir = ensureTempAssetsDirectory()
 
         // Create a temporary @2x PNG screenshot + 360px JPEG thumbnail + real Markdown file in /tmp
-        let imageURL = tempDir.appendingPathComponent("ClipPin_Retina_Preview.png")
-        let thumbURL = tempDir.appendingPathComponent("ClipPin_Retina_Preview_thumb.jpg")
-        let notesURL = tempDir.appendingPathComponent("ClipPin_macOS_Architecture.md")
+        let imageURL = tempDir.appendingPathComponent("Open-Air-Cinema.png")
+        let thumbURL = tempDir.appendingPathComponent("Open-Air-Cinema_thumb.jpg")
+        let notesURL = tempDir.appendingPathComponent("海边放映会.md")
 
         var imageByteSize = 48_640
         var pixelW = 680
@@ -808,18 +823,16 @@ enum DemoPreviewHelper {
                 try? thumbData.write(to: thumbURL, options: .atomic)
             }
         }
-        let markdownSample = "# ClipPin Architecture\n- Native AppKit + SQLite WAL + Vision OCR (< 35 MB RAM)\n"
+        let markdownSample = "# 海边放映会\n\n周六 19:30 在海滨公园东草坪集合。"
         try? Data(markdownSample.utf8).write(to: notesURL, options: .atomic)
 
         let swiftCode = """
-        // ClipPin 原生低内存剪贴板 + 截图贴图工作流
-        let storage = ClipPinStorage.shared
-        let items = storage.fetchItems(query: "OCR", limit: 200)
-        let footprint = ProcessMetrics.formattedMegabytes(ProcessMetrics.currentPhysFootprintBytes())
-        print("命中记录：\\(items.count) 条 · 常驻内存：\\(footprint)")
+        let startTime = "19:30"
+        let venue = "海滨公园 · 东草坪"
+        print("\\(startTime) 在\\(venue)集合")
         """
-
-        let minifiedJSON = #"{"app":"ClipPin","macos":"14.0+","physFootprintMB":10.4,"modules":["Clipboard","Capture","Annotation","Pinning"]}"#
+        let reminder = "海边放映会改到周六了，记得带野餐垫。"
+        let minifiedJSON = #"{"event":"Open Air Cinema","start":"19:30","day":"Saturday","outdoor":true}"#
         let hasXcodeInstalled = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.dt.Xcode") != nil
         let jsonSourceBundleID = hasXcodeInstalled ? "com.apple.dt.Xcode" : "com.apple.Terminal"
         let jsonSourceAppName = hasXcodeInstalled ? "Xcode" : "终端"
@@ -850,7 +863,7 @@ enum DemoPreviewHelper {
                 id: 102,
                 contentType: .image,
                 textContent: nil,
-                ocrText: "ClipPin @2x Retina 144 DPI 桌面贴图与离线中文 OCR",
+                ocrText: "海边放映会 OPEN AIR CINEMA 周六 19:30 海滨公园 · 东草坪",
                 contentHash: "demo-102",
                 imageRelPath: imageURL.path,
                 thumbRelPath: thumbURL.path,
@@ -894,9 +907,9 @@ enum DemoPreviewHelper {
             ClipboardItemRecord(
                 id: 105,
                 contentType: .text,
-                textContent: "会议纪要：完成 Maccy + PixPin 纯原生合一适配，常驻物理内存稳定低于 35 MB，支持双栏即时搜索、16 工具向量标注与离线中文 OCR。",
+                textContent: reminder,
                 contentHash: "demo-105",
-                byteSize: 196,
+                byteSize: reminder.utf8.count,
                 sourceAppBundleID: "com.apple.Notes",
                 sourceAppName: "备忘录",
                 firstCopiedAt: now.addingTimeInterval(-7200),
@@ -986,7 +999,7 @@ enum DemoPreviewHelper {
             AnnotationItem(
                 payload: .shape(
                     kind: .rectangle,
-                    rect: NormalizedRect(x: 0.052, y: 0.54, width: 0.52, height: 0.34),
+                    rect: NormalizedRect(x: 0.046, y: 0.54, width: 0.408, height: 0.34),
                     color: .red,
                     lineWidth: 2.5,
                     isFilled: false,
@@ -995,34 +1008,15 @@ enum DemoPreviewHelper {
             ),
             AnnotationItem(
                 payload: .arrow(
-                    start: NormalizedPoint(x: 0.59, y: 0.71),
-                    end: NormalizedPoint(x: 0.79, y: 0.71),
+                    start: NormalizedPoint(x: 0.78, y: 0.43),
+                    end: NormalizedPoint(x: 0.48, y: 0.66),
                     color: .red,
                     lineWidth: 3.2,
                     hasArrowhead: true
                 )
-            ),
-            AnnotationItem(
-                payload: .serial(
-                    center: NormalizedPoint(x: 0.855, y: 0.71),
-                    number: 1,
-                    radiusPoints: 13.0,
-                    color: .red,
-                    isFilled: true
-                )
-            ),
-            AnnotationItem(
-                payload: .text(
-                    origin: NormalizedPoint(x: 0.62, y: 0.13),
-                    text: "⌘E 二次编辑",
-                    fontSize: 12.5,
-                    isBold: true,
-                    color: .yellow,
-                    hasPillBackground: true
-                )
             )
         ]
-        return AnnotationDocument(items: items, watermark: nil, serialNextNumber: 2)
+        return AnnotationDocument(items: items, watermark: nil, serialNextNumber: 1)
     }
 
     private static func renderSamplePinBaseCard(dpiScale: CGFloat) -> CGImage? {
@@ -1046,87 +1040,41 @@ enum DemoPreviewHelper {
 
         ctx.scaleBy(x: dpiScale, y: dpiScale)
 
-        // Deep slate-indigo gradient backdrop
-        let gradColors = [
-            CGColor(srgbRed: 0.08, green: 0.12, blue: 0.22, alpha: 1.0),
-            CGColor(srgbRed: 0.11, green: 0.23, blue: 0.37, alpha: 1.0)
-        ] as CFArray
-        if let gradient = CGGradient(colorsSpace: colorSpace, colors: gradColors, locations: [0.0, 1.0]) {
-            ctx.drawLinearGradient(
-                gradient,
-                start: CGPoint(x: 0, y: logicalHeight),
-                end: CGPoint(x: logicalWidth, y: 0),
-                options: []
-            )
+        // A fictional screening poster lets search and pinning use the same
+        // fixture without putting performance claims or personal data in a demo.
+        ctx.setFillColor(red: 1, green: 0.967, blue: 0.87, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: logicalWidth, height: logicalHeight))
+        ctx.setFillColor(red: 1, green: 0.38, blue: 0.15, alpha: 1)
+        ctx.fillEllipse(in: CGRect(x: 243, y: 85, width: 98, height: 98))
+        for (index, fill) in [
+            (0.38, 0.76, 0.94), (0.13, 0.46, 0.88), (0.09, 0.23, 0.62)
+        ].enumerated() {
+            let y = CGFloat(114 - index * 38)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: 176, y: 0))
+            ctx.addCurve(to: CGPoint(x: 360, y: y + 14),
+                         control1: CGPoint(x: 236, y: y + 66),
+                         control2: CGPoint(x: 280, y: y - 28))
+            ctx.addLine(to: CGPoint(x: 360, y: 0))
+            ctx.closePath()
+            ctx.setFillColor(red: fill.0, green: fill.1, blue: fill.2, alpha: 1)
+            ctx.fillPath()
         }
-
-        // Subtle grid accent
-        ctx.setStrokeColor(red: 1, green: 1, blue: 1, alpha: 0.045)
-        ctx.setLineWidth(1)
-        for x in stride(from: 24, to: logicalWidth, by: 24) {
-            ctx.move(to: CGPoint(x: x, y: 0))
-            ctx.addLine(to: CGPoint(x: x, y: logicalHeight))
-        }
-        for y in stride(from: 24, to: logicalHeight, by: 24) {
-            ctx.move(to: CGPoint(x: 0, y: y))
-            ctx.addLine(to: CGPoint(x: logicalWidth, y: y))
-        }
-        ctx.strokePath()
-
-        // Glowing cyan ambient accent
-        ctx.setFillColor(red: 0.18, green: 0.72, blue: 0.92, alpha: 0.16)
-        ctx.fillEllipse(in: CGRect(x: logicalWidth - 138, y: logicalHeight - 116, width: 148, height: 148))
 
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
-
-        // Top-left status pill
-        let badgeRect = NSRect(x: 20, y: logicalHeight - 42, width: 124, height: 22)
-        let badgePath = NSBezierPath(roundedRect: badgeRect, xRadius: 11, yRadius: 11)
-        NSColor(srgbRed: 0.20, green: 0.78, blue: 0.95, alpha: 0.22).setFill()
-        badgePath.fill()
-        NSColor(srgbRed: 0.35, green: 0.85, blue: 1.0, alpha: 0.45).setStroke()
-        badgePath.lineWidth = 1
-        badgePath.stroke()
-
-        let badgeAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 10.5, weight: .semibold),
-            .foregroundColor: NSColor(srgbRed: 0.74, green: 0.94, blue: 1.0, alpha: 1.0)
-        ]
-        ("桌面悬浮贴图 · @2x" as NSString).draw(at: NSPoint(x: 30, y: logicalHeight - 38), withAttributes: badgeAttrs)
-
-        // Heading & subtitle
-        let titleAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 19, weight: .bold),
-            .foregroundColor: NSColor.white
-        ]
-        ("ClipPin Retina Pin" as NSString).draw(at: NSPoint(x: 20, y: logicalHeight - 76), withAttributes: titleAttrs)
-
-        let subAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 11.5, weight: .regular),
-            .foregroundColor: NSColor.white.withAlphaComponent(0.78)
-        ]
-        ("滚轮缩放 · ⌥滚轮调透明度 · 双击折叠胶囊" as NSString)
-            .draw(at: NSPoint(x: 20, y: logicalHeight - 97), withAttributes: subAttrs)
-
-        // Metric card inside bottom-left (framed by live AnnotationDocument rectangle!)
-        let metricCard = NSRect(x: 26, y: 34, width: 174, height: 60)
-        let metricPath = NSBezierPath(roundedRect: metricCard, xRadius: 8, yRadius: 8)
-        NSColor(white: 1.0, alpha: 0.08).setFill()
-        metricPath.fill()
-
-        let metricTitle: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
-            .foregroundColor: NSColor(srgbRed: 0.72, green: 0.90, blue: 1.0, alpha: 1.0)
-        ]
-        ("纯原生零依赖 · 离线 OCR" as NSString).draw(at: NSPoint(x: 36, y: 68), withAttributes: metricTitle)
-
-        let metricVal: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedSystemFont(ofSize: 11.5, weight: .semibold),
-            .foregroundColor: NSColor.white.withAlphaComponent(0.95)
-        ]
-        ("RAM < 35 MB · 144 DPI" as NSString).draw(at: NSPoint(x: 36, y: 46), withAttributes: metricVal)
-
+        let ink = NSColor(srgbRed: 0.06, green: 0.15, blue: 0.32, alpha: 1)
+        func line(_ text: String, y: CGFloat, size: CGFloat, weight: NSFont.Weight, spacing: CGFloat = 0) {
+            (text as NSString).draw(at: NSPoint(x: 28, y: y), withAttributes: [
+                .font: NSFont.systemFont(ofSize: size, weight: weight),
+                .foregroundColor: ink,
+                .kern: spacing
+            ])
+        }
+        line("OPEN AIR CINEMA", y: 175, size: 12, weight: .bold, spacing: 1.4)
+        line("海边放映会", y: 126, size: 32, weight: .heavy)
+        line("周六 19:30", y: 67, size: 18, weight: .bold)
+        line("海滨公园 · 东草坪", y: 40, size: 15, weight: .medium)
         NSGraphicsContext.restoreGraphicsState()
 
         return ctx.makeImage()

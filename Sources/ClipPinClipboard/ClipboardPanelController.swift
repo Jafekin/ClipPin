@@ -37,10 +37,11 @@ public final class ClipboardPanelController: NSObject {
     private static let topChromeHeight: CGFloat = 77
     private static let footerChromeHeight: CGFloat = 26
     private static let listVerticalPadding: CGFloat = 10
-    private static let screenEdgeMargin: CGFloat = 14
     private static let openSettingsNotification = Notification.Name("com.jafekin.ClipPin.openSettings")
 
     private var panel: ClipboardFloatingPanel?
+    private var listWidthConstraint: NSLayoutConstraint?
+    private var previewWidthConstraint: NSLayoutConstraint?
     private var rightPaneBottomConstraint: NSLayoutConstraint?
     private var searchBarView: ClipboardSearchBarView?
     private var filterBarView: ClipboardFilterBarView?
@@ -60,8 +61,8 @@ public final class ClipboardPanelController: NSObject {
     private var previewExpanded: Bool = false
     private var previousFrontmostApp: NSRunningApplication?
 
-    // Spotlight top-edge lock state
-    private var pinnedTopY: CGFloat?
+    // Keep the search field anchored through filtering and preview toggles.
+    private var pinnedTopLeft: NSPoint?
     private var isUpdatingFrameInternally = false
 
     // Event monitors & dismissal guards
@@ -106,6 +107,7 @@ public final class ClipboardPanelController: NSObject {
         withRecordsOverride recordsOverride: [ClipboardItemRecord]?,
         forcePreviewExpanded: Bool? = nil
     ) {
+        let mouseLocation = NSEvent.mouseLocation
         if let frontApp = NSWorkspace.shared.frontmostApplication,
            frontApp.bundleIdentifier != Bundle.main.bundleIdentifier {
             previousFrontmostApp = frontApp
@@ -126,13 +128,12 @@ public final class ClipboardPanelController: NSObject {
         filterBarView?.selectedCategory = .all
         toastView?.hideImmediately()
         tableView?.resetHoverState()
-        previewToggleButton?.isActiveAccent = previewExpanded
+        previewToggleButton?.isActive = previewExpanded
         previewPane?.isHidden = !previewExpanded
         rightPaneBottomConstraint?.isActive = previewExpanded
-        footerBarView?.setExpandedMode(previewExpanded)
 
         reloadRecords(keepingSelectionIndex: 0, adjustWindowHeight: false)
-        positionPanelOnActiveScreen(panel)
+        positionPanel(panel, mouseLocation: mouseLocation)
         installEventMonitors()
 
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -163,7 +164,7 @@ public final class ClipboardPanelController: NSObject {
         isContextMenuOpen = false
         isDraggingSessionActive = false
         contextMenuTargetRow = nil
-        pinnedTopY = nil
+        pinnedTopLeft = nil
 
         if let panel, panel.isVisible {
             panel.orderOut(nil)
@@ -249,6 +250,8 @@ public final class ClipboardPanelController: NSObject {
 
         // Bottom full-width status & shortcut hint bar (26pt)
         let footerBar = ClipboardFooterBarView()
+        footerBar.moreButton.target = self
+        footerBar.moreButton.action = #selector(showMoreActions(_:))
         footerBar.translatesAutoresizingMaskIntoConstraints = false
         vibrancy.addSubview(footerBar)
 
@@ -332,12 +335,12 @@ public final class ClipboardPanelController: NSObject {
         let emptyCfg = NSImage.SymbolConfiguration(pointSize: 22, weight: .light)
         emptyIcon.image = NSImage(systemSymbolName: "tray", accessibilityDescription: nil)?
             .withSymbolConfiguration(emptyCfg)
-        emptyIcon.contentTintColor = .tertiaryLabelColor
+        emptyIcon.contentTintColor = .secondaryLabelColor
         emptyIcon.translatesAutoresizingMaskIntoConstraints = false
 
         let emptyLabel = NSTextField(labelWithString: "复制内容后将自动显示在这里")
         emptyLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .regular)
-        emptyLabel.textColor = .tertiaryLabelColor
+        emptyLabel.textColor = .secondaryLabelColor
         emptyLabel.alignment = .center
         emptyLabel.translatesAutoresizingMaskIntoConstraints = false
 
@@ -370,6 +373,10 @@ public final class ClipboardPanelController: NSObject {
         toast.translatesAutoresizingMaskIntoConstraints = false
         vibrancy.addSubview(toast)
 
+        let listWidth = leftPane.widthAnchor.constraint(equalToConstant: Self.collapsedWidth)
+        let previewWidth = rightPane.widthAnchor.constraint(equalToConstant: Self.expandedWidth - Self.collapsedWidth)
+        listWidthConstraint = listWidth
+        previewWidthConstraint = previewWidth
         let previewBottom = rightPane.bottomAnchor.constraint(equalTo: footerBar.topAnchor)
         previewBottom.isActive = previewExpanded
         rightPaneBottomConstraint = previewBottom
@@ -382,7 +389,7 @@ public final class ClipboardPanelController: NSObject {
             leftPane.leadingAnchor.constraint(equalTo: vibrancy.leadingAnchor),
             leftPane.topAnchor.constraint(equalTo: vibrancy.topAnchor),
             leftPane.bottomAnchor.constraint(equalTo: footerBar.topAnchor),
-            leftPane.widthAnchor.constraint(equalToConstant: Self.collapsedWidth),
+            listWidth,
 
             searchBar.leadingAnchor.constraint(equalTo: leftPane.leadingAnchor, constant: 10),
             searchBar.topAnchor.constraint(equalTo: leftPane.topAnchor, constant: 10),
@@ -408,7 +415,7 @@ public final class ClipboardPanelController: NSObject {
             emptyStack.centerYAnchor.constraint(equalTo: scrollView.centerYAnchor, constant: -4),
 
             rightPane.leadingAnchor.constraint(equalTo: leftPane.trailingAnchor),
-            rightPane.widthAnchor.constraint(equalToConstant: Self.expandedWidth - Self.collapsedWidth),
+            previewWidth,
             rightPane.topAnchor.constraint(equalTo: vibrancy.topAnchor),
 
             toast.centerXAnchor.constraint(equalTo: vibrancy.centerXAnchor),
@@ -428,21 +435,11 @@ public final class ClipboardPanelController: NSObject {
         emptyListLabel = emptyLabel
     }
 
-    // MARK: - Dynamic Sizing & Spotlight-Grade Screen Placement
+    // MARK: - Panel size and placement
 
-    private func effectiveMaxPanelHeight(for screen: NSScreen?) -> CGFloat {
-        guard let visible = screen?.visibleFrame else {
-            return Self.defaultMaxPanelHeight
-        }
-        return min(Self.defaultMaxPanelHeight, max(360, visible.height - Self.screenEdgeMargin * 2))
-    }
-
-    private func desiredPanelHeight(for screen: NSScreen?) -> CGFloat {
-        let maxHeight = effectiveMaxPanelHeight(for: screen)
-        let minHeight = min(
-            maxHeight,
-            previewExpanded ? Self.minExpandedHeight : Self.minCollapsedHeight
-        )
+    private func desiredPanelHeight() -> CGFloat {
+        let maxHeight = Self.defaultMaxPanelHeight
+        let minHeight = previewExpanded ? Self.minExpandedHeight : Self.minCollapsedHeight
         let fixedChrome = Self.topChromeHeight + Self.listVerticalPadding + Self.footerChromeHeight
         if records.isEmpty {
             return minHeight
@@ -473,79 +470,50 @@ public final class ClipboardPanelController: NSObject {
         return round(max(minHeight, min(natural, maxHeight)))
     }
 
-    private func resolveActiveScreen() -> NSScreen? {
-        let mouseLocation = NSEvent.mouseLocation
-        return NSScreen.screens.first(where: { NSMouseInRect(mouseLocation, $0.frame, false) })
+    private func resolveActiveScreen(at mouseLocation: NSPoint) -> NSScreen? {
+        NSScreen.screens.first(where: { NSMouseInRect(mouseLocation, $0.frame, false) })
             ?? NSScreen.main
             ?? NSScreen.screens.first
     }
 
-    private func positionPanelOnActiveScreen(_ panel: NSPanel) {
-        let activeScreen = resolveActiveScreen()
-        let targetWidth = previewExpanded ? Self.expandedWidth : Self.collapsedWidth
-        let targetHeight = desiredPanelHeight(for: activeScreen)
-        let size = NSSize(width: targetWidth, height: targetHeight)
+    private var desiredPanelSize: NSSize {
+        NSSize(width: previewExpanded ? Self.expandedWidth : Self.collapsedWidth, height: desiredPanelHeight())
+    }
 
-        guard let visible = activeScreen?.visibleFrame else {
-            isUpdatingFrameInternally = true
+    private func fitPanes(to width: CGFloat) {
+        // A portrait display may be narrower than the two standard panes.
+        let listWidth = previewExpanded ? floor(width * Self.collapsedWidth / Self.expandedWidth) : width
+        listWidthConstraint?.constant = listWidth
+        if previewExpanded {
+            previewWidthConstraint?.constant = width - listWidth
+        }
+    }
+
+    private func positionPanel(_ panel: NSPanel, mouseLocation: NSPoint) {
+        let size = desiredPanelSize
+        isUpdatingFrameInternally = true
+        if let visible = resolveActiveScreen(at: mouseLocation)?.visibleFrame {
+            let placement = ClipboardPanelPlacement(size: size, visibleFrame: visible)
+            let frame = placement.openingFrame(near: AppSettings.shared.clipboardOpensAtMouse ? mouseLocation : nil)
+            fitPanes(to: frame.width)
+            panel.setFrame(frame, display: true)
+        } else {
+            fitPanes(to: size.width)
             panel.setContentSize(size)
             panel.center()
-            isUpdatingFrameInternally = false
-            pinnedTopY = panel.frame.maxY
-            return
         }
-
-        let margin = Self.screenEdgeMargin
-        let centeredX = round(visible.midX - size.width / 2)
-        let clampedX = max(visible.minX + margin, min(centeredX, visible.maxX - size.width - margin))
-
-        // Spotlight-grade upper-center anchor (~78-82% of visibleFrame height, strictly inside visibleFrame).
-        let idealTopY = round(visible.minY + visible.height * 0.82)
-        let safeTopY = min(idealTopY, visible.maxY - margin)
-        let idealOriginY = safeTopY - size.height
-        let clampedY = max(visible.minY + margin, min(idealOriginY, visible.maxY - size.height - margin))
-
-        let finalFrame = NSRect(origin: NSPoint(x: clampedX, y: clampedY), size: size)
-        pinnedTopY = finalFrame.maxY
-
-        isUpdatingFrameInternally = true
-        panel.setFrame(finalFrame, display: true)
         isUpdatingFrameInternally = false
+        pinnedTopLeft = NSPoint(x: panel.frame.minX, y: panel.frame.maxY)
         panel.invalidateShadow()
     }
 
     private func updatePanelFrame(animated: Bool) {
-        guard let panel else { return }
-        let screen = panel.screen ?? resolveActiveScreen()
-        let targetWidth = previewExpanded ? Self.expandedWidth : Self.collapsedWidth
-        let targetHeight = desiredPanelHeight(for: screen)
-        var frame = panel.frame
-
-        guard abs(frame.width - targetWidth) > 0.5 || abs(frame.height - targetHeight) > 0.5 else {
-            return
-        }
-
-        // Lock the top edge smoothly so the search bar & filter pills stay motionless during search.
-        let anchorTopY = pinnedTopY ?? frame.maxY
-        frame.size.width = targetWidth
-        frame.size.height = targetHeight
-        frame.origin.y = round(anchorTopY - targetHeight)
-
-        if let visible = screen?.visibleFrame {
-            let margin = Self.screenEdgeMargin
-            if frame.maxX > visible.maxX - margin {
-                frame.origin.x = max(visible.minX + margin, round(visible.maxX - targetWidth - margin))
-            }
-            if frame.minX < visible.minX + margin {
-                frame.origin.x = visible.minX + margin
-            }
-            if frame.maxY > visible.maxY - margin {
-                frame.origin.y = round(visible.maxY - margin - targetHeight)
-            }
-            if frame.minY < visible.minY + margin {
-                frame.origin.y = visible.minY + margin
-            }
-        }
+        guard let panel, let visible = (panel.screen ?? NSScreen.main)?.visibleFrame else { return }
+        let placement = ClipboardPanelPlacement(size: desiredPanelSize, visibleFrame: visible)
+        let anchor = pinnedTopLeft ?? NSPoint(x: panel.frame.minX, y: panel.frame.maxY)
+        let frame = placement.frame(topLeft: anchor)
+        fitPanes(to: frame.width)
+        guard panel.frame != frame else { return }
 
         let shouldAnimate = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if shouldAnimate {
@@ -567,10 +535,9 @@ public final class ClipboardPanelController: NSObject {
     }
 
     private func updatePreviewPaneVisibility(animated: Bool) {
-        previewToggleButton?.isActiveAccent = previewExpanded
+        previewToggleButton?.isActive = previewExpanded
         previewPane?.isHidden = !previewExpanded
         rightPaneBottomConstraint?.isActive = previewExpanded
-        footerBarView?.setExpandedMode(previewExpanded)
         updatePanelFrame(animated: animated)
     }
 
@@ -1330,7 +1297,7 @@ public final class ClipboardPanelController: NSObject {
             copyTransformedJSON(ts.localFormattedString, toastMessage: "已复制本地时间")
             return true
         case .jwt(let jwt):
-            copyTransformedJSON(jwt.combinedDecodedJSON, toastMessage: "已复制解码 JSON")
+            copyTransformedJSON(jwt.combinedDecodedJSON, toastMessage: "已复制 JSON")
             return true
         case .text(let flavor, _, _):
             if case .code(let badge) = flavor,
@@ -1489,7 +1456,13 @@ public final class ClipboardPanelController: NSObject {
         refreshPreviewPane()
     }
 
-    // MARK: - Native Right-Click Context NSMenu
+    // MARK: - Row actions
+
+    @objc private func showMoreActions(_ sender: NSButton) {
+        guard let row = tableView?.selectedRow, let menu = buildContextMenu(forRow: row) else { return }
+        let edge = sender.isFlipped ? sender.bounds.maxY : sender.bounds.minY
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: edge), in: sender)
+    }
 
     private func buildContextMenu(forRow row: Int) -> NSMenu? {
         guard row >= 0, row < records.count, let tableView else { return nil }
@@ -1599,7 +1572,7 @@ public final class ClipboardPanelController: NSObject {
 
         case .jwt:
             menu.addItem(makeContextMenuItem(
-                title: "复制解码 JSON",
+                title: "复制 JSON",
                 symbolName: "curlybraces",
                 action: #selector(handleContextMenuCopyDecodedJWT),
                 keyEquivalent: "\r",
@@ -1649,6 +1622,13 @@ public final class ClipboardPanelController: NSObject {
         menu.addItem(deleteItem)
 
         menu.addItem(.separator())
+        menu.addItem(makeContextMenuItem(
+            title: previewExpanded ? "隐藏预览" : "显示预览",
+            symbolName: "sidebar.right",
+            action: #selector(handleTogglePreviewPane),
+            keyEquivalent: "\\",
+            modifiers: [.command]
+        ))
         menu.addItem(makeContextMenuItem(
             title: "设置…",
             symbolName: "gearshape",
@@ -1748,7 +1728,7 @@ public final class ClipboardPanelController: NSObject {
     @objc private func handleContextMenuCopyDecodedJWT() {
         guard let record = contextMenuRecord,
               case .jwt(let jwt) = semanticContent(for: record) else { return }
-        copyTransformedJSON(jwt.combinedDecodedJSON, toastMessage: "已复制解码 JSON")
+        copyTransformedJSON(jwt.combinedDecodedJSON, toastMessage: "已复制 JSON")
     }
 
     @objc private func handleContextMenuCopyOCR() {
@@ -1790,7 +1770,8 @@ public final class ClipboardPanelController: NSObject {
         removeEventMonitors()
 
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, let panel = self.panel, panel.isVisible, event.window === panel else {
+            guard let self, !self.isContextMenuOpen, let panel = self.panel,
+                  panel.isVisible, event.window === panel else {
                 return event
             }
             let composing = self.hasActiveIMEMarkedText
@@ -1846,8 +1827,8 @@ public final class ClipboardPanelController: NSObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            guard let self, self.isVisible, let panel = self.panel else { return }
-            self.positionPanelOnActiveScreen(panel)
+            guard let self, self.isVisible else { return }
+            self.updatePanelFrame(animated: false)
         }
     }
 
@@ -1918,7 +1899,7 @@ public final class ClipboardPanelController: NSObject {
             return true
         }
 
-        // ⌘1 .. ⌘5 or ⌃1 .. ⌃5 switch filter pills
+        // ⌘1 .. ⌘5 or ⌃1 .. ⌃5 switch filter categories
         if flags == .command || flags == .control,
            let index = Self.digitRowIndex(forKeyCode: event.keyCode),
            let category = ClipboardFilterCategory(rawValue: index) {
@@ -2104,7 +2085,7 @@ extension ClipboardPanelController: NSWindowDelegate, NSMenuDelegate {
 
     public func windowDidMove(_ notification: Notification) {
         guard !isUpdatingFrameInternally, let panel, panel.isVisible else { return }
-        pinnedTopY = panel.frame.maxY
+        pinnedTopLeft = NSPoint(x: panel.frame.minX, y: panel.frame.maxY)
     }
 
     public func menuWillOpen(_ menu: NSMenu) {

@@ -14,7 +14,9 @@ public final class AppSettings: ObservableObject {
         static let autoSaveScreenshots = "ClipPin.autoSaveScreenshots"
         static let autoSaveDirectoryPath = "ClipPin.autoSaveDirectoryPath"
         static let clipboardPreviewExpanded = "ClipPin.clipboardPreviewExpanded"
+        static let clipboardOpensAtMouse = "ClipPin.clipboardOpensAtMouse"
         static let colorFormatIsRGB = "ClipPin.colorFormatIsRGB"
+        static let colorMenuBarIcon = "ClipPin.colorMenuBarIcon"
         static func hotkey(_ action: HotkeyAction) -> String {
             "ClipPin.hotkey.\(action.rawValue)"
         }
@@ -70,8 +72,20 @@ public final class AppSettings: ObservableObject {
         didSet { userDefaults.set(clipboardPreviewExpanded, forKey: Keys.clipboardPreviewExpanded) }
     }
 
+    @Published public var clipboardOpensAtMouse: Bool {
+        didSet { userDefaults.set(clipboardOpensAtMouse, forKey: Keys.clipboardOpensAtMouse) }
+    }
+
     @Published public var colorFormatIsRGB: Bool {
         didSet { userDefaults.set(colorFormatIsRGB, forKey: Keys.colorFormatIsRGB) }
+    }
+
+    @Published public var appIconStyle: AppIconStyle {
+        didSet { userDefaults.set(appIconStyle.rawValue, forKey: AppIconStyle.defaultsKey) }
+    }
+
+    @Published public var colorMenuBarIcon: Bool {
+        didSet { userDefaults.set(colorMenuBarIcon, forKey: Keys.colorMenuBarIcon) }
     }
 
     public init(userDefaults: UserDefaults = .standard) {
@@ -87,7 +101,10 @@ public final class AppSettings: ObservableObject {
         self.autoSaveScreenshots = (userDefaults.object(forKey: Keys.autoSaveScreenshots) as? Bool) ?? false
         self.autoSaveDirectoryPath = userDefaults.string(forKey: Keys.autoSaveDirectoryPath) ?? "~/Pictures/截图"
         self.clipboardPreviewExpanded = (userDefaults.object(forKey: Keys.clipboardPreviewExpanded) as? Bool) ?? false
+        self.clipboardOpensAtMouse = userDefaults.bool(forKey: Keys.clipboardOpensAtMouse)
         self.colorFormatIsRGB = (userDefaults.object(forKey: Keys.colorFormatIsRGB) as? Bool) ?? false
+        self.appIconStyle = AppIconStyle.preferred(in: userDefaults)
+        self.colorMenuBarIcon = userDefaults.bool(forKey: Keys.colorMenuBarIcon)
 
         var loadedHotkeys: [HotkeyAction: KeyCombo] = [:]
         let decoder = JSONDecoder()

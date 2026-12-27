@@ -31,7 +31,7 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
     private var expandedFrame: CGRect
     private var preAnnotationDocument: AnnotationDocument?
     private var pinchNormalizedAnchor: CGPoint?
-    private var isAnimatingCollapse = false
+    private(set) var isAnimatingCollapse = false
     private var isRunningOCR = false
     private var isForwardingKeyToCanvas = false
 
@@ -1485,7 +1485,7 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
         imageView?.setOCRBlocks(result.blocks)
         updateBorderAndStripState()
 
-        let vc = PinOCRPopoverViewController(
+        let vc = OCRResultsViewController(
             result: result,
             onCopyText: { [weak self] text in
                 PasteboardService.shared.copyTextToClipboard(text, recordInHistory: false)
@@ -1495,14 +1495,14 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
                 NSWorkspace.shared.open(url)
                 self?.ocrPopover?.performClose(nil)
             },
-            onClearHighlights: { [weak self] in
-                self?.tearDownOCR()
+            onSetHighlights: { [weak self] visible in
+                self?.imageView?.setOCRBlocks(visible ? result.blocks : [])
             },
             onClose: { [weak self] in
                 self?.ocrPopover?.performClose(nil)
             }
         )
-        let popSize = vc.computedPopoverSize
+        let popSize = vc.contentSize
         let popover = NSPopover()
         popover.behavior = .applicationDefined
         popover.contentSize = popSize
@@ -1523,10 +1523,8 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
         }
         popover.show(relativeTo: rootView.bounds, of: rootView, preferredEdge: preferredEdge)
 
-        if result.blocks.isEmpty && result.qrPayloads.isEmpty {
-            showHUD("未检测到文字或二维码")
-        } else {
-            showHUD("识别完成：点击高亮框可复制")
+        if !result.blocks.isEmpty {
+            showHUD("点击高亮文字即可复制")
         }
     }
 

@@ -115,7 +115,7 @@ public enum PinShowcaseRenderer {
             ctrl.close(pushToClosedStack: false)
         }
 
-        // 7. PinOCRPopoverViewController — Sonoma/Sequoia Dynamic Height, 0px Flush Text & QR URL "打开" (Light & Dark)
+        // 7. Selectable OCR text, highlight toggle and QR link actions (Light & Dark)
         do {
             let demoBlocks = [
                 RecognizedTextBlock(
@@ -132,14 +132,14 @@ public enum PinShowcaseRenderer {
                 qrPayloads: ["https://developer.apple.com/design/human-interface-guidelines/macos"],
                 fullText: "ClipPin @2x Retina 贴图离线 OCR\n支持二维码链接一键打开与图中高亮框分段复制。"
             )
-            let vc = PinOCRPopoverViewController(
+            let vc = OCRResultsViewController(
                 result: demoOCR,
                 onCopyText: { _ in },
                 onOpenURL: { _ in },
-                onClearHighlights: {},
+                onSetHighlights: { _ in },
                 onClose: {}
             )
-            let popSize = vc.computedPopoverSize
+            let popSize = vc.contentSize
             let host = PinShowcasePopoverSurfaceView(frame: NSRect(origin: .zero, size: popSize))
             let contentView = vc.view
             contentView.frame = host.bounds

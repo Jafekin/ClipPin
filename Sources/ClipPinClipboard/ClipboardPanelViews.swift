@@ -55,7 +55,6 @@ final class ClipboardFloatingPanel: NSPanel {
 
 final class ClipboardVibrancyRootView: NSVisualEffectView {
     private let glassVeilLayer = CALayer()
-    private let innerRimLayer = CALayer()
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -72,11 +71,6 @@ final class ClipboardVibrancyRootView: NSVisualEffectView {
         glassVeilLayer.cornerRadius = 13.5
         glassVeilLayer.cornerCurve = .continuous
         layer?.addSublayer(glassVeilLayer)
-
-        innerRimLayer.cornerRadius = 13.0
-        innerRimLayer.cornerCurve = .continuous
-        innerRimLayer.borderWidth = 0.5
-        layer?.addSublayer(innerRimLayer)
 
         updateAppearanceColors()
     }
@@ -105,7 +99,6 @@ final class ClipboardVibrancyRootView: NSVisualEffectView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         glassVeilLayer.frame = bounds
-        innerRimLayer.frame = bounds.insetBy(dx: 0.5, dy: 0.5)
         CATransaction.commit()
     }
 
@@ -115,26 +108,9 @@ final class ClipboardVibrancyRootView: NSVisualEffectView {
     }
 
     private func updateAppearanceColors() {
-        performWithEffectiveAppearance { isDark in
-            if isDark {
-                glassVeilLayer.backgroundColor = NSColor(
-                    srgbRed: 0.105,
-                    green: 0.110,
-                    blue: 0.126,
-                    alpha: 0.85
-                ).cgColor
-                layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
-                innerRimLayer.borderColor = NSColor.white.withAlphaComponent(0.065).cgColor
-            } else {
-                glassVeilLayer.backgroundColor = NSColor(
-                    srgbRed: 0.976,
-                    green: 0.978,
-                    blue: 0.985,
-                    alpha: 0.90
-                ).cgColor
-                layer?.borderColor = NSColor.black.withAlphaComponent(0.13).cgColor
-                innerRimLayer.borderColor = NSColor.white.withAlphaComponent(0.80).cgColor
-            }
+        performWithEffectiveAppearance { _ in
+            glassVeilLayer.backgroundColor = NSColor.windowBackgroundColor.withAlphaComponent(0.86).cgColor
+            layer?.borderColor = NSColor.separatorColor.cgColor
         }
     }
 }
@@ -148,7 +124,7 @@ final class ClipboardIconButton: NSView {
         didSet { updateAppearance() }
     }
     var isDestructive = false
-    var isActiveAccent = false {
+    var isActive = false {
         didSet { updateAppearance() }
     }
 
@@ -258,7 +234,7 @@ final class ClipboardIconButton: NSView {
     }
 
     override func accessibilityValue() -> Any? {
-        isActiveAccent ? "已开启" : nil
+        isActive ? "已开启" : nil
     }
 
     override func isAccessibilityEnabled() -> Bool {
@@ -289,11 +265,11 @@ final class ClipboardIconButton: NSView {
                             ? NSColor.white.withAlphaComponent(0.11 + pressBoost)
                             : NSColor.black.withAlphaComponent(0.065 + pressBoost)
                     ).cgColor
-                    iconView.contentTintColor = isActiveAccent ? .controlAccentColor : .labelColor
+                    iconView.contentTintColor = .labelColor
                 }
-            } else if isActiveAccent {
-                layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(isDark ? 0.26 : 0.13).cgColor
-                iconView.contentTintColor = isDark ? .white : .controlAccentColor
+            } else if isActive {
+                layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(isDark ? 0.14 : 0.08).cgColor
+                iconView.contentTintColor = .labelColor
             } else {
                 layer?.backgroundColor = NSColor.clear.cgColor
                 iconView.contentTintColor = .secondaryLabelColor
@@ -302,164 +278,32 @@ final class ClipboardIconButton: NSView {
     }
 }
 
-// MARK: - Custom Aligned Pill Action Button (0px CJK + SF Symbol Baseline Drift)
+// MARK: - Contextual preview actions
 
-final class ClipboardActionPillButton: NSView {
+final class ClipboardActionButton: NSButton {
     var onClick: (() -> Void)?
-    private let iconView = NSImageView()
-    private let titleLabel = NSTextField(labelWithString: "")
-    private let shortcutLabel = NSTextField(labelWithString: "")
-    private var trackingAreaRef: NSTrackingArea?
-    private var isHovered = false
-    private var isPressed = false
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        wantsLayer = true
-        layer?.cornerRadius = 6.5
-        layer?.cornerCurve = .continuous
-        layer?.masksToBounds = true
-        layer?.borderWidth = 0.5
-
-        iconView.imageScaling = .scaleProportionallyDown
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-
-        titleLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        titleLabel.lineBreakMode = .byClipping
-        titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        titleLabel.setContentHuggingPriority(.required, for: .horizontal)
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        shortcutLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
-        shortcutLabel.lineBreakMode = .byClipping
-        shortcutLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        shortcutLabel.setContentHuggingPriority(.required, for: .horizontal)
-        shortcutLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        let stack = NSStackView(views: [iconView, titleLabel, shortcutLabel])
-        stack.orientation = .horizontal
-        stack.alignment = .centerY
-        stack.spacing = 4
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 24),
-            iconView.widthAnchor.constraint(equalToConstant: 12.5),
-            iconView.heightAnchor.constraint(equalToConstant: 12.5),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8.5),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8.5),
-            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
-
-        updateColors()
+        bezelStyle = .rounded
+        controlSize = .small
+        imagePosition = .imageLeading
+        refusesFirstResponder = true
+        target = self
+        action = #selector(invoke)
     }
 
-    required init?(coder: NSCoder) {
-        nil
-    }
+    required init?(coder: NSCoder) { nil }
 
-    func configure(symbolName: String, title: String, shortcut: String? = nil, tooltip: String) {
-        let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
-        iconView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: title)?
-            .withSymbolConfiguration(config)
-        titleLabel.stringValue = title
-        if let shortcut, !shortcut.isEmpty {
-            shortcutLabel.stringValue = shortcut
-            shortcutLabel.isHidden = false
-        } else {
-            shortcutLabel.stringValue = ""
-            shortcutLabel.isHidden = true
-        }
+    func configure(symbolName: String, title: String, tooltip: String) {
+        self.title = title
+        self.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .regular))
         self.toolTip = tooltip
-        updateColors()
+        setAccessibilityLabel(title)
     }
 
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let existing = trackingAreaRef {
-            removeTrackingArea(existing)
-        }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        trackingAreaRef = area
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        isHovered = true
-        updateColors()
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        isHovered = false
-        isPressed = false
-        updateColors()
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        isPressed = true
-        updateColors()
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        let wasPressed = isPressed
-        isPressed = false
-        updateColors()
-        let pt = convert(event.locationInWindow, from: nil)
-        if wasPressed && bounds.contains(pt) {
-            onClick?()
-        }
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateColors()
-    }
-
-    // MARK: - VoiceOver Accessibility
-
-    override func isAccessibilityElement() -> Bool {
-        true
-    }
-
-    override func accessibilityRole() -> NSAccessibility.Role? {
-        .button
-    }
-
-    override func accessibilityLabel() -> String? {
-        if let tip = toolTip, !tip.isEmpty {
-            return tip
-        }
-        return titleLabel.stringValue
-    }
-
-    override func accessibilityPerformPress() -> Bool {
-        onClick?()
-        return true
-    }
-
-    private func updateColors() {
-        performWithEffectiveAppearance { isDark in
-            let fg: NSColor = isDark ? .white : .controlAccentColor
-            iconView.contentTintColor = fg
-            titleLabel.textColor = fg
-            shortcutLabel.textColor = fg.withAlphaComponent(0.75)
-
-            let alphaBoost: CGFloat = isPressed ? 0.12 : (isHovered ? 0.06 : 0.0)
-            if isDark {
-                layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.24 + alphaBoost).cgColor
-                layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.46 + alphaBoost).cgColor
-            } else {
-                layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.10 + alphaBoost).cgColor
-                layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.28 + alphaBoost).cgColor
-            }
-        }
-    }
+    @objc private func invoke() { onClick?() }
 }
 
 // MARK: - Search Input Container
@@ -607,221 +451,36 @@ final class ClipboardSearchBarView: NSView {
     }
 }
 
-// MARK: - Filter Pill Strip
+// MARK: - Filter Bar
 
-final class ClipboardFilterBarView: NSView {
+final class ClipboardFilterBarView: NSSegmentedControl {
     var onSelectCategory: ((ClipboardFilterCategory) -> Void)?
-    private var pillButtons: [ClipboardFilterCategory: ClipboardFilterPillView] = [:]
 
-    var selectedCategory: ClipboardFilterCategory = .all {
-        didSet {
-            for (category, pill) in pillButtons {
-                pill.isSelected = (category == selectedCategory)
-            }
-        }
+    var selectedCategory: ClipboardFilterCategory {
+        get { ClipboardFilterCategory(rawValue: selectedSegment) ?? .all }
+        set { selectedSegment = newValue.rawValue }
     }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-
-        var views: [NSView] = []
+        segmentCount = ClipboardFilterCategory.allCases.count
+        trackingMode = .selectOne
+        segmentStyle = .texturedRounded
+        segmentDistribution = .fillEqually
         for category in ClipboardFilterCategory.allCases {
-            let pill = ClipboardFilterPillView(category: category)
-            pill.isSelected = (category == .all)
-            pill.onTap = { [weak self] in
-                self?.onSelectCategory?(category)
-            }
-            pillButtons[category] = pill
-            views.append(pill)
+            setLabel(category.title, forSegment: category.rawValue)
+            setToolTip(category.tooltipText, forSegment: category.rawValue)
         }
-
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        views.append(spacer)
-
-        let stack = NSStackView(views: views)
-        stack.orientation = .horizontal
-        stack.alignment = .centerY
-        stack.spacing = 5
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ])
+        selectedCategory = .all
+        target = self
+        action = #selector(handleFilterSelection)
+        refusesFirstResponder = true
+        setAccessibilityLabel("筛选剪贴板历史")
     }
 
-    required init?(coder: NSCoder) {
-        nil
-    }
-}
+    required init?(coder: NSCoder) { nil }
 
-private final class ClipboardFilterPillView: NSView {
-    let category: ClipboardFilterCategory
-    var onTap: (() -> Void)?
-
-    var isSelected: Bool = false {
-        didSet {
-            if oldValue != isSelected {
-                updateAppearance()
-            }
-        }
-    }
-
-    private let iconView = NSImageView()
-    private let titleLabel = NSTextField(labelWithString: "")
-    private var trackingAreaRef: NSTrackingArea?
-    private var isHovered = false
-
-    init(category: ClipboardFilterCategory) {
-        self.category = category
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.cornerRadius = 6.5
-        layer?.cornerCurve = .continuous
-        layer?.masksToBounds = true
-        layer?.borderWidth = 0.5
-        toolTip = category.tooltipText
-
-        let symConfig = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
-        iconView.image = NSImage(systemSymbolName: category.symbolName, accessibilityDescription: category.title)?
-            .withSymbolConfiguration(symConfig)
-        iconView.imageScaling = .scaleProportionallyDown
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-
-        titleLabel.stringValue = category.title
-        titleLabel.lineBreakMode = .byClipping
-        titleLabel.setContentHuggingPriority(.required, for: .horizontal)
-        titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        let stack = NSStackView(views: [iconView, titleLabel])
-        stack.orientation = .horizontal
-        stack.alignment = .centerY
-        stack.spacing = 3.5
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 22),
-            iconView.widthAnchor.constraint(equalToConstant: 11.5),
-            iconView.heightAnchor.constraint(equalToConstant: 11.5),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
-
-        updateAppearance()
-    }
-
-    required init?(coder: NSCoder) {
-        nil
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let existing = trackingAreaRef {
-            removeTrackingArea(existing)
-        }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        trackingAreaRef = area
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        isHovered = true
-        updateAppearance()
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        isHovered = false
-        updateAppearance()
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        onTap?()
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateAppearance()
-    }
-
-    // MARK: - VoiceOver Accessibility
-
-    override func isAccessibilityElement() -> Bool {
-        true
-    }
-
-    override func accessibilityRole() -> NSAccessibility.Role? {
-        .button
-    }
-
-    override func accessibilityLabel() -> String? {
-        "筛选：\(category.title)"
-    }
-
-    override func accessibilityValue() -> Any? {
-        isSelected ? "已选中" : "未选中"
-    }
-
-    override func isAccessibilitySelected() -> Bool {
-        isSelected
-    }
-
-    override func accessibilityPerformPress() -> Bool {
-        onTap?()
-        return true
-    }
-
-    private func updateAppearance() {
-        performWithEffectiveAppearance { isDark in
-            if isSelected {
-                titleLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
-                if isDark {
-                    layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.32).cgColor
-                    layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.62).cgColor
-                    titleLabel.textColor = .white
-                    iconView.contentTintColor = .white
-                } else {
-                    layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.13).cgColor
-                    layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.36).cgColor
-                    titleLabel.textColor = .controlAccentColor
-                    iconView.contentTintColor = .controlAccentColor
-                }
-            } else if isHovered {
-                titleLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-                titleLabel.textColor = .labelColor
-                iconView.contentTintColor = .secondaryLabelColor
-                if isDark {
-                    layer?.backgroundColor = NSColor.white.withAlphaComponent(0.09).cgColor
-                    layer?.borderColor = NSColor.white.withAlphaComponent(0.11).cgColor
-                } else {
-                    layer?.backgroundColor = NSColor.black.withAlphaComponent(0.055).cgColor
-                    layer?.borderColor = NSColor.black.withAlphaComponent(0.075).cgColor
-                }
-            } else {
-                titleLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
-                titleLabel.textColor = .secondaryLabelColor
-                iconView.contentTintColor = .tertiaryLabelColor
-                if isDark {
-                    layer?.backgroundColor = NSColor.white.withAlphaComponent(0.032).cgColor
-                    layer?.borderColor = NSColor.white.withAlphaComponent(0.06).cgColor
-                } else {
-                    layer?.backgroundColor = NSColor.black.withAlphaComponent(0.022).cgColor
-                    layer?.borderColor = NSColor.black.withAlphaComponent(0.048).cgColor
-                }
-            }
-        }
-    }
+    @objc private func handleFilterSelection() { onSelectCategory?(selectedCategory) }
 }
 
 // MARK: - Color Swatch View (Supports Checkerboard Transparency & Contrast Rim)
@@ -1076,20 +735,14 @@ final class ClipboardTableRowView: NSTableRowView {
         performWithEffectiveAppearance { isDark in
             if isSelected {
                 pillLayer.backgroundColor = NSColor.controlAccentColor.cgColor
-                pillLayer.borderWidth = 0.5
-                pillLayer.borderColor = NSColor.white.withAlphaComponent(isDark ? 0.18 : 0.14).cgColor
             } else if isHovered {
                 pillLayer.backgroundColor = (
                     isDark
                         ? NSColor.white.withAlphaComponent(0.08)
                         : NSColor.black.withAlphaComponent(0.045)
                 ).cgColor
-                pillLayer.borderWidth = 0
-                pillLayer.borderColor = nil
             } else {
                 pillLayer.backgroundColor = NSColor.clear.cgColor
-                pillLayer.borderWidth = 0
-                pillLayer.borderColor = nil
             }
         }
         CATransaction.commit()
@@ -1141,7 +794,6 @@ final class ClipboardRowCellView: NSTableCellView {
     private var currentImageTitleText: String = ""
     private var currentSemantic: ClipboardSemanticContent = .text(flavor: .prose, charCount: 0, lineCount: 1)
     private var leadingIconIsTemplate = true
-    private var leadingIconUsesAccentWhenUnselected = false
     private var sourceAppIconIsTemplate = false
 
     override init(frame frameRect: NSRect) {
@@ -1438,7 +1090,6 @@ final class ClipboardRowCellView: NSTableCellView {
             leadingIconView.image = NSImage(systemSymbolName: "clock", accessibilityDescription: "时间戳")?
                 .withSymbolConfiguration(clockConfig)
             leadingIconIsTemplate = true
-            leadingIconUsesAccentWhenUnselected = true
 
             currentTitlePointSize = 12.5
             currentTitleIsMonospaced = true
@@ -1462,7 +1113,6 @@ final class ClipboardRowCellView: NSTableCellView {
                 ?? NSImage(systemSymbolName: "key", accessibilityDescription: "JWT 令牌")
             )?.withSymbolConfiguration(keyConfig)
             leadingIconIsTemplate = true
-            leadingIconUsesAccentWhenUnselected = true
 
             currentTitlePointSize = 12.5
             currentTitleIsMonospaced = true
@@ -1482,7 +1132,6 @@ final class ClipboardRowCellView: NSTableCellView {
             leadingIconView.isHidden = false
             leadingIconView.image = fileIcon
             leadingIconIsTemplate = fileIcon?.isTemplate ?? false
-            leadingIconUsesAccentWhenUnselected = false
 
             currentTitlePointSize = 13.0
             currentTitleIsMonospaced = false
@@ -1511,7 +1160,6 @@ final class ClipboardRowCellView: NSTableCellView {
             leadingIconView.image = NSImage(systemSymbolName: "link", accessibilityDescription: "链接")?
                 .withSymbolConfiguration(linkConfig)
             leadingIconIsTemplate = true
-            leadingIconUsesAccentWhenUnselected = true
 
             currentTitlePointSize = 13.0
             currentTitleIsMonospaced = false
@@ -1535,7 +1183,6 @@ final class ClipboardRowCellView: NSTableCellView {
             leadingIconView.image = NSImage(systemSymbolName: symName, accessibilityDescription: flavor.badgeTitle)?
                 .withSymbolConfiguration(symConfig)
             leadingIconIsTemplate = true
-            leadingIconUsesAccentWhenUnselected = false
 
             currentTitlePointSize = flavor.isMonospaced ? 12.5 : 13.0
             currentTitleIsMonospaced = flavor.isMonospaced
@@ -1603,9 +1250,7 @@ final class ClipboardRowCellView: NSTableCellView {
                 pinIconView.contentTintColor = .controlAccentColor
 
                 if leadingIconIsTemplate {
-                    leadingIconView.contentTintColor = leadingIconUsesAccentWhenUnselected
-                        ? .controlAccentColor
-                        : .secondaryLabelColor
+                    leadingIconView.contentTintColor = .secondaryLabelColor
                 } else {
                     leadingIconView.contentTintColor = nil
                 }
@@ -1713,177 +1358,61 @@ final class ClipboardRowCellView: NSTableCellView {
 // MARK: - Raycast / Maccy Footer Status & Keycap Hint Bar (26pt)
 
 final class ClipboardFooterBarView: NSView {
-    private let topHairline = ClipboardHairlineView()
     private let countLabel = NSTextField(labelWithString: "0 项")
-    private let hintsStack = NSStackView()
-    private let saveHintView = ClipboardFooterHintItemView(keys: "⌘S", title: "另存")
+    private let hints = NSTextField(labelWithString: "↵ 粘贴　⌥↵ 纯文本　⌥D 贴图")
+    let moreButton = NSButton(title: "更多", target: nil, action: nil)
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        wantsLayer = true
-        self.toolTip = "快捷键：↵ 粘贴 · ⌥↵ 纯文本 · ⌘C 仅复制 · ⌘S 另存为… · ⌥D 贴图 · ⌥P 固定 · ⌘1–5 筛选 · ⌘, 设置"
-
-        topHairline.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(topHairline)
-
-        countLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        let divider = ClipboardHairlineView()
+        hints.font = .systemFont(ofSize: 11)
+        hints.textColor = .secondaryLabelColor
+        hints.lineBreakMode = .byTruncatingTail
+        hints.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        countLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         countLabel.textColor = .secondaryLabelColor
-        countLabel.lineBreakMode = .byClipping
-        countLabel.setContentHuggingPriority(.required, for: .horizontal)
-        countLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        countLabel.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(countLabel)
 
-        saveHintView.isHidden = true
-        let hintViews: [NSView] = [
-            ClipboardFooterHintItemView(keys: "↵", title: "粘贴"),
-            ClipboardFooterHintItemView(keys: "⌥↵", title: "纯文本"),
-            ClipboardFooterHintItemView(keys: "⌥D", title: "贴图"),
-            ClipboardFooterHintItemView(keys: "⌥P", title: "固定"),
-            saveHintView,
-            ClipboardFooterHintItemView(keys: "⌘\\", title: "预览"),
-        ]
-
-        hintsStack.setViews(hintViews, in: .leading)
-        hintsStack.orientation = .horizontal
-        hintsStack.alignment = .centerY
-        hintsStack.spacing = 8
-        hintsStack.detachesHiddenViews = true
-        hintsStack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(hintsStack)
+        moreButton.isBordered = false
+        moreButton.refusesFirstResponder = true
+        moreButton.font = .systemFont(ofSize: 11, weight: .medium)
+        moreButton.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 9, weight: .medium))
+        moreButton.imagePosition = .imageTrailing
+        moreButton.toolTip = "所选记录的更多操作与快捷键"
+        moreButton.setAccessibilityLabel("更多剪贴板操作")
+        moreButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        for view in [divider, countLabel, hints, moreButton] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+        }
 
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: 26),
-
-            topHairline.leadingAnchor.constraint(equalTo: leadingAnchor),
-            topHairline.trailingAnchor.constraint(equalTo: trailingAnchor),
-            topHairline.topAnchor.constraint(equalTo: topAnchor),
-            topHairline.heightAnchor.constraint(equalToConstant: 0.5),
-
+            divider.leadingAnchor.constraint(equalTo: leadingAnchor),
+            divider.trailingAnchor.constraint(equalTo: trailingAnchor),
+            divider.topAnchor.constraint(equalTo: topAnchor),
+            divider.heightAnchor.constraint(equalToConstant: 0.5),
             countLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
-            countLabel.centerYAnchor.constraint(equalTo: centerYAnchor, constant: 0.5),
-
-            hintsStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            hintsStack.leadingAnchor.constraint(greaterThanOrEqualTo: countLabel.trailingAnchor, constant: 10),
-            hintsStack.centerYAnchor.constraint(equalTo: centerYAnchor, constant: 0.5),
+            countLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+            hints.leadingAnchor.constraint(greaterThanOrEqualTo: countLabel.trailingAnchor, constant: 10),
+            hints.trailingAnchor.constraint(equalTo: moreButton.leadingAnchor, constant: -14),
+            hints.centerYAnchor.constraint(equalTo: centerYAnchor),
+            moreButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            moreButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+            moreButton.heightAnchor.constraint(equalToConstant: 24),
         ])
-
-        updateAppearance()
     }
 
-    required init?(coder: NSCoder) {
-        nil
-    }
+    required init?(coder: NSCoder) { nil }
 
     func updateCount(displayed: Int, totalBeforeFilter: Int, isFiltered: Bool) {
+        hints.isHidden = displayed == 0
+        moreButton.isHidden = displayed == 0
+        moreButton.isEnabled = displayed > 0
         if isFiltered && displayed != totalBeforeFilter {
             countLabel.stringValue = "\(displayed) / \(totalBeforeFilter) 项"
         } else {
             countLabel.stringValue = "\(displayed) 项"
-        }
-    }
-
-    func setExpandedMode(_ expanded: Bool) {
-        saveHintView.isHidden = !expanded
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateAppearance()
-    }
-
-    private func updateAppearance() {
-        performWithEffectiveAppearance { isDark in
-            layer?.backgroundColor = (
-                isDark
-                    ? NSColor.white.withAlphaComponent(0.022)
-                    : NSColor.black.withAlphaComponent(0.018)
-            ).cgColor
-        }
-    }
-}
-
-private final class ClipboardFooterHintItemView: NSView {
-    private let keysText: String
-    private let keycapBox = NSView()
-    private let keycapLabel = NSTextField(labelWithString: "")
-    private let actionLabel = NSTextField(labelWithString: "")
-
-    init(keys: String, title: String) {
-        self.keysText = keys
-        super.init(frame: .zero)
-
-        keycapBox.wantsLayer = true
-        keycapBox.layer?.cornerRadius = 3.5
-        keycapBox.layer?.cornerCurve = .continuous
-        keycapBox.layer?.masksToBounds = true
-        keycapBox.layer?.borderWidth = 0.5
-        keycapBox.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(keycapBox)
-
-        keycapLabel.alignment = .center
-        keycapLabel.lineBreakMode = .byClipping
-        keycapLabel.setContentHuggingPriority(.required, for: .horizontal)
-        keycapLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        keycapLabel.translatesAutoresizingMaskIntoConstraints = false
-        keycapBox.addSubview(keycapLabel)
-
-        actionLabel.stringValue = title
-        actionLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .regular)
-        actionLabel.textColor = .secondaryLabelColor
-        actionLabel.lineBreakMode = .byClipping
-        actionLabel.setContentHuggingPriority(.required, for: .horizontal)
-        actionLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        actionLabel.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(actionLabel)
-
-        NSLayoutConstraint.activate([
-            keycapBox.leadingAnchor.constraint(equalTo: leadingAnchor),
-            keycapBox.centerYAnchor.constraint(equalTo: centerYAnchor),
-            keycapBox.heightAnchor.constraint(equalToConstant: 15.5),
-            keycapBox.widthAnchor.constraint(greaterThanOrEqualToConstant: 15.5),
-
-            keycapLabel.leadingAnchor.constraint(equalTo: keycapBox.leadingAnchor, constant: 4.5),
-            keycapLabel.trailingAnchor.constraint(equalTo: keycapBox.trailingAnchor, constant: -4.5),
-            keycapLabel.centerYAnchor.constraint(equalTo: keycapBox.centerYAnchor),
-
-            actionLabel.leadingAnchor.constraint(equalTo: keycapBox.trailingAnchor, constant: 3.5),
-            actionLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
-            actionLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            topAnchor.constraint(equalTo: keycapBox.topAnchor),
-            bottomAnchor.constraint(equalTo: keycapBox.bottomAnchor),
-        ])
-
-        updateAppearance()
-    }
-
-    required init?(coder: NSCoder) {
-        nil
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateAppearance()
-    }
-
-    private func updateAppearance() {
-        performWithEffectiveAppearance { isDark in
-            let kernVal: CGFloat = keysText.count > 1 ? 0.8 : 0.0
-            keycapLabel.attributedStringValue = NSAttributedString(
-                string: keysText,
-                attributes: [
-                    .font: NSFont.systemFont(ofSize: 9.5, weight: .medium),
-                    .foregroundColor: NSColor.secondaryLabelColor,
-                    .kern: kernVal,
-                ]
-            )
-            if isDark {
-                keycapBox.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.085).cgColor
-                keycapBox.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
-            } else {
-                keycapBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.048).cgColor
-                keycapBox.layer?.borderColor = NSColor.black.withAlphaComponent(0.10).cgColor
-            }
         }
     }
 }

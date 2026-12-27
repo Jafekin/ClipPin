@@ -185,13 +185,6 @@ final class SettingsViewModel: ObservableObject {
         isDemoPreview ? demoStates : HotkeyManager.shared.states
     }
 
-    var hasConflicts: Bool {
-        effectiveHotkeyStates.values.contains { state in
-            if case .conflict = state { return true }
-            return false
-        }
-    }
-
     var conflictCount: Int {
         effectiveHotkeyStates.values.filter { state in
             if case .conflict = state { return true }
@@ -200,9 +193,10 @@ final class SettingsViewModel: ObservableObject {
     }
 
     var appVersionDisplay: String {
-        let shortVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.0.0"
-        let buildVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "1"
-        return "v\(shortVersion) (\(buildVersion))"
+        guard let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String else {
+            return "开发版"
+        }
+        return "v\(version)"
     }
 
     func refreshAll() {
@@ -497,10 +491,16 @@ private struct HotkeysSettingsTab: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            statusBanner
-
             VStack(alignment: .leading, spacing: 6) {
-                sectionHeader("全局快捷键")
+                HStack {
+                    sectionHeader("全局快捷键")
+                    Spacer()
+                    if viewModel.conflictCount > 0 {
+                        Text("\(viewModel.conflictCount) 个快捷键可能冲突")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
 
                 VStack(spacing: 0) {
                     ForEach(Array(HotkeyAction.allCases.enumerated()), id: \.element) { index, action in
@@ -514,11 +514,10 @@ private struct HotkeysSettingsTab: View {
             }
 
             HStack(spacing: 8) {
-                Image(systemName: "keyboard.badge.ellipsis")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                Text("点击键帽框可直接录制新组合键 · Esc 取消 · ⌫ 或悬停点击 × 停用")
-                    .font(.system(size: 11.5))
+                Text(viewModel.recordingAction == nil
+                     ? "点按快捷键可重新录制，录制时按 ⌫ 停用。"
+                     : "按下新的组合键，按 Esc 取消，按 ⌫ 停用。")
+                    .font(.callout)
                     .foregroundStyle(.secondary)
                 Spacer()
                 Button("重新检测") {
@@ -535,50 +534,6 @@ private struct HotkeysSettingsTab: View {
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 16)
-    }
-
-    private var statusBanner: some View {
-        HStack(spacing: 11) {
-            ZStack {
-                Circle()
-                    .fill((viewModel.hasConflicts ? Color.orange : Color.green).opacity(0.16))
-                    .frame(width: 32, height: 32)
-                Image(systemName: viewModel.hasConflicts ? "exclamationmark.triangle.fill" : "checkmark.seal.fill")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(viewModel.hasConflicts ? .orange : .green)
-            }
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(
-                    viewModel.hasConflicts
-                        ? "检测到 \(viewModel.conflictCount) 项默认快捷键冲突"
-                        : "全部全局快捷键已就绪"
-                )
-                .font(.system(size: 13, weight: .semibold))
-
-                Text(
-                    viewModel.hasConflicts
-                        ? "可直接在下方点击键帽框改绑，无需关闭正在运行的 Maccy 或 PixPin。"
-                        : "当前未检测到与系统或其他常驻菜单栏工具的快捷键冲突。"
-                )
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-            }
-            Spacer()
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(viewModel.hasConflicts ? Color.orange.opacity(0.10) : Color.green.opacity(0.08))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(
-                    viewModel.hasConflicts ? Color.orange.opacity(0.32) : Color.green.opacity(0.24),
-                    lineWidth: 0.85
-                )
-        )
     }
 
     private func hotkeyRow(for action: HotkeyAction) -> some View {
@@ -600,34 +555,24 @@ private struct HotkeysSettingsTab: View {
         )
 
         return HStack(alignment: .center, spacing: 11) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(Color.accentColor.opacity(0.11))
-                    .frame(width: 26, height: 26)
-                Image(systemName: actionIconName(for: action))
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(Color.accentColor)
-            }
+            Image(systemName: actionIconName(for: action))
+                .font(.system(size: 15))
+                .foregroundStyle(.secondary)
+                .frame(width: 22)
 
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(action.localizedTitle)
-                        .font(.system(size: 13, weight: .medium))
-                    statusPill(for: state)
-                }
-
+                Text(action.localizedTitle)
                 if let reason = conflictReason {
                     HStack(spacing: 4) {
-                        Image(systemName: "exclamationmark.circle.fill")
-                            .font(.system(size: 10.5))
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
                         Text(reason)
-                            .font(.system(size: 11.5))
-                            .lineLimit(1)
                     }
-                    .foregroundStyle(.orange)
+                    .font(.callout)
+                    .lineLimit(1)
                 } else {
                     Text(action.localizedDescription)
-                        .font(.system(size: 11.5))
+                        .font(.callout)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
@@ -665,33 +610,6 @@ private struct HotkeysSettingsTab: View {
             return "eye"
         }
     }
-
-    @ViewBuilder
-    private func statusPill(for state: HotkeyRegistrationState) -> some View {
-        switch state {
-        case .registered:
-            Text("已就绪")
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(.green)
-                .padding(.horizontal, 6.5)
-                .padding(.vertical, 1.5)
-                .background(Capsule().fill(Color.green.opacity(0.14)))
-        case .conflict:
-            Text("冲突")
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(.orange)
-                .padding(.horizontal, 6.5)
-                .padding(.vertical, 1.5)
-                .background(Capsule().fill(Color.orange.opacity(0.16)))
-        case .disabled:
-            Text("未绑定")
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 6.5)
-                .padding(.vertical, 1.5)
-                .background(Capsule().fill(Color.secondary.opacity(0.14)))
-        }
-    }
 }
 
 // MARK: - Tab 2: Clipboard & Storage
@@ -700,18 +618,30 @@ private struct ClipboardStorageSettingsTab: View {
     @ObservedObject var viewModel: SettingsViewModel
     @ObservedObject var settings: AppSettings
 
+    private var ignoredAppsListHeight: CGFloat {
+        // Keep storage actions visible when either optional input row is open.
+        172 - (viewModel.showManualBundleIDField ? 32 : 0) - (viewModel.showCustomPasteboardTypeField ? 32 : 0)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
             // Section 1: History & Privacy
             VStack(alignment: .leading, spacing: 6) {
-                sectionHeader("历史记录与隐私保护")
+                sectionHeader("剪贴板历史")
 
                 VStack(spacing: 0) {
+                    switchRow(
+                        title: "在鼠标指针旁打开剪贴板",
+                        isOn: $settings.clipboardOpensAtMouse
+                    )
+
+                    insetDivider
+
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("最大历史保留条数")
+                            Text("保留记录上限")
                                 .font(.system(size: 13, weight: .medium))
-                            Text("已固定条目永久保留，超出上限的旧记录按时间自动清理")
+                            Text("超出上限时移除最早的记录，已固定的记录除外。")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(.secondary)
                         }
@@ -749,16 +679,16 @@ private struct ClipboardStorageSettingsTab: View {
                     insetDivider
 
                     switchRow(
-                        title: "自动过滤密码与敏感剪贴板内容",
-                        subtitle: "忽略 ConcealedType / TransientType / AutoGeneratedType 等隐私标记",
+                        title: "跳过敏感内容",
+                        subtitle: "不记录应用标记为敏感、临时或自动生成的内容。",
                         isOn: $settings.filterConcealedPasswords
                     )
 
                     insetDivider
 
                     switchRow(
-                        title: "图片与截图自动离线 OCR 索引",
-                        subtitle: "后台提取中英文文字写入本地索引，支持在剪贴板直接搜索图中文字",
+                        title: "识别图片中的文字",
+                        subtitle: "在本机识别，搜索时也能找到图片里的文字。",
                         isOn: $settings.autoOCRClipboardImages
                     )
                 }
@@ -768,7 +698,7 @@ private struct ClipboardStorageSettingsTab: View {
             // Section 2: Visual App Picker for Ignored Apps
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .center, spacing: 8) {
-                    sectionHeader("忽略的应用（不记录其复制内容）")
+                    sectionHeader("不记录以下应用的复制内容")
                     Spacer()
 
                     Button {
@@ -784,7 +714,7 @@ private struct ClipboardStorageSettingsTab: View {
                             excluding: Set(settings.ignoredBundleIDs)
                         )
                         if candidates.isEmpty {
-                            Text("当前运行中的应用均已在忽略列表中")
+                            Text("没有可添加的应用")
                         } else {
                             ForEach(candidates) { app in
                                 Button {
@@ -814,7 +744,7 @@ private struct ClipboardStorageSettingsTab: View {
                             )
                         }
                     } label: {
-                        Label("从运行中应用添加", systemImage: "macwindow.badge.plus")
+                        Label("从已打开的应用添加", systemImage: "macwindow.badge.plus")
                             .font(.system(size: 11.5, weight: .medium))
                     }
                     .controlSize(.small)
@@ -853,7 +783,7 @@ private struct ClipboardStorageSettingsTab: View {
                         HStack {
                             Image(systemName: "app.dashed")
                                 .foregroundStyle(.tertiary)
-                            Text("暂无忽略的应用，点击右上角“选择应用…”或从运行中应用添加")
+                            Text("尚未添加应用")
                                 .font(.system(size: 12))
                                 .foregroundStyle(.secondary)
                             Spacer()
@@ -874,7 +804,7 @@ private struct ClipboardStorageSettingsTab: View {
                                 }
                             }
                         }
-                        .frame(height: viewModel.showManualBundleIDField ? 140 : 172)
+                        .frame(height: ignoredAppsListHeight)
                     }
                 }
                 .modifier(InsetGroupedCardModifier())
@@ -882,7 +812,7 @@ private struct ClipboardStorageSettingsTab: View {
 
             // Section 3: Advanced Pasteboard Types & Local Storage
             VStack(alignment: .leading, spacing: 6) {
-                sectionHeader("高级过滤与本地存储")
+                sectionHeader("过滤与存储")
 
                 VStack(spacing: 0) {
                     // Pasteboard UTI filter row
@@ -892,7 +822,7 @@ private struct ClipboardStorageSettingsTab: View {
                                 .font(.system(size: 12.5, weight: .medium))
 
                             if settings.ignoredPasteboardTypes.isEmpty {
-                                Text("未设置额外类型")
+                                Text("无")
                                     .font(.system(size: 11.5))
                                     .foregroundStyle(.tertiary)
                             } else {
@@ -970,14 +900,11 @@ private struct ClipboardStorageSettingsTab: View {
 
                         VStack(alignment: .leading, spacing: 1.5) {
                             HStack(spacing: 6) {
-                                Text("本地数据库与缩略图缓存")
+                                Text("本地数据")
                                     .font(.system(size: 12.5, weight: .medium))
                                 Text(viewModel.isDemoPreview ? "隔离预览模式" : viewModel.formattedBytes(viewModel.diskUsageBytes))
                                     .font(.system(size: 11, weight: .semibold).monospacedDigit())
                                     .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 6.5)
-                                    .padding(.vertical, 1.5)
-                                    .background(Capsule().fill(Color.secondary.opacity(0.13)))
                             }
                             Text("~/Library/Application Support/ClipPin")
                                 .font(.system(size: 11, design: .monospaced))
@@ -1032,11 +959,8 @@ private struct ClipboardStorageSettingsTab: View {
 
             if !app.isInstalled {
                 Text("预设")
-                    .font(.system(size: 10, weight: .medium))
+                    .font(.caption)
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(Capsule().fill(Color.secondary.opacity(0.12)))
             }
 
             Spacer(minLength: 8)
@@ -1075,8 +999,7 @@ private struct GeneralCaptureSettingsTab: View {
 
                 VStack(spacing: 0) {
                     switchRow(
-                        title: "截图复制到剪贴板时同时保存 PNG 文件",
-                        subtitle: "按 ClipPin_yyyy-MM-dd_HH-mm-ss.png 命名并完整保留 Retina 144 DPI 元数据",
+                        title: "复制截图时同时保存 PNG 文件",
                         isOn: $settings.autoSaveScreenshots
                     )
 
@@ -1094,12 +1017,6 @@ private struct GeneralCaptureSettingsTab: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(
-                                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                    .fill(Color.secondary.opacity(0.10))
-                            )
 
                         Button {
                             viewModel.revealAutoSaveDirectoryInFinder()
@@ -1121,14 +1038,14 @@ private struct GeneralCaptureSettingsTab: View {
 
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("放大镜默认颜色格式")
+                            Text("取色格式")
                                 .font(.system(size: 13, weight: .medium))
-                            Text("区域截图悬停取色时按 Shift 可实时切换 HEX 与 RGB")
+                            Text("截图时按 Shift 切换格式。")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Picker("", selection: $settings.colorFormatIsRGB) {
+                        Picker("取色格式", selection: $settings.colorFormatIsRGB) {
                             Text("HEX (#RRGGBB)").tag(false)
                             Text("RGB (r, g, b)").tag(true)
                         }
@@ -1142,14 +1059,57 @@ private struct GeneralCaptureSettingsTab: View {
                 .modifier(InsetGroupedCardModifier())
             }
 
-            // Section 2: Startup
+            // Section 2: Appearance & Startup
             VStack(alignment: .leading, spacing: 6) {
-                sectionHeader("启动与菜单栏")
+                sectionHeader("外观与启动")
 
                 VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("应用图标")
+                                .font(.system(size: 13, weight: .medium))
+                            Text("访达中的图标会在下次构建安装时更新。")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        ForEach(AppIconStyle.allCases, id: \.self) { style in
+                            let selected = style == settings.appIconStyle
+                            Button {
+                                settings.appIconStyle = style
+                            } label: {
+                                VStack(spacing: 3) {
+                                    Image(nsImage: AppBrandIcon.image(for: style, pointSize: 46))
+                                        .overlay {
+                                            if selected {
+                                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                    .stroke(Color.accentColor, lineWidth: 2)
+                                            }
+                                        }
+                                    Text(style.displayName)
+                                        .font(.system(size: 11.5, weight: selected ? .medium : .regular))
+                                        .foregroundStyle(selected ? .primary : .secondary)
+                                }
+                                .frame(width: 60)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(style.displayName)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+
+                    insetDivider
                     switchRow(
-                        title: "登录 macOS 时自动启动 ClipPin",
-                        subtitle: "通过系统 SMAppService 常驻右上角菜单栏，无 Dock 图标打扰",
+                        title: "在菜单栏使用彩色图标",
+                        isOn: $settings.colorMenuBarIcon
+                    )
+
+                    insetDivider
+                    switchRow(
+                        title: "登录时打开 ClipPin",
                         isOn: Binding(
                             get: { viewModel.launchAtLoginEnabled },
                             set: { viewModel.setLaunchAtLogin($0) }
@@ -1169,7 +1129,7 @@ private struct GeneralCaptureSettingsTab: View {
             // Section 3: Permissions
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    sectionHeader("系统权限状态")
+                    sectionHeader("系统权限")
                     Spacer()
                     Button("刷新状态") {
                         viewModel.refreshPermissions()
@@ -1181,9 +1141,8 @@ private struct GeneralCaptureSettingsTab: View {
                     permissionRow(
                         icon: "rectangle.dashed.badge.record",
                         title: "屏幕录制",
-                        detail: "用于多屏区域截图、智能窗口吸附、像素取色与滚动长截图拼接",
+                        detail: "截图、取色和滚动截图需要此权限。",
                         granted: viewModel.screenRecordingGranted,
-                        requiredBadge: "必需",
                         action: viewModel.openScreenRecordingSettings
                     )
 
@@ -1192,9 +1151,8 @@ private struct GeneralCaptureSettingsTab: View {
                     permissionRow(
                         icon: "accessibility",
                         title: "辅助功能",
-                        detail: "用于剪贴板历史按 ↩ 后自动向目标应用发送 ⌘V 粘贴（未授权时自动降级为仅复制）",
+                        detail: "允许自动粘贴。未授权时，按回车只会复制。",
                         granted: viewModel.accessibilityGranted,
-                        requiredBadge: "推荐",
                         action: viewModel.openAccessibilitySettings
                     )
                 }
@@ -1210,30 +1168,16 @@ private struct GeneralCaptureSettingsTab: View {
         title: String,
         detail: String,
         granted: Bool,
-        requiredBadge: String,
         action: @escaping () -> Void
     ) -> some View {
         HStack(spacing: 11) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill((granted ? Color.green : Color.orange).opacity(0.13))
-                    .frame(width: 28, height: 28)
-                Image(systemName: icon)
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(granted ? .green : .orange)
-            }
+            Image(systemName: icon)
+                .font(.system(size: 15))
+                .foregroundStyle(.secondary)
+                .frame(width: 22)
 
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(title)
-                        .font(.system(size: 13, weight: .medium))
-                    Text(granted ? "已授权" : "未授权 · \(requiredBadge)")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(granted ? .green : .orange)
-                        .padding(.horizontal, 6.5)
-                        .padding(.vertical, 1.5)
-                        .background(Capsule().fill((granted ? Color.green : Color.orange).opacity(0.15)))
-                }
+                Text(title)
                 Text(detail)
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
@@ -1242,7 +1186,10 @@ private struct GeneralCaptureSettingsTab: View {
 
             Spacer()
 
-            Button(granted ? "系统设置…" : "前往授权…") {
+            Text(granted ? "已授权" : "未授权")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            Button("系统设置…") {
                 action()
             }
             .controlSize(.small)
@@ -1257,171 +1204,72 @@ private struct GeneralCaptureSettingsTab: View {
 private struct AboutSettingsTab: View {
     @ObservedObject var viewModel: SettingsViewModel
 
-    private var footprintUnderTarget: Bool {
-        viewModel.physFootprintBytes < 35 * 1024 * 1024
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            // Brand hero card
-            HStack(alignment: .center, spacing: 16) {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 14) {
                 Image(nsImage: AppBrandIcon.appIcon)
                     .resizable()
                     .interpolation(.high)
-                    .frame(width: 68, height: 68)
-
-                VStack(alignment: .leading, spacing: 5) {
+                    .frame(width: 64, height: 64)
+                VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text("ClipPin")
-                            .font(.system(size: 20, weight: .bold))
+                            .font(.title2.bold())
                         Text(viewModel.appVersionDisplay)
-                            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                            .font(.callout.monospacedDigit())
                             .foregroundStyle(.secondary)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 1.5)
-                            .background(Capsule().fill(Color.secondary.opacity(0.13)))
-                        Text("macOS 14+ 原生")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(Color.accentColor)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 1.5)
-                            .background(Capsule().fill(Color.accentColor.opacity(0.13)))
                     }
-
-                    Text("纯原生 Swift 菜单栏工具 · 双栏剪贴板历史、区域/滚动截图、向量标注与桌面贴图")
-                        .font(.system(size: 12))
+                    Text("剪贴板历史、截图标注与桌面贴图")
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
-
-                    HStack(spacing: 6) {
-                        techPill("Swift 6 + AppKit")
-                        techPill("Vision 离线中文 OCR")
-                        techPill("SQLite WAL")
-                        techPill("零遥测 · 无第三方依赖")
-                    }
-                    .padding(.top, 2)
                 }
-                Spacer(minLength: 0)
             }
-            .padding(15)
-            .modifier(InsetGroupedCardModifier())
 
-            // Live Runtime & Storage metrics card
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    sectionHeader("实时资源与数据目录")
+                    sectionHeader("资源占用")
                     Spacer()
-                    Button("刷新指标") {
-                        viewModel.refreshRuntimeMetrics()
-                    }
-                    .controlSize(.small)
-
-                    Button {
-                        viewModel.openStorageDirectoryInFinder()
-                    } label: {
-                        Label("在访达中打开数据目录", systemImage: "folder")
-                            .font(.system(size: 11.5))
-                    }
-                    .controlSize(.small)
+                    Button("刷新") { viewModel.refreshRuntimeMetrics() }
+                        .controlSize(.small)
+                    Button("在访达中显示数据目录") { viewModel.openStorageDirectoryInFinder() }
+                        .controlSize(.small)
                 }
-
-                HStack(spacing: 0) {
-                    HStack(spacing: 10) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(Color.green.opacity(0.13))
-                                .frame(width: 30, height: 30)
-                            Image(systemName: "memorychip")
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle(.green)
-                        }
-                        VStack(alignment: .leading, spacing: 1.5) {
-                            HStack(spacing: 6) {
-                                Text("常驻物理内存")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                if footprintUnderTarget {
-                                    Text("< 35 MB 目标")
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(.green)
-                                        .padding(.horizontal, 5.5)
-                                        .padding(.vertical, 1)
-                                        .background(Capsule().fill(Color.green.opacity(0.14)))
-                                }
-                            }
-                            Text(ProcessMetrics.formattedMegabytes(viewModel.physFootprintBytes))
-                                .font(.system(size: 15, weight: .bold).monospacedDigit())
-                        }
-                        Spacer()
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 11)
-                    .frame(maxWidth: .infinity)
-
-                    Divider()
-                        .frame(height: 36)
-                        .opacity(0.55)
-
-                    HStack(spacing: 10) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(Color.accentColor.opacity(0.13))
-                                .frame(width: 30, height: 30)
-                            Image(systemName: "cylinder.split.1x2")
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle(Color.accentColor)
-                        }
-                        VStack(alignment: .leading, spacing: 1.5) {
-                            HStack(spacing: 6) {
-                                Text("本地数据库与缓存")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                if viewModel.isDemoPreview {
-                                    Text("只读预览")
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(Color.accentColor)
-                                        .padding(.horizontal, 5.5)
-                                        .padding(.vertical, 1)
-                                        .background(Capsule().fill(Color.accentColor.opacity(0.14)))
-                                }
-                            }
-                            Text(
-                                viewModel.isDemoPreview
-                                    ? "0 KB"
-                                    : viewModel.formattedBytes(viewModel.diskUsageBytes)
-                            )
-                            .font(.system(size: 15, weight: .bold).monospacedDigit())
-                        }
-                        Spacer()
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 11)
-                    .frame(maxWidth: .infinity)
+                HStack {
+                    Text("内存")
+                    Text(ProcessMetrics.formattedMegabytes(viewModel.physFootprintBytes))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text("本地存储")
+                    Text(viewModel.isDemoPreview ? "预览模式" : viewModel.formattedBytes(viewModel.diskUsageBytes))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
                 }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
                 .modifier(InsetGroupedCardModifier())
             }
 
             // Concise Shortcut Reference Card
             VStack(alignment: .leading, spacing: 6) {
-                sectionHeader("常用交互速查")
+                sectionHeader("常用快捷键")
 
                 VStack(spacing: 0) {
                     shortcutReferenceRow(
                         icon: "doc.on.clipboard",
                         domain: "剪贴板面板",
-                        summary: "↵ 粘贴 · ⌘↵ 语义速拷 · ⌥↵ 纯文本 · ⌘S 另存 · ⌥D 贴图 · ⌥P 固定 · ⇧⌘1–9"
+                        summary: "↵ 粘贴　⌥↵ 粘贴纯文本　⌘S 另存为　⌥D 贴图　⌥P 固定"
                     )
                     insetDivider
                     shortcutReferenceRow(
                         icon: "viewfinder",
                         domain: "截图与标注",
-                        summary: "⌘A 全屏 · Space 平移选区 · 右键回退 · 磁吸对齐 · ⌘D/⌥拖拽复制 · ⌘T 贴图"
+                        summary: "⌘A 全屏　按住空格移动选区　⌘D 复制标注　⌘T 贴图"
                     )
                     insetDivider
                     shortcutReferenceRow(
                         icon: "pin",
                         domain: "桌面悬浮贴图",
-                        summary: "⌘0/+/- 与滚轮缩放 · 多图磁吸 · ⌘R 旋转 · ⌘拖拽导出 · 双击折叠 · ⌘E 标注"
+                        summary: "⌘0 原始大小　⌘R 旋转　⌘E 标注　⌘ 拖动导出"
                     )
                 }
                 .modifier(InsetGroupedCardModifier())
@@ -1431,23 +1279,11 @@ private struct AboutSettingsTab: View {
         .padding(.vertical, 16)
     }
 
-    private func techPill(_ title: String) -> some View {
-        Text(title)
-            .font(.system(size: 10.5, weight: .medium))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 7.5)
-            .padding(.vertical, 2)
-            .background(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(Color.secondary.opacity(0.11))
-            )
-    }
-
     private func shortcutReferenceRow(icon: String, domain: String, summary: String) -> some View {
         HStack(spacing: 10) {
             Image(systemName: icon)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
                 .frame(width: 18)
             Text(domain)
                 .font(.system(size: 12.5, weight: .semibold))
@@ -1472,10 +1308,6 @@ private struct InsetGroupedCardModifier: ViewModifier {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(Color(nsColor: .controlBackgroundColor))
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(Color(nsColor: .separatorColor).opacity(0.65), lineWidth: 0.75)
-            )
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }
@@ -1494,84 +1326,19 @@ private var insetDivider: some View {
         .padding(.leading, 14)
 }
 
-@ViewBuilder
-private func switchRow(title: String, subtitle: String, isOn: Binding<Bool>) -> some View {
-    HStack(spacing: 12) {
+private func switchRow(title: String, subtitle: String? = nil, isOn: Binding<Bool>) -> some View {
+    Toggle(isOn: isOn) {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
-                .font(.system(size: 13, weight: .medium))
-            Text(subtitle)
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+            if let subtitle {
+                Text(subtitle)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
         }
-        Spacer()
-        Toggle("", isOn: isOn)
-            .labelsHidden()
-            .toggleStyle(MacOSSwitchToggleStyle())
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
+    .toggleStyle(.switch)
     .padding(.horizontal, 14)
-    .padding(.vertical, 9.5)
-}
-
-private struct MacOSSwitchToggleStyle: ToggleStyle {
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func makeBody(configuration: Configuration) -> some View {
-        Button {
-            if reduceMotion || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                configuration.isOn.toggle()
-            } else {
-                withAnimation(.easeInOut(duration: 0.14)) {
-                    configuration.isOn.toggle()
-                }
-            }
-        } label: {
-            ZStack(alignment: configuration.isOn ? .trailing : .leading) {
-                Capsule(style: .continuous)
-                    .fill(
-                        configuration.isOn
-                            ? Color.accentColor
-                            : (colorScheme == .dark
-                                ? Color.white.opacity(0.20)
-                                : Color.black.opacity(0.17))
-                    )
-                    .overlay(
-                        Capsule(style: .continuous)
-                            .stroke(
-                                configuration.isOn
-                                    ? Color.white.opacity(0.14)
-                                    : (colorScheme == .dark
-                                        ? Color.white.opacity(0.12)
-                                        : Color.black.opacity(0.13)),
-                                lineWidth: 0.6
-                            )
-                    )
-                    .frame(width: 32, height: 18.5)
-
-                Circle()
-                    .fill(Color.white)
-                    .overlay(
-                        Circle()
-                            .stroke(
-                                Color.black.opacity(configuration.isOn ? 0.08 : 0.15),
-                                lineWidth: 0.5
-                            )
-                    )
-                    .shadow(
-                        color: .black.opacity(colorScheme == .dark ? 0.28 : 0.20),
-                        radius: 1.25,
-                        x: 0,
-                        y: 0.8
-                    )
-                    .frame(width: 15.5, height: 15.5)
-                    .padding(.horizontal, 1.5)
-            }
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityValue(configuration.isOn ? "已开启" : "已关闭")
-    }
+    .padding(.vertical, 9)
 }

@@ -43,6 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         setupStatusItem()
+        observeIconPreferences()
         observeConflictUpdates()
 
         if let outputDir = snapshotSuiteOutputDir {
@@ -277,6 +278,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updateStatusIconAppearance()
     }
 
+    private func observeIconPreferences() {
+        let settings = AppSettings.shared
+        settings.$appIconStyle.removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { style in
+                NSApp.applicationIconImage = AppBrandIcon.image(for: style)
+            }
+            .store(in: &cancellables)
+
+        settings.$colorMenuBarIcon.combineLatest(settings.$appIconStyle)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.updateStatusIconAppearance() }
+            .store(in: &cancellables)
+    }
+
     private func observeConflictUpdates() {
         HotkeyManager.shared.$states
             .receive(on: RunLoop.main)
@@ -317,7 +333,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func updateStatusIconAppearance() {
         guard let button = statusItem?.button else { return }
         let hasConflicts = currentHasConflicts
-        button.image = AppBrandIcon.renderStatusBarIcon(showConflictBadge: hasConflicts)
+        let settings = AppSettings.shared
+        button.image = AppBrandIcon.renderStatusBarIcon(
+            showConflictBadge: hasConflicts,
+            colorStyle: settings.colorMenuBarIcon ? settings.appIconStyle : nil
+        )
         button.imagePosition = .imageOnly
 
         if hasConflicts {

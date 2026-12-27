@@ -276,76 +276,16 @@ final class ShortcutRecorderControl: NSView {
             return
         }
 
-        let tokens = keycapTokens(for: currentCombo)
-        let capFont = NSFont.systemFont(ofSize: 12.0, weight: .semibold)
-        let capHeight: CGFloat = 20.5
-        let capSpacing: CGFloat = 3.2
-
-        let capWidths: [CGFloat] = tokens.map { token in
-            let textW = (token as NSString).size(withAttributes: [.font: capFont]).width
-            return max(21.0, ceil(textW) + 9.5)
-        }
-        let totalCapsWidth = capWidths.reduce(0, +) + CGFloat(max(0, tokens.count - 1)) * capSpacing
-
-        let availableArea: NSRect
-        if showsInlineClearButton {
-            availableArea = NSRect(
-                x: outerRect.minX + 5,
-                y: outerRect.minY,
-                width: max(40, clearButtonRect.minX - outerRect.minX - 8),
-                height: outerRect.height
-            )
-        } else {
-            availableArea = outerRect.insetBy(dx: 5, dy: 0)
-        }
-
-        var cursorX = round(availableArea.midX - totalCapsWidth / 2)
-        cursorX = max(availableArea.minX, cursorX)
-        let capY = round(outerRect.midY - capHeight / 2 + 0.5)
-
-        let capFill = isDark
-            ? NSColor(white: 0.25, alpha: 0.96)
-            : NSColor(white: 1.0, alpha: 0.98)
-        let capLedge = isDark
-            ? NSColor(white: 0.04, alpha: 0.65)
-            : NSColor(white: 0.0, alpha: 0.14)
-        let capBorder = isDark
-            ? NSColor(white: 1.0, alpha: 0.18)
-            : NSColor(white: 0.0, alpha: 0.15)
-        let capTextColor: NSColor = .labelColor
-
-        for (index, token) in tokens.enumerated() {
-            let w = capWidths[index]
-            let capRect = NSRect(x: cursorX, y: capY, width: w, height: capHeight)
-
-            // Subtle physical keycap bottom ledge
-            let ledgeRect = capRect.offsetBy(dx: 0, dy: -0.9)
-            let ledgePath = NSBezierPath(roundedRect: ledgeRect, xRadius: 4.5, yRadius: 4.5)
-            capLedge.setFill()
-            ledgePath.fill()
-
-            // Keycap top surface
-            let capPath = NSBezierPath(roundedRect: capRect, xRadius: 4.5, yRadius: 4.5)
-            capFill.setFill()
-            capPath.fill()
-
-            capBorder.setStroke()
-            capPath.lineWidth = 0.75
-            capPath.stroke()
-
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: capFont,
-                .foregroundColor: capTextColor
-            ]
-            let textSize = (token as NSString).size(withAttributes: attrs)
-            let drawPt = NSPoint(
-                x: capRect.midX - textSize.width / 2,
-                y: capRect.midY - textSize.height / 2 + 0.25
-            )
-            (token as NSString).draw(at: drawPt, withAttributes: attrs)
-
-            cursorX += w + capSpacing
-        }
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 13, weight: .medium),
+            .foregroundColor: NSColor.labelColor,
+            .kern: 1.0
+        ]
+        let label = currentCombo.displayString as NSString
+        let size = label.size(withAttributes: attrs)
+        let maxX = showsInlineClearButton ? clearButtonRect.minX - 4 : bounds.maxX - 4
+        let x = min(bounds.midX - size.width / 2, maxX - size.width)
+        label.draw(at: NSPoint(x: x.rounded(), y: round(bounds.midY - size.height / 2)), withAttributes: attrs)
 
         if showsInlineClearButton {
             drawInlineClearButton(isDark: isDark)
@@ -390,16 +330,6 @@ final class ShortcutRecorderControl: NSView {
         cross.lineCapStyle = .round
         crossColor.setStroke()
         cross.stroke()
-    }
-
-    private func keycapTokens(for combo: KeyCombo) -> [String] {
-        var tokens: [String] = []
-        if (combo.carbonModifiers & UInt32(controlKey)) != 0 { tokens.append("⌃") }
-        if (combo.carbonModifiers & UInt32(optionKey)) != 0 { tokens.append("⌥") }
-        if (combo.carbonModifiers & UInt32(shiftKey)) != 0 { tokens.append("⇧") }
-        if (combo.carbonModifiers & UInt32(cmdKey)) != 0 { tokens.append("⌘") }
-        tokens.append(KeyCombo.keyName(for: combo.keyCode))
-        return tokens
     }
 
     private func setRecording(_ recording: Bool) {
