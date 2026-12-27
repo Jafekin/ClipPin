@@ -2,15 +2,16 @@
   <picture>
     <source media="(max-width: 600px)" srcset="assets/readme/hero-en-phone.webp">
     <source media="(prefers-color-scheme: dark)" srcset="assets/readme/hero-en-dark.webp">
-    <img src="assets/readme/hero-en-light.webp" width="100%" alt="ClipPin. Keep screenshots in sight.">
+    <img src="assets/readme/hero-en-light.webp" width="100%" alt="ClipPin. Lightweight Mac screenshots + clipboard">
   </picture>
 </p>
 
 <p align="center">
   <a href="https://github.com/Jafekin/ClipPin/releases"><b>Download</b></a> ·
+  <a href="#capture-and-annotate">Capture</a> ·
+  <a href="#clipboard-history">Clipboard</a> ·
+  <a href="#pins-and-text-recognition">Pins</a> ·
   <a href="#install">Install</a> ·
-  <a href="#usage">Usage</a> ·
-  <a href="#settings">Settings</a> ·
   <a href="docs/shortcuts.en.md">Shortcuts</a> ·
   <a href="README.md">中文</a>
 </p>
@@ -22,13 +23,31 @@
 </p>
 
 <p align="center">
-  ClipPin is a macOS menu bar app for clipboard history, screenshot markup and floating notes.<br>
-  Search for words inside images with on-device text recognition. History stays on your Mac.
+  ClipPin is a native macOS menu bar app for screenshots, scrolling captures, markup and floating pins.<br>
+  Search the text inside clipboard images. Recognition and history stay on your Mac.
 </p>
 
-## Usage
+## Capture and annotate
 
-Press `⇧⌘C` to open the clipboard and `⌘\` to show the preview. In this example, searching for 海边 (“seaside”) finds both a film poster and a note about the screening. The app interface is in Simplified Chinese.
+Press `⌃⇧A` to **capture and edit**. Drag over an area or click a highlighted window. Use the toolbar to draw arrows, add text, mask details or extract words from the image. ClipPin’s interface is in Simplified Chinese.
+
+<p align="center">
+  <picture>
+    <source media="(max-width: 600px)" srcset="assets/readme/capture-edit-phone.webp">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/capture-edit-dark.webp">
+    <img src="assets/readme/capture-edit-light.webp" width="100%" alt="Screenshot editor with blue resize handles, a red box around the screening time and an arrow. The toolbar shows the color and line width controls.">
+  </picture>
+</p>
+
+To mark up the poster, press `R` and drag a box around the time, then press `A` to draw an arrow. Press `↩` to copy, `⌘S` to save a PNG or `⌘T` to pin the result.
+
+- **Copy immediately** with `⌃⇧S`. Select an area or window to send the image straight to the clipboard.
+- **[Capture a scrolling page](assets/readme/capture-scroll.webp)** by selecting the area, clicking 滚动长截图 in the toolbar and scrolling down. Click 完成 when you reach the end.
+- **[Pick a color](assets/readme/capture-hover.webp)** before selecting an area. Move the pointer to sample a pixel, press `Shift` to switch between HEX and RGB, then press `C` to copy the value and exit.
+
+## Clipboard history
+
+Press `⇧⌘C` to open the clipboard and `⌘\` to show the preview. In this example, searching for 海边 (“seaside”) finds both a film poster and a note about the screening.
 
 <p align="center">
   <picture>
@@ -38,9 +57,11 @@ Press `⇧⌘C` to open the clipboard and `⌘\` to show the preview. In this ex
   </picture>
 </p>
 
-- **Paste text from an image** by selecting it and pressing `⌥↩`. To copy the text without pasting, click 复制图中文字 in the preview.
-- **Keep a reference on top** with `⌥D` on an image or text entry. Press `⌘E` on the pinned poster to mark the time and place.
-- **Capture and annotate** with `⌃⇧A`. Drag over an area or click a window, then add arrows, mask details or start a scrolling capture. Press `⌘T` to pin the result or `↩` to copy it.
+Select an image and press `↩` to paste it or `⌥↩` to paste the recognized text. To copy just the words, click 复制图中文字 in the preview.
+
+## Pins and text recognition
+
+Press `⌃⇧D` to pin what you just copied or `⌥D` to pin a selected image or note from history. Press `⌘E` to keep annotating a pinned image. Choose 提取文字/二维码 to select words, copy an individual highlighted block or copy all the text.
 
 <p align="center">
   <picture>

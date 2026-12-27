@@ -9,8 +9,7 @@
 ```bash
 git clone https://github.com/Jafekin/ClipPin.git
 cd ClipPin
-bash scripts/build_app.sh
-open ~/Applications/ClipPin.app
+bash scripts/build_app.sh && open ~/Applications/ClipPin.app
 ```
 
 [构建脚本](../scripts/build_app.sh) 生成 `dist/ClipPin.app`，用本地临时签名签署并校验，然后替换 `~/Applications/ClipPin.app`。默认构建目录是 `/tmp/clippin-build-release`，可用 `CLIPPIN_SCRATCH_PATH` 指定其他位置。
@@ -35,7 +34,7 @@ work=$(mktemp -d)
 HOME="$work" CFFIXED_USER_HOME="$work" .build/debug/ClipPin --snapshot-suite "$work/shots"
 ```
 
-首页使用 `clipboard_search` 和 `pin_image` 两组快照。海报是演示素材，右侧的文字来自对这张贴图的本机识别。首图和贴图的排版源文件在 [assets/readme/src](../assets/readme/src/)。
+首页用一张虚构的放映会海报演示截图、剪贴板和贴图。截图示例用 [CaptureOverlayView](../Sources/ClipPinCapture/CaptureOverlayWindow.swift) 和标注工具栏渲染，滚动截图示例取自 `capture_longshot_paused_hud`。剪贴板和贴图使用 `clipboard_search` 和 `pin_image` 快照，文字来自对贴图的本机识别。首图和贴图的排版源文件在 [assets/readme/src](../assets/readme/src/)。
 
 ## 自动发布
 

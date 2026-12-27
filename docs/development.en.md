@@ -9,8 +9,7 @@ You need macOS 14 or later and Xcode Command Line Tools. [Package.swift](../Pack
 ```bash
 git clone https://github.com/Jafekin/ClipPin.git
 cd ClipPin
-bash scripts/build_app.sh
-open ~/Applications/ClipPin.app
+bash scripts/build_app.sh && open ~/Applications/ClipPin.app
 ```
 
 The [build script](../scripts/build_app.sh) creates `dist/ClipPin.app`, applies and verifies an ad hoc signature, then replaces `~/Applications/ClipPin.app`. Set `CLIPPIN_SCRATCH_PATH` to change the default build directory, `/tmp/clippin-build-release`.
@@ -35,7 +34,7 @@ work=$(mktemp -d)
 HOME="$work" CFFIXED_USER_HOME="$work" .build/debug/ClipPin --snapshot-suite "$work/shots"
 ```
 
-The README uses the `clipboard_search` and `pin_image` snapshots. The poster is a sample. The text panel shows the on-device recognition result for that pin. Layout sources are in [assets/readme/src](../assets/readme/src/).
+The README uses a fictional screening poster throughout. The screenshot example uses [CaptureOverlayView](../Sources/ClipPinCapture/CaptureOverlayWindow.swift) and the annotation toolbar. The scrolling capture panel comes from `capture_longshot_paused_hud`. The clipboard and pin use the `clipboard_search` and `pin_image` snapshots. The text panel shows the on-device recognition result for that pin. Layout sources are in [assets/readme/src](../assets/readme/src/).
 
 ## Automatic releases
 

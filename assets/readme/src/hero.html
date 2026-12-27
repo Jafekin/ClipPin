@@ -19,9 +19,10 @@
   .icon { width: 248px; height: 248px; }
   .name { padding: 0 30px 9px 0; }
   h1 { font-size: 144px; font-weight: 710; line-height: 1.06; letter-spacing: -5px; }
-  p { color: var(--secondary); font-size: 34px; font-weight: 500; letter-spacing: 2px; padding: 13px 0 0 8px; }
+  p { color: var(--secondary); font-size: 26.5px; font-weight: 500; letter-spacing: .45px;
+    padding: 16px 0 0 8px; white-space: nowrap; }
   .en, [data-lang=en] .zh { display: none; }
-  [data-lang=en] .en { display: block; font-size: 33px; letter-spacing: -0.8px; }
+  [data-lang=en] .en { display: block; font-size: 23px; letter-spacing: -.4px; }
   i { position: absolute; width: 17px; height: 17px; border-radius: 50%; background: #fff;
     border: 3px solid var(--line); left: var(--x); top: var(--y); transform: translate(-50%, -50%); }
   .pointer { position: absolute; right: -54px; bottom: -45px; width: 72px; height: 72px;
@@ -31,16 +32,16 @@
     .icon { width: 236px; height: 236px; }
     .name { text-align: center; padding: 2px 0 22px; }
     h1 { font-size: 115px; letter-spacing: -4px; }
-    p { font-size: 34px; padding: 22px 0 0; }
-    [data-lang=en] .en { font-size: 32px; }
+    p { font-size: 32px; padding: 22px 0 0; }
+    [data-lang=en] .en { font-size: 27px; }
   }
 </style>
 <main>
   <img class="icon" src="app-icon.webp" alt="">
   <div class="name">
     <h1>ClipPin</h1>
-    <p class="zh">把截图贴在手边</p>
-    <p lang="en" class="en">Keep screenshots in sight.</p>
+    <p class="zh">超轻量 Mac 原生截图工具 + 剪切板</p>
+    <p lang="en" class="en">Lightweight Mac screenshots + clipboard</p>
   </div>
   <i style="--x:0%;--y:0%"></i><i style="--x:50%;--y:0%"></i><i style="--x:100%;--y:0%"></i>
   <i style="--x:0%;--y:50%"></i><i style="--x:100%;--y:50%"></i>

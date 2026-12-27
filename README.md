@@ -2,31 +2,49 @@
   <picture>
     <source media="(max-width: 600px)" srcset="assets/readme/hero-phone.webp">
     <source media="(prefers-color-scheme: dark)" srcset="assets/readme/hero-dark.webp">
-    <img src="assets/readme/hero-light.webp" width="100%" alt="ClipPin，把截图贴在手边">
+    <img src="assets/readme/hero-light.webp" width="100%" alt="ClipPin，超轻量 Mac 原生截图工具 + 剪切板">
   </picture>
 </p>
 
 <p align="center">
   <a href="https://github.com/Jafekin/ClipPin/releases"><b>下载</b></a> ·
-  <a href="#安装">安装</a> ·
-  <a href="#用法">用法</a> ·
-  <a href="#设置">设置</a> ·
+  <a href="#截图与标注">截图</a> ·
+  <a href="#剪贴板历史">剪贴板</a> ·
+  <a href="#贴图与文字识别">贴图</a> ·
   <a href="docs/shortcuts.md">快捷键</a> ·
   <a href="README.en.md">English</a>
 </p>
 
 <p align="center">
   <a href="https://github.com/Jafekin/ClipPin/releases"><img src="https://img.shields.io/badge/build-Universal-235ADF" alt="下载 Apple 芯片与 Intel 通用版"></a>
-  <img src="https://img.shields.io/badge/macOS-14%2B-24334E" alt="需要 macOS 14 或更高版本">
+  <a href="#安装"><img src="https://img.shields.io/badge/macOS-14%2B-24334E" alt="安装说明，需要 macOS 14 或更高版本"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT--NC-235ADF" alt="MIT-NC 非商业许可"></a>
 </p>
 
 <p align="center">
-  ClipPin 是一款 macOS 菜单栏工具，可以查找剪贴板历史、标注截图，把文字和图片置顶。<br>
-  图片里的字也能搜。文字识别在本机完成，历史记录不跨设备同步。
+  ClipPin 是一款 macOS 菜单栏工具，可以截图、标注、滚动截长图，也能把截图贴在桌面上。<br>
+  剪贴板历史支持搜索图片里的文字。识别在本机完成，历史记录不跨设备同步。
 </p>
 
-## 用法
+## 截图与标注
+
+按 `⌃⇧A` **截图并编辑**。拖动框选区域，或等窗口高亮后单击截取整个窗口。在选区下方的工具栏里，可以画箭头、加文字、打码或识别图中文字。
+
+<p align="center">
+  <picture>
+    <source media="(max-width: 600px)" srcset="assets/readme/capture-edit-phone.webp">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/capture-edit-dark.webp">
+    <img src="assets/readme/capture-edit-light.webp" width="100%" alt="截图编辑界面。蓝色手柄框住海报，红框和箭头标出时间地点。选区下方是标注工具栏、颜色和线宽选项。">
+  </picture>
+</p>
+
+像图中这样，按 `R` 框出放映时间，再按 `A` 画箭头。完成后按 `↩` 复制、`⌘S` 保存 PNG，或按 `⌘T` 贴到桌面。
+
+- 按 `⌃⇧S` 可以**截图并直接复制**，选好区域或窗口就能粘贴。
+- 截取网页或聊天记录时，框选后点工具栏里的 **[滚动长截图](assets/readme/capture-scroll.webp)**，向下滚动，拼接完点「完成」。
+- 在框选前移动鼠标，用[放大镜取色](assets/readme/capture-hover.webp)。按 `Shift` 切换 HEX 和 RGB，按 `C` 复制色值并退出。
+
+## 剪贴板历史
 
 示例中，按 `⇧⌘C` 打开剪贴板，搜「海边」，就能同时找到放映会海报和提到它的备忘录。按 `⌘\` 展开右侧预览。
 
@@ -38,9 +56,11 @@
   </picture>
 </p>
 
-- 选中图片，按 `⌥↩` **粘贴图中文字**。只想复制时，点预览里的「复制图中文字」。
-- 在历史里选中图片或文字，按 `⌥D` **贴到桌面**。在贴图上按 `⌘E`，就能圈出海报上的时间和地点。
-- 按 `⌃⇧A` **截图并编辑**。框选区域或点选窗口后，可以画箭头、打码或滚动截长图。标注后按 `⌘T` 贴到桌面，按 `↩` 复制。
+选中图片，按 `↩` 粘贴原图，按 `⌥↩` 粘贴图中文字。只想复制文字时，点预览里的「复制图中文字」。
+
+## 贴图与文字识别
+
+按 `⌃⇧D` 把刚复制的内容置顶，或在剪贴板历史中选中图片或文字后按 `⌥D`。图片贴到桌面后，按 `⌘E` 可以继续标注。点「提取文字/二维码」，就能选字、点高亮框分段复制或复制全文。
 
 <p align="center">
   <picture>
