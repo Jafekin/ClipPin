@@ -1,0 +1,106 @@
+<!doctype html>
+<!-- 导出命令：
+     python3 <skill>/scripts/render.py html assets/readme/src/bars.html assets/readme/memory.webp --size 1200x540 --themes light,dark --phone 720x740
+     python3 <skill>/scripts/render.py html assets/readme/src/bars.html assets/readme/memory-en.webp --size 1200x540 --themes light,dark --phone 720x740 --set lang=en
+-->
+<html lang="zh-CN">
+<meta charset="utf-8"><title>ClipPin 内存对比</title>
+<link rel="stylesheet" href="cards.css">
+<style>
+  :root {
+    --mute: color-mix(in srgb, var(--soft) 44%, var(--ground));
+    --axis: color-mix(in srgb, var(--soft) 34%, var(--ground));
+  }
+  .rows {
+    position: absolute;
+    left: 60px;
+    right: 60px;
+    top: 178px;
+    display: grid;
+    row-gap: 28px;
+    --max: 1747;
+    --long: 540px;
+  }
+  .row {
+    display: grid;
+    grid-template-columns: 356px 1fr;
+    align-items: center;
+    font-size: 26px;
+    font-weight: 800;
+  }
+  .label small {
+    display: block;
+    font-size: 18px;
+    font-weight: 700;
+    color: var(--soft);
+    margin-top: 3px;
+  }
+  .track {
+    border-left: 2.5px solid var(--axis);
+    padding: 8px 0;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+  }
+  .bar {
+    height: 28px;
+    min-width: 8px;
+    width: calc(var(--v) / var(--max) * var(--long));
+    background: var(--mute);
+    border-radius: 0 8px 8px 0;
+  }
+  .bar.win {
+    background: var(--coral);
+  }
+  .val {
+    font: 800 26px/1 var(--mono);
+    white-space: nowrap;
+  }
+  .val.win {
+    color: var(--coral);
+  }
+  @media (max-width: 800px) {
+    .rows {
+      left: 44px;
+      right: 44px;
+      top: 254px;
+      row-gap: 24px;
+      --long: 420px;
+    }
+    .row {
+      grid-template-columns: 1fr;
+      row-gap: 6px;
+      font-size: 29px;
+    }
+    .label small { font-size: 22px; display: inline; margin-left: 10px; }
+    .bar { height: 26px; }
+    .val { font-size: 29px; }
+  }
+</style>
+<body><div class="card">
+  <div class="head">
+    <h2 class="zh">活动监视器「内存」账面占用实测（phys_footprint）</h2>
+    <h2 class="en">Activity Monitor Memory Footprint (phys_footprint)</h2>
+    <p class="zh">Apple M3 · ClipPin 静默常驻 vs. Maccy + PixPin 连续运行 56 小时</p>
+    <p class="en">Apple M3 · ClipPin idle vs. Maccy + PixPin after 56 hours of uptime</p>
+  </div>
+
+  <div class="rows">
+    <div class="row">
+      <div class="label">ClipPin 1.0<small class="zh">三合一常驻</small><small class="en">All-in-one idle</small></div>
+      <div class="track"><i class="bar win" style="--v:10.3"></i><span class="val win">10.3 MB</span></div>
+    </div>
+    <div class="row">
+      <div class="label">PixPin 3.7.4<small class="zh">截图与贴图</small><small class="en">Capture &amp; pins</small></div>
+      <div class="track"><i class="bar" style="--v:797"></i><span class="val">797 MB</span></div>
+    </div>
+    <div class="row">
+      <div class="label">Maccy 2.8.0<small class="zh">剪贴板历史</small><small class="en">Clipboard history</small></div>
+      <div class="track"><i class="bar" style="--v:950"></i><span class="val">950 MB</span></div>
+    </div>
+    <div class="row">
+      <div class="label">Maccy + PixPin<small class="zh">两款同时后台</small><small class="en">Both running</small></div>
+      <div class="track"><i class="bar" style="--v:1747"></i><span class="val">1,747 MB</span></div>
+    </div>
+  </div>
+</div></body></html>
