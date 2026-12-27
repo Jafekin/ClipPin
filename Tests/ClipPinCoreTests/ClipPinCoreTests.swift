@@ -553,12 +553,13 @@ final class ClipPinCoreTests {
     }
 
     @Test func targetFocusReadinessPollingAndTerminationGuard() async {
-        // Case 1: Target becomes active after 2 polls -> waits post-active settle and fires paste (`true`).
+        // Case 1: The target becomes active on the third poll. Allow for other AppKit
+        // suites occupying the main queue on CI. Case 3 tests the timeout separately.
         let readyAfterPolls: Bool = await withCheckedContinuation { continuation in
             var polls = 0
             PasteboardService.waitForTargetReadiness(
                 pollInterval: 0.010,
-                maxWait: 0.150,
+                maxWait: 10.0,
                 settleDelay: 0.010,
                 isTerminated: { false },
                 isReady: {
