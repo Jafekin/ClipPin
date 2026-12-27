@@ -1,243 +1,52 @@
 <!doctype html>
-<!-- 导出命令：
-     python3 <skill>/scripts/render.py html assets/readme/src/hero.html assets/readme/hero.webp --size 1200x480 --themes light,dark --phone 720x760
-     python3 <skill>/scripts/render.py html assets/readme/src/hero.html assets/readme/hero-en.webp --size 1200x480 --themes light,dark --phone 720x760 --set lang=en
+<!--
+  python3 <skill>/scripts/render.py html assets/readme/src/hero.html assets/readme/hero.webp --size 1200x440 --themes light,dark --phone 720x640
+  python3 <skill>/scripts/render.py html assets/readme/src/hero.html assets/readme/hero-en.webp --size 1200x440 --themes light,dark --phone 720x640 --set lang=en
+  app-icon.webp is the lossless 512px rendition of the default AppIcon.icns.
 -->
-<html lang="zh-CN">
-<meta charset="utf-8"><title>ClipPin</title>
-<link rel="stylesheet" href="cards.css">
+<html lang="zh-Hans">
+<meta charset="utf-8">
+<title>ClipPin</title>
 <style>
-  .stage {
-    position: absolute;
-    left: 594px;
-    top: 0;
-    width: 586px;
-    height: 480px;
-  }
-
-  /* 左后：Clip 剪贴板面板卡片（带顶部蓝色夹扣） */
-  .clip-sheet {
-    position: absolute;
-    left: 12px;
-    top: 46px;
-    width: 392px;
-    height: 306px;
-    background: var(--paper);
-    border: 1.5px solid var(--border);
-    border-radius: 20px;
-    box-shadow: var(--shadow);
-    padding: 36px 20px 20px;
-  }
-
-  .clasp {
-    position: absolute;
-    left: 138px;
-    top: -15px;
-    width: 116px;
-    height: 30px;
-    border-radius: 15px;
-    background: #1B6AD4;
-    display: grid;
-    place-items: center;
-    box-shadow: 0 4px 10px rgba(10, 60, 140, 0.25);
-  }
-
-  .clasp i {
-    display: block;
-    width: 12px;
-    height: 12px;
-    border-radius: 50%;
-    background: #F4F8FF;
-  }
-
-  .search-mock {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    height: 38px;
-    padding: 0 14px;
-    border-radius: 10px;
-    background: rgba(120, 138, 175, 0.14);
-    margin-bottom: 14px;
-  }
-
-  .search-mock span {
-    height: 8px;
-    width: 136px;
-    border-radius: 6px;
-    background: rgba(120, 138, 175, 0.36);
-  }
-
-  .row-active {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 11px 14px;
-    border-radius: 11px;
-    background: #005FCC;
-    color: #FFFFFF;
-    font: 700 22px/1.2 var(--mono);
-    margin-bottom: 12px;
-  }
-
-  .swatch {
-    width: 20px;
-    height: 20px;
-    border-radius: 6px;
-    flex: none;
-    border: 2px solid rgba(255, 255, 255, 0.85);
-  }
-
-  .row-plain {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 9px 14px;
-    font: 700 22px/1.2 var(--mono);
-    color: var(--ink);
-  }
-
-  .ghost-bars {
-    padding: 10px 14px 0;
-    display: grid;
-    gap: 11px;
-  }
-
-  .ghost-bars i {
-    display: block;
-    height: 9px;
-    border-radius: 6px;
-    background: rgba(120, 138, 175, 0.24);
-  }
-
-  /* 右前：Pin 悬浮标注贴图卡片 */
-  .pin-sheet {
-    position: absolute;
-    left: 226px;
-    top: 232px;
-    width: 344px;
-    height: 208px;
-    background: #121D35;
-    color: #F6F9FF;
-    border-radius: 18px;
-    border: 2px solid #3B9EFF;
-    box-shadow: 0 18px 38px rgba(7, 12, 26, 0.38);
-    padding: 18px 20px;
-  }
-
-  .pin-strip {
-    position: absolute;
-    right: 12px;
-    top: 12px;
-    display: flex;
-    gap: 7px;
-    padding: 6px 10px;
-    border-radius: 99px;
-    background: rgba(255, 255, 255, 0.12);
-  }
-
-  .pin-strip i {
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
-    background: #8CC4FF;
-  }
-
-  .pin-strip i:first-child { background: #FF6448; }
-
-  .pin-title {
-    font-size: 23px;
-    font-weight: 800;
-    line-height: 1.25;
-    color: #F6F9FF;
-    margin-top: 22px;
-  }
-
-  .pin-canvas {
-    margin-top: 10px;
-    width: 100%;
-    height: 108px;
-  }
-
-  /* 左下实测内存角标 */
-  .mem-ticket {
-    position: absolute;
-    left: 16px;
-    top: 376px;
-    padding: 12px 20px;
-    border-radius: 14px;
-    background: var(--sun);
-    color: #101828;
-    font-size: 24px;
-    font-weight: 900;
-    box-shadow: 0 10px 24px rgba(16, 24, 40, 0.16);
-  }
-
+  :root { --surface: #edf3ff; --paper: #fcfdff; --ink: #111b32; --secondary: #354766; --line: #2562e8; }
+  :root[data-theme=dark] { --surface: #121826; --paper: #1c2538; --ink: #f4f7ff; --secondary: #b9c8e4; --line: #679fff; }
+  * { box-sizing: border-box; margin: 0; }
+  body { display: grid; place-items: center; width: 100vw; height: 100vh; overflow: hidden;
+    border-radius: 28px; color: var(--ink); background: var(--surface);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; -webkit-font-smoothing: antialiased; }
+  main { display: flex; align-items: center; justify-content: center; column-gap: 32px;
+    width: 916px; height: 290px; background: var(--paper); border: 3px solid var(--line); position: relative; }
+  .icon { width: 248px; height: 248px; }
+  .name { padding: 0 30px 9px 0; }
+  h1 { font-size: 144px; font-weight: 710; line-height: 1.06; letter-spacing: -5px; }
+  p { color: var(--secondary); font-size: 34px; font-weight: 500; letter-spacing: 2px; padding: 13px 0 0 8px; }
+  .en, [data-lang=en] .zh { display: none; }
+  [data-lang=en] .en { display: block; font-size: 33px; letter-spacing: -0.8px; }
+  i { position: absolute; width: 17px; height: 17px; border-radius: 50%; background: #fff;
+    border: 3px solid var(--line); left: var(--x); top: var(--y); transform: translate(-50%, -50%); }
+  .pointer { position: absolute; right: -54px; bottom: -45px; width: 72px; height: 72px;
+    transform: rotate(-10deg); filter: drop-shadow(0 3px 3px #09162b38); }
   @media (max-width: 800px) {
-    .stage {
-      left: 64px;
-      top: 332px;
-      width: 592px;
-      height: 448px;
-    }
-    .clip-sheet { top: 20px; width: 412px; height: 282px; }
-    .clasp { left: 148px; }
-    .row-active, .row-plain { font-size: 22.5px; white-space: nowrap; }
-    .pin-sheet { left: 236px; top: 214px; width: 348px; height: 212px; }
-    .pin-title { font-size: 23.5px; }
-    .mem-ticket { top: 336px; font-size: 26px; }
+    main { flex-direction: column; width: 580px; height: 500px; }
+    .icon { width: 236px; height: 236px; }
+    .name { text-align: center; padding: 2px 0 22px; }
+    h1 { font-size: 115px; letter-spacing: -4px; }
+    p { font-size: 34px; padding: 22px 0 0; }
+    [data-lang=en] .en { font-size: 32px; }
   }
 </style>
-<body><div class="card">
-  <div class="say">
+<main>
+  <img class="icon" src="app-icon.webp" alt="">
+  <div class="name">
     <h1>ClipPin</h1>
-    <p class="lead zh">剪贴板、截图标注与桌面贴图，合成一个菜单栏图标。</p>
-    <p class="lead en">Clipboard, capture, and floating pins under one menu bar icon.</p>
-    <p class="sub zh">纯 Swift 原生 · 零第三方运行时 · macOS 14+</p>
-    <p class="sub en">Pure Swift · Zero external runtimes · macOS 14+</p>
+    <p class="zh">把截图贴在手边</p>
+    <p lang="en" class="en">Keep screenshots in sight.</p>
   </div>
-
-  <div class="stage">
-    <div class="clip-sheet">
-      <div class="clasp"><i></i></div>
-      <div class="search-mock" data-decorative>
-        <svg width="18" height="18" viewBox="0 0 20 20" fill="none"><circle cx="8.5" cy="8.5" r="5.8" stroke="#64748B" stroke-width="2.2"/><path d="M13 13l4.2 4.2" stroke="#64748B" stroke-width="2.2" stroke-linecap="round"/></svg>
-        <span></span>
-      </div>
-      <div class="row-active">
-        <span class="swatch" style="background:#38BDF8"></span>
-        <span>swift build -c release</span>
-      </div>
-      <div class="row-plain">
-        <span class="swatch" style="background:#FF5A3D;border-color:rgba(16,24,40,.18)"></span>
-        <span>#FF5A3D · RGB</span>
-      </div>
-      <div class="ghost-bars" data-decorative>
-        <i style="width:46%"></i>
-        <i style="width:34%"></i>
-      </div>
-    </div>
-
-    <div class="pin-sheet">
-      <div class="pin-strip" data-decorative><i></i><i></i><i></i></div>
-      <p class="pin-title zh">@2x 矢量标注 · 离线 OCR</p>
-      <p class="pin-title en">@2x Vector · Offline OCR</p>
-      <svg class="pin-canvas" viewBox="0 0 304 116" data-decorative>
-        <!-- 被框选的高亮区域 -->
-        <rect x="4" y="14" width="154" height="84" rx="12" fill="rgba(59,158,255,0.14)" stroke="#FF6448" stroke-width="3.5"/>
-        <rect x="20" y="34" width="96" height="12" rx="6" fill="#93C5FD"/>
-        <rect x="20" y="58" width="122" height="10" rx="5" fill="rgba(246,249,255,0.55)"/>
-        <!-- PixPin/CleanShot 渐变锥形箭头指向序号章 -->
-        <path d="M168 56 L226 51 L222 41 L246 56 L222 71 L226 61 Z" fill="#FF6448"/>
-        <!-- 白色外环序号圆章 -->
-        <circle cx="272" cy="56" r="22" fill="#FF5A3D" stroke="#FFFFFF" stroke-width="3.5"/>
-        <path d="M273 45v22M267 50l6-5" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-      </svg>
-    </div>
-
-    <div class="mem-ticket">
-      <span class="zh">10.3 MB 常驻</span>
-      <span class="en">10.3 MB idle</span>
-    </div>
-  </div>
-</div></body></html>
+  <i style="--x:0%;--y:0%"></i><i style="--x:50%;--y:0%"></i><i style="--x:100%;--y:0%"></i>
+  <i style="--x:0%;--y:50%"></i><i style="--x:100%;--y:50%"></i>
+  <i style="--x:0%;--y:100%"></i><i style="--x:50%;--y:100%"></i><i style="--x:100%;--y:100%"></i>
+  <svg class="pointer" viewBox="0 0 72 72" aria-hidden="true">
+    <path d="M12 5 L58 38 L38 39 L49 60 L37 66 L26 44 L12 58 Z" fill="#131720" stroke="white" stroke-linejoin="round" stroke-width="4.2"/>
+  </svg>
+</main>
+</html>

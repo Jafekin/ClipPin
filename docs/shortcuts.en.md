@@ -2,13 +2,13 @@
 
 [Back to English README](../README.en.md) · [简体中文](shortcuts.md)
 
-All global hotkeys can be rebound or disabled individually under **Menu Bar → Settings… → Hotkeys**.
+Choose **设置… → 快捷键** in the menu bar to change or disable any global shortcut. See the settings window in [light mode](../assets/readme/settings-light.webp) or [dark mode](../assets/readme/settings-dark.webp).
 
 ## Global Shortcuts
 
 | Action | Default | Behavior |
 | --- | --- | --- |
-| Toggle Clipboard History | `⇧⌘C` | Open or dismiss the dual-pane clipboard panel at the upper center of the active display |
+| Toggle Clipboard History | `⇧⌘C` | Open or dismiss the clipboard panel |
 | Capture & Annotate | `⌃⇧A` | Freeze displays, enable window snapping, and open the 16-tool vector annotation bar |
 | Capture & Copy Immediately | `⌃⇧S` | Drag a region or click a snapped window to copy a 144 DPI `@2x` PNG straight to the clipboard |
 | Pin from Clipboard | `⌃⇧D` | Float the current image or text on the system pasteboard as an always-on-top desktop pin |
@@ -16,25 +16,33 @@ All global hotkeys can be rebound or disabled individually under **Menu Bar → 
 
 ## Clipboard Panel
 
+By default, the panel opens near the top center of the display containing the pointer. Enable **在鼠标指针旁打开剪贴板** in **Settings → Clipboard & Storage** to position the panel next to the pointer each time it opens. The panel adjusts at screen edges and stays in place as you move the pointer.
+
 | Key / Gesture | Behavior |
 | --- | --- |
 | `↑` / `↓` | Move selection up or down (updates the right semantic preview pane live) |
-| `↩` (or single click) | Write item to pasteboard; automatically sends `⌘V` to the previous frontmost app when Accessibility is granted |
-| `⌥↩` (or `⌥ + Click`) | Paste as plain text (for image items, pastes the offline-recognized OCR text) |
+| `↩` (or double-click a row) | Copy the item and paste it into the previous app if Accessibility is granted |
+| `⌥↩` (or `⌥ + Double-click`) | Paste as plain text (for image items, pastes the offline-recognized OCR text) |
 | `⌘↩` | Run contextual semantic action (pretty-print / minify JSON, copy local timestamp, copy decoded JWT JSON, copy color value, open URL, or reveal file in Finder) |
 | `⇧⌘1` – `⇧⌘9` | Quick-paste items 1 through 9 from the current list |
-| `⌘C` / `⌥⌘C` | Copy to pasteboard without pasting into the previous app (`⌥⌘C` copies plain / OCR text) |
+| `⌘C` / `⌥⌘C` | Copy and close the panel without pasting. `⌥⌘C` copies plain text or text recognized in an image |
 | `⌥D` | Turn the selected record into a floating desktop pin |
 | `⌥P` | Pin or unpin an item (pinned items stay on top and are exempt from history pruning) |
 | `⌘S` | Save the selected item to disk with automatic file extension inference (`.png`, `.json`, `.txt`) |
 | `⌥⌫` (or `⌘⌫` when search is empty) | Delete the selected record |
 | `⌘\` | Expand or collapse the right-hand preview inspector |
-| `⌃1` – `⌃5` / `Tab` | Switch between All / Text / Images / Files / Pinned filters |
+| Click a row | Select an item and update its preview |
+| Right-click a row or click **更多** (More) | Show available actions and shortcuts for the selection |
+| `⌘1` – `⌘5` / `⌃1` – `⌃5` / `Tab` | Switch between All / Text / Images / Files / Pinned filters |
 | `⌘,` | Open Preferences window |
 | Drag row | Drag text, files, or `@2x` PNG images directly into Finder, WeChat, Slack, Keynote, or editors |
 | `ESC` | Clear search query first when non-empty; close the panel when search is empty |
 
+The preview decodes the JWT header and payload locally and displays the expiration time from `exp`. It does not verify signatures.
+
 ## Screen Capture & Vector Annotation
+
+Hover over a window to [preview the capture area](../assets/readme/capture-snap.webp). When you drag an annotation, [alignment guides](../assets/readme/annotation-guides.webp) show nearby centers and edges.
 
 | Stage | Key / Gesture | Behavior |
 | --- | --- | --- |
@@ -60,6 +68,8 @@ All global hotkeys can be rebound or disabled individually under **Menu Bar → 
 | Finish & Exit | Right-click or `ESC` | Step back progressively (commit/exit text → deselect → Select tool → clear selection → cancel) |
 
 ## Floating Desktop Pins
+
+On a pinned image, choose **提取文字/二维码**. Click a highlighted block to copy it, select words in the [results panel](../assets/readme/pin-ocr-light.webp) or copy the full text. **隐藏高亮** hides the highlights and leaves the panel open. Click **显示高亮** to restore them.
 
 | Key / Gesture | Behavior |
 | --- | --- |

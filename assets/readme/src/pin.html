@@ -1,0 +1,30 @@
+<!doctype html>
+<!--
+  python3 <skill>/scripts/render.py html assets/readme/src/pin.html assets/readme/pin-ocr.webp --size 840x276 --themes light,dark --phone 720x740
+  The two images are the pin_image snapshot and OCRResultsViewController
+  displaying the VisionService result for that snapshot. Keep the UI at its native ratio.
+-->
+<html lang="zh-Hans">
+<meta charset="utf-8">
+<title>ClipPin</title>
+<style>
+  :root { --surface: #e9f0fc; --shadow: #102a5b26; }
+  :root[data-theme=dark] { --surface: #141d2f; --shadow: #0006; }
+  body { margin: 0; display: flex; align-items: center; justify-content: center; gap: 24px;
+    width: 100vw; height: 100vh; border-radius: 16px; background: var(--surface); }
+  img { display: block; width: 360px; filter: drop-shadow(0 4px 9px var(--shadow)); }
+  img.ocr { width: 400px; }
+  .dark, [data-theme=dark] .light { display: none; }
+  [data-theme=dark] .dark { display: block; }
+  @media (max-width: 800px) {
+    body { flex-direction: column; gap: 32px; border-radius: 26px; }
+    img, img.ocr { width: 642px; }
+  }
+</style>
+<body>
+  <img class="light" src="poster-light.webp" alt="标注了放映时间和地点的贴图">
+  <img class="dark" src="poster-dark.webp" alt="标注了放映时间和地点的贴图">
+  <img class="ocr light" src="ocr-light.webp" alt="文字识别结果">
+  <img class="ocr dark" src="ocr-dark.webp" alt="文字识别结果">
+</body>
+</html>
