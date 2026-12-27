@@ -483,6 +483,8 @@ final class ToolbarPillSegmentedControl: NSControl {
     private var trackingAreaRef: NSTrackingArea?
 
     override var isFlipped: Bool { true }
+    // The pin's canvas can be key while its companion toolbar is visible.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { isEnabled }
 
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .button }

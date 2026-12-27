@@ -6,225 +6,76 @@ import Foundation
 import ClipPinCore
 import ClipPinAnnotation
 
-/// Pure Swift + Accelerate vertical strip stitcher with sticky header/footer handling.
+/// Matches scrolling content at native vertical resolution, then cuts inside the overlap.
 final class VerticalStripStitcher {
     static let maxHeightPixels = 16000
 
-    private struct GrayFrame {
-        let width: Int
-        let height: Int
-        let downsampleFactor: Int
-        let fullWidth: Int
-        let fullHeight: Int
-        let pixels: [Float] // row-major, 0...255 luminance
-        let rowVariance: [Float]
-    }
+    private var previous: GrayFrame?
+    private var composite: CGImage?
+    var renderFirstFrame: ((CGImage) -> CGImage)?
 
-    private struct StripSegment {
-        let image: CGImage
-        let height: Int
-    }
-
-    private var prevFullFrame: CGImage?
-    private var prevGray: GrayFrame?
-    private var bodySegments: [StripSegment] = []
-    private var bodyHeight: Int = 0
-    private var activeFooterImage: CGImage?
-    private var activeFooterHeight: Int = 0
-    private var cachedComposite: CGImage?
-    private var lastWidth: Int = 0
-    private(set) var reachedHeightCap: Bool = false
+    var reachedHeightCap: Bool { composite?.height == Self.maxHeightPixels }
 
     var stitchedPixelSize: CGSize {
-        CGSize(width: lastWidth, height: min(Self.maxHeightPixels, bodyHeight + activeFooterHeight))
+        guard let composite else { return .zero }
+        return CGSize(width: composite.width, height: composite.height)
     }
 
     func reset() {
-        prevFullFrame = nil
-        prevGray = nil
-        bodySegments.removeAll()
-        bodyHeight = 0
-        activeFooterImage = nil
-        activeFooterHeight = 0
-        cachedComposite = nil
-        lastWidth = 0
-        reachedHeightCap = false
+        previous = nil
+        composite = nil
+        renderFirstFrame = nil
     }
 
-    /// Returns true if new content was appended (height increased).
+    func makeStitchedImage() -> CGImage? {
+        guard let composite, let previous, let renderFirstFrame else { return composite }
+        // Replacing the overlap can erase annotations (including redactions). Apply
+        // them to the original viewport in the output only, never to the match data.
+        let width = composite.width
+        let height = composite.height
+        if height == previous.height { return renderFirstFrame(composite) }
+        let viewport = CGRect(x: 0, y: 0, width: width, height: previous.height)
+        guard let first = composite.cropping(to: viewport),
+              let ctx = makeBitmapContext(width: width, height: height, preferredColorSpace: composite.colorSpace) else {
+            return nil
+        }
+        ctx.setBlendMode(.copy)
+        ctx.draw(composite, in: CGRect(x: 0, y: 0, width: width, height: height))
+        ctx.draw(renderFirstFrame(first), in: viewport.offsetBy(dx: 0, dy: CGFloat(height - previous.height)))
+        return ctx.makeImage()
+    }
+
+    /// Returns true only when the composite grows. A rejected frame never becomes the reference.
     func ingest(frame: CGImage) -> Bool {
         guard !reachedHeightCap else { return false }
-        let gray = makeGrayFrame(from: frame)
+        guard let previous, let composite else {
+            let height = min(Self.maxHeightPixels, frame.height)
+            guard let first = frame.cropping(to: CGRect(x: 0, y: 0, width: frame.width, height: height)),
+                  let gray = GrayFrame(first) else { return false }
+            self.composite = first
+            self.previous = gray
+            return true
+        }
+        guard frame.width == composite.width, frame.height == previous.height,
+              let current = GrayFrame(frame),
+              let match = current.match(previous: previous) else { return false }
 
-        guard let prevImage = prevFullFrame, let prevG = prevGray,
-              frame.width == lastWidth, frame.height == prevImage.height else {
-            if prevFullFrame == nil {
-                lastWidth = frame.width
-                bodySegments = [StripSegment(image: frame, height: frame.height)]
-                bodyHeight = frame.height
-                activeFooterImage = nil
-                activeFooterHeight = 0
-                prevFullFrame = frame
-                prevGray = gray
-                cachedComposite = frame
-                return true
-            }
+        // The same row occurs at seam + shift in the previous frame. Replace everything
+        // below it, including thin borders, rounded corners and fixed or changing footers.
+        let keep = composite.height - frame.height + match.shift + match.seam
+        let height = min(Self.maxHeightPixels, composite.height + match.shift)
+        let tailHeight = height - keep
+        guard let tail = frame.cropping(to: CGRect(x: 0, y: match.seam, width: frame.width, height: tailHeight)),
+              let ctx = makeBitmapContext(width: frame.width, height: height, preferredColorSpace: composite.colorSpace) else {
             return false
         }
-
-        // Ignore nearly identical frames quickly.
-        let overallDiff = meanAbsDiff(prevG.pixels, gray.pixels)
-        if overallDiff < 1.1 {
-            return false
-        }
-
-        // Estimate conservative sticky header and footer heights in downsampled rows.
-        let topStatic = detectStaticRowsFromTop(prevG, gray)
-        let bottomStatic = detectStaticRowsFromBottom(prevG, gray)
-
-        let ds = gray.downsampleFactor
-        let activeTop = min(topStatic, gray.height / 4)
-        let activeBottom = max(activeTop + 16, gray.height - min(bottomStatic, gray.height / 5))
-        let activeH = activeBottom - activeTop
-        guard activeH >= 20 else { return false }
-
-        // Check if active middle actually moved.
-        let middleDiff = sliceMAD(prevG, gray, rowStart: activeTop, rowEnd: activeBottom)
-        if middleDiff < 1.4 {
-            return false
-        }
-
-        let minShift = max(3, 6 / ds)
-        let maxShift = min(activeH - 12, Int(Double(activeH) * 0.78))
-        guard maxShift > minShift else { return false }
-
-        // Coarse search using vDSP across active textured rows.
-        var bestDy = -1
-        var bestScore = Float.greatestFiniteMagnitude
-        var secondBestScore = Float.greatestFiniteMagnitude
-
-        let stride = max(1, activeH / 36)
-        var scratchRowDiff = [Float](repeating: 0, count: gray.width)
-        for dy in minShift...maxShift {
-            let overlap = activeH - dy
-            if overlap < 12 { break }
-
-            var weightedDiff: Float = 0
-            var totalWeight: Float = 0
-            var r = 0
-            while r < overlap {
-                let prevRow = activeTop + dy + r
-                let currRow = activeTop + r
-                let rowDiff = rowMAD(prevG, rowA: prevRow, currG: gray, rowB: currRow, scratch: &scratchRowDiff)
-                let varW = min(max(prevG.rowVariance[prevRow], 4.0), 400.0)
-                weightedDiff += rowDiff * varW
-                totalWeight += varW
-                r += stride
-            }
-            let score = totalWeight > 0 ? weightedDiff / totalWeight : Float.greatestFiniteMagnitude
-            if score < bestScore {
-                if abs(dy - bestDy) > 3 { secondBestScore = bestScore }
-                bestScore = score
-                bestDy = dy
-            } else if abs(dy - bestDy) > 3 && score < secondBestScore {
-                secondBestScore = score
-            }
-        }
-
-        guard bestDy >= minShift, bestScore < 18.0 else { return false }
-
-        // Refine shift around bestDy * ds in full-pixel space.
-        let fullTop = activeTop * ds
-        let fullBottom = min(frame.height, activeBottom * ds)
-        let footerPx = max(0, min(frame.height - fullBottom, Int(Double(frame.height) * 0.20)))
-        let hasRealStickyFooter = footerPx >= 8 && hasTexture(gray, startRow: activeBottom, endRow: gray.height)
-
-        let coarseFullDy = bestDy * ds
-        let searchMin = max(4, coarseFullDy - ds - 2)
-        let searchMax = min((fullBottom - fullTop) - 16, coarseFullDy + ds + 2)
-        guard searchMax >= searchMin else { return false }
-
-        guard let refined = refineShiftFullRes(
-            prev: prevImage,
-            curr: frame,
-            fullTop: fullTop,
-            fullBottom: fullBottom,
-            shiftRange: searchMin...searchMax
-        ) else {
-            return false
-        }
-
-        if refined.mad > 15.0 {
-            return false
-        }
-        if secondBestScore < bestScore * 1.12 && bestScore > 6.0 {
-            return false
-        }
-
-        let dyPx = refined.shift
-        guard dyPx >= 4 else { return false }
-
-        let effectiveFooterPx = hasRealStickyFooter ? footerPx : 0
-        let remainingCap = Self.maxHeightPixels - (bodyHeight + effectiveFooterPx)
-        guard remainingCap > 0 else {
-            reachedHeightCap = true
-            return false
-        }
-
-        let bodyEnd = frame.height - effectiveFooterPx
-        let stripStart = max(0, bodyEnd - dyPx)
-        let rawStripH = bodyEnd - stripStart
-        guard rawStripH > 0 else { return false }
-
-        let stripH = min(rawStripH, remainingCap)
-        let cropRect = CGRect(x: 0, y: stripStart, width: frame.width, height: stripH)
-        guard let newStrip = frame.cropping(to: cropRect) else { return false }
-
-        if activeFooterHeight == 0 && effectiveFooterPx > 0 && bodyHeight > effectiveFooterPx {
-            trimBottomFromBody(pixels: effectiveFooterPx)
-        } else if activeFooterHeight > 0 && effectiveFooterPx == 0 {
-            if let oldFooter = activeFooterImage {
-                bodySegments.append(StripSegment(image: oldFooter, height: activeFooterHeight))
-                bodyHeight += activeFooterHeight
-            }
-            activeFooterImage = nil
-            activeFooterHeight = 0
-        } else if activeFooterHeight > 0 && effectiveFooterPx > activeFooterHeight {
-            let extra = effectiveFooterPx - activeFooterHeight
-            if bodyHeight > extra {
-                trimBottomFromBody(pixels: extra)
-            }
-        } else if activeFooterHeight > 0 && effectiveFooterPx < activeFooterHeight {
-            let commitH = activeFooterHeight - effectiveFooterPx
-            if let oldFooter = activeFooterImage,
-               let committed = oldFooter.cropping(to: CGRect(x: 0, y: 0, width: frame.width, height: commitH)) {
-                bodySegments.append(StripSegment(image: committed, height: commitH))
-                bodyHeight += commitH
-            }
-        }
-
-        bodySegments.append(StripSegment(image: newStrip, height: stripH))
-        bodyHeight += stripH
-
-        if effectiveFooterPx > 0 {
-            activeFooterImage = frame.cropping(to: CGRect(x: 0, y: frame.height - effectiveFooterPx, width: frame.width, height: effectiveFooterPx))
-            activeFooterHeight = activeFooterImage?.height ?? 0
-        } else {
-            activeFooterImage = nil
-            activeFooterHeight = 0
-        }
-
-        if bodyHeight + activeFooterHeight >= Self.maxHeightPixels {
-            reachedHeightCap = true
-        }
-
-        prevFullFrame = frame
-        prevGray = gray
-        cachedComposite = nil
-
-        if bodySegments.count >= 12 {
-            consolidateBodySegments()
-        }
+        ctx.interpolationQuality = .none
+        ctx.setBlendMode(.copy)
+        ctx.draw(composite, in: CGRect(x: 0, y: height - composite.height, width: frame.width, height: composite.height))
+        ctx.draw(tail, in: CGRect(x: 0, y: 0, width: frame.width, height: tailHeight))
+        guard let result = ctx.makeImage() else { return false }
+        self.previous = current
+        self.composite = result
         return true
     }
 
@@ -238,285 +89,118 @@ final class VerticalStripStitcher {
         return CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: srgb, bitmapInfo: info)
     }
 
-    func makeStitchedImage() -> CGImage? {
-        if let cached = cachedComposite {
-            return cached
-        }
-        guard lastWidth > 0 else { return nil }
-        let totalH = min(Self.maxHeightPixels, bodyHeight + activeFooterHeight)
-        guard totalH > 0 else { return nil }
+    private struct GrayFrame {
+        let width: Int
+        let height: Int
+        let pixels: [Float]
 
-        let result = autoreleasepool { () -> CGImage? in
-            guard let ctx = makeBitmapContext(width: lastWidth, height: totalH, preferredColorSpace: prevFullFrame?.colorSpace) else {
-                return nil
-            }
-            ctx.interpolationQuality = .none
-
-            var cursorY = totalH
-            for seg in bodySegments {
-                let drawH = min(seg.height, cursorY)
-                if drawH <= 0 { break }
-                cursorY -= drawH
-                ctx.draw(seg.image, in: CGRect(x: 0, y: cursorY, width: lastWidth, height: drawH))
-            }
-            if let footer = activeFooterImage, cursorY > 0 {
-                let drawH = min(activeFooterHeight, cursorY)
-                cursorY -= drawH
-                ctx.draw(footer, in: CGRect(x: 0, y: cursorY, width: lastWidth, height: drawH))
-            }
-            return ctx.makeImage()
-        }
-        cachedComposite = result
-        return result
-    }
-
-    private func trimBottomFromBody(pixels: Int) {
-        var remaining = pixels
-        while remaining > 0, let last = bodySegments.popLast() {
-            if last.height > remaining {
-                let keepH = last.height - remaining
-                if let trimmed = last.image.cropping(to: CGRect(x: 0, y: 0, width: lastWidth, height: keepH)) {
-                    bodySegments.append(StripSegment(image: trimmed, height: keepH))
-                    bodyHeight -= remaining
-                } else {
-                    bodyHeight -= last.height
-                }
-                remaining = 0
-            } else {
-                bodyHeight -= last.height
-                remaining -= last.height
-            }
-        }
-    }
-
-    private func consolidateBodySegments() {
-        guard bodySegments.count > 1, bodyHeight > 0, lastWidth > 0 else { return }
-        let merged = autoreleasepool { () -> CGImage? in
-            guard let ctx = makeBitmapContext(width: lastWidth, height: bodyHeight, preferredColorSpace: prevFullFrame?.colorSpace) else {
-                return nil
-            }
-            ctx.interpolationQuality = .none
-            var cursorY = bodyHeight
-            for seg in bodySegments {
-                cursorY -= seg.height
-                ctx.draw(seg.image, in: CGRect(x: 0, y: cursorY, width: lastWidth, height: seg.height))
-            }
-            return ctx.makeImage()
-        }
-        if let merged {
-            bodySegments = [StripSegment(image: merged, height: bodyHeight)]
-        }
-    }
-
-    private func makeGrayFrame(from image: CGImage) -> GrayFrame {
-        let ds = max(1, min(4, image.height / 360))
-        let outW = max(16, min(160, image.width / max(2, ds * 2)))
-        let outH = max(16, image.height / ds)
-        var bytes = [UInt8](repeating: 0, count: outW * outH)
-        let colorSpace = CGColorSpaceCreateDeviceGray()
-        if let ctx = CGContext(
-            data: &bytes,
-            width: outW,
-            height: outH,
-            bitsPerComponent: 8,
-            bytesPerRow: outW,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.none.rawValue
-        ) {
+        init?(_ image: CGImage) {
+            width = min(160, image.width)
+            height = image.height
+            guard let ctx = CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
+            ), let data = ctx.data else { return nil }
             ctx.interpolationQuality = .low
-            ctx.draw(image, in: CGRect(x: 0, y: 0, width: outW, height: outH))
+            // Keep the full vertical resolution but leave a narrow right-hand scrollbar
+            // out of the matching data. The original full-width images are composited.
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: width + width / 40, height: height))
+            var values = [Float](repeating: 0, count: width * height)
+            vDSP_vfltu8(data.assumingMemoryBound(to: UInt8.self), 1, &values, 1, vDSP_Length(values.count))
+            pixels = values
         }
-        var floats = [Float](repeating: 0, count: outW * outH)
-        vDSP_vfltu8(bytes, 1, &floats, 1, vDSP_Length(bytes.count))
 
-        var variances = [Float](repeating: 0, count: outH)
-        floats.withUnsafeBufferPointer { buf in
-            guard let base = buf.baseAddress else { return }
-            for row in 0..<outH {
-                let rowPtr = base + row * outW
-                var mean: Float = 0
-                var meanSq: Float = 0
-                vDSP_meanv(rowPtr, 1, &mean, vDSP_Length(outW))
-                vDSP_measqv(rowPtr, 1, &meanSq, vDSP_Length(outW))
-                variances[row] = max(0, meanSq - mean * mean)
-            }
-        }
-        return GrayFrame(
-            width: outW,
-            height: outH,
-            downsampleFactor: ds,
-            fullWidth: image.width,
-            fullHeight: image.height,
-            pixels: floats,
-            rowVariance: variances
-        )
-    }
-
-    private func meanAbsDiff(_ a: [Float], _ b: [Float]) -> Float {
-        guard a.count == b.count, !a.isEmpty else { return 255 }
-        var diff = [Float](repeating: 0, count: a.count)
-        vDSP_vsub(b, 1, a, 1, &diff, 1, vDSP_Length(a.count))
-        vDSP_vabs(diff, 1, &diff, 1, vDSP_Length(diff.count))
-        var mean: Float = 0
-        vDSP_meanv(diff, 1, &mean, vDSP_Length(diff.count))
-        return mean
-    }
-
-    private func rowMAD(_ a: GrayFrame, rowA: Int, currG b: GrayFrame, rowB: Int, scratch: inout [Float]) -> Float {
-        let w = a.width
-        let startA = rowA * w
-        let startB = rowB * w
-        var sum: Float = 0
-        a.pixels.withUnsafeBufferPointer { pa in
-            b.pixels.withUnsafeBufferPointer { pb in
-                scratch.withUnsafeMutableBufferPointer { ds in
-                    guard let ptrA = pa.baseAddress, let ptrB = pb.baseAddress, let ptrD = ds.baseAddress else { return }
-                    vDSP_vsub(ptrB + startB, 1, ptrA + startA, 1, ptrD, 1, vDSP_Length(w))
-                    vDSP_vabs(ptrD, 1, ptrD, 1, vDSP_Length(w))
-                    vDSP_sve(ptrD, 1, &sum, vDSP_Length(w))
+        // Mean squared difference for a horizontal patch centered on the given row.
+        private func difference(at row: Int, from other: GrayFrame, at otherRow: Int, radius: Int) -> Float {
+            let count = width * (2 * radius + 1)
+            var sum: Float = 0
+            pixels.withUnsafeBufferPointer { a in
+                other.pixels.withUnsafeBufferPointer { b in
+                    vDSP_distancesq(
+                        a.baseAddress! + (row - radius) * width, 1,
+                        b.baseAddress! + (otherRow - radius) * width, 1,
+                        &sum, vDSP_Length(count)
+                    )
                 }
             }
+            return sum / Float(count)
         }
-        return sum / Float(max(1, w))
-    }
 
-    private func rowMAD(_ a: GrayFrame, rowA: Int, currG b: GrayFrame, rowB: Int) -> Float {
-        var scratch = [Float](repeating: 0, count: a.width)
-        return rowMAD(a, rowA: rowA, currG: b, rowB: rowB, scratch: &scratch)
-    }
+        private struct Anchor {
+            let row: Int
+            let strength: Float
+        }
 
-    private func sliceMAD(_ a: GrayFrame, _ b: GrayFrame, rowStart: Int, rowEnd: Int) -> Float {
-        guard rowEnd > rowStart else { return 0 }
-        let start = rowStart * a.width
-        let count = (rowEnd - rowStart) * a.width
-        var sum: Float = 0
-        a.pixels.withUnsafeBufferPointer { pa in
-            b.pixels.withUnsafeBufferPointer { pb in
-                guard let ptrA = pa.baseAddress, let ptrB = pb.baseAddress else { return }
-                var diff = [Float](repeating: 0, count: count)
-                vDSP_vsub(ptrB + start, 1, ptrA + start, 1, &diff, 1, vDSP_Length(count))
-                vDSP_vabs(diff, 1, &diff, 1, vDSP_Length(count))
-                vDSP_sve(diff, 1, &sum, vDSP_Length(count))
+        // One moving edge per band. Blank space, static controls and unchanged text
+        // must not vote for a scroll, even when most of the frame is white.
+        private func anchors(comparedTo previous: GrayFrame, margin: Int) -> [Anchor] {
+            let band = max(3, height / 64)
+            var anchors: [Anchor] = []
+            for start in stride(from: margin, to: height - margin, by: band) {
+                var best = Anchor(row: start, strength: 4)
+                for row in start..<min(start + band, height - margin) {
+                    let contrast = difference(at: row - 1, from: self, at: row + 1, radius: 0)
+                    guard contrast > best.strength else { continue }
+                    let change = difference(at: row, from: previous, at: row, radius: 1)
+                    let strength = min(contrast, change)
+                    if strength > best.strength { best = Anchor(row: row, strength: strength) }
+                }
+                if best.strength > 4 { anchors.append(best) }
             }
-        }
-        return sum / Float(max(1, count))
-    }
-
-    private func detectStaticRowsFromTop(_ a: GrayFrame, _ b: GrayFrame) -> Int {
-        let limit = a.height / 4
-        var count = 0
-        for r in 0..<limit {
-            if rowMAD(a, rowA: r, currG: b, rowB: r) < 2.2 {
-                count += 1
-            } else {
-                break
-            }
-        }
-        return count
-    }
-
-    private func detectStaticRowsFromBottom(_ a: GrayFrame, _ b: GrayFrame) -> Int {
-        let limit = a.height / 5
-        var count = 0
-        for offset in 0..<limit {
-            let r = a.height - 1 - offset
-            if rowMAD(a, rowA: r, currG: b, rowB: r) < 2.2 {
-                count += 1
-            } else {
-                break
-            }
-        }
-        return count
-    }
-
-    private func hasTexture(_ frame: GrayFrame, startRow: Int, endRow: Int) -> Bool {
-        let s = max(0, startRow)
-        let e = min(frame.height, endRow)
-        guard e > s else { return false }
-        for r in s..<e where frame.rowVariance[r] > 18.0 {
-            return true
-        }
-        return false
-    }
-
-    private func refineShiftFullRes(
-        prev: CGImage,
-        curr: CGImage,
-        fullTop: Int,
-        fullBottom: Int,
-        shiftRange: ClosedRange<Int>
-    ) -> (shift: Int, mad: Float)? {
-        let w = prev.width
-        let h = prev.height
-        let bandTop = max(0, fullTop)
-        let bandBottom = min(h, fullBottom)
-        let bandH = bandBottom - bandTop
-        guard w > 0, bandH > 16 else { return nil }
-
-        let sampleW = min(256, max(64, w / 4))
-        guard let prevBand = extractGrayBand(prev, yStart: bandTop, height: bandH, targetWidth: sampleW),
-              let currBand = extractGrayBand(curr, yStart: bandTop, height: bandH, targetWidth: sampleW) else {
-            return nil
+            return anchors
         }
 
-        var bestShift = shiftRange.lowerBound
-        var bestMAD = Float.greatestFiniteMagnitude
-        let rowStep = max(1, bandH / 64)
+        func match(previous: GrayFrame) -> (shift: Int, seam: Int)? {
+            guard height >= 20 else { return nil }
+            let radius = min(7, max(1, height / 32))
+            let anchors = anchors(comparedTo: previous, margin: radius)
+            guard anchors.count >= 3, let first = anchors.first, let last = anchors.last else { return nil }
+            // Limit both sides of the comparison to the moving portion of the frame.
+            let start = max(radius, first.row - radius)
+            let end = min(height - radius, last.row + radius + 1)
 
-        for dy in shiftRange {
-            let overlap = bandH - dy
-            if overlap < 12 { continue }
-            var totalDiff: Float = 0
-            var rowsChecked = 0
-            var r = 0
-            while r < overlap {
-                let pOff = (r + dy) * sampleW
-                let cOff = r * sampleW
-                var rowDiff: Float = 0
-                prevBand.withUnsafeBufferPointer { pb in
-                    currBand.withUnsafeBufferPointer { cb in
-                        guard let pPtr = pb.baseAddress, let cPtr = cb.baseAddress else { return }
-                        var d = [Float](repeating: 0, count: sampleW)
-                        vDSP_vsub(cPtr + cOff, 1, pPtr + pOff, 1, &d, 1, vDSP_Length(sampleW))
-                        vDSP_vabs(d, 1, &d, 1, vDSP_Length(sampleW))
-                        vDSP_sve(d, 1, &rowDiff, vDSP_Length(sampleW))
+            // Include reverse motion in the search so it cannot masquerade as a
+            // shorter forward scroll on a list with regularly spaced rows.
+            let limit = min(height * 3 / 4, end - start - 1)
+            var best: (shift: Int, seam: Int, score: Float) = (0, 0, 0)
+            var runnerUp: Float = 0
+            for shift in -limit...limit where shift != 0 {
+                let overlap = max(start, start - shift)..<min(end, end - shift)
+                var count = 0
+                var support: Float = 0
+                for anchor in anchors where overlap.contains(anchor.row) {
+                    count += 1
+                    let error = difference(at: anchor.row, from: previous, at: anchor.row + shift, radius: 1)
+                    support += max(0, 1 - error / anchor.strength)
+                }
+                guard count >= 3, support > 0.3 * Float(count) else { continue }
+
+                // Identical baselines and separators often match several shifts. Check
+                // a taller neighborhood for the actual glyphs and cut at a verified
+                // match near the middle, well away from sticky headers and footers.
+                let middle = overlap.lowerBound + overlap.count / 2
+                var seam = 0
+                var evidence: Float = 0
+                for anchor in anchors where overlap.contains(anchor.row) {
+                    let error = difference(at: anchor.row, from: previous, at: anchor.row + shift, radius: radius)
+                    let agreement = 1 / (1 + error / 4)
+                    evidence += agreement
+                    if agreement > 0.5 && abs(anchor.row - middle) < abs(seam - middle) {
+                        seam = anchor.row
                     }
                 }
-                totalDiff += rowDiff / Float(sampleW)
-                rowsChecked += 1
-                r += rowStep
+                let score = evidence / Float(count)
+                if score > best.score {
+                    runnerUp = best.score
+                    best = (shift, seam, score)
+                } else {
+                    runnerUp = max(runnerUp, score)
+                }
             }
-            let mad = rowsChecked > 0 ? totalDiff / Float(rowsChecked) : Float.greatestFiniteMagnitude
-            if mad < bestMAD {
-                bestMAD = mad
-                bestShift = dy
-            }
+            // Wait for another frame when the displacement is ambiguous.
+            guard best.shift > 0, best.seam > 0, best.score > 0.5, runnerUp < best.score * 0.8 else { return nil }
+            return (best.shift, best.seam)
         }
-        return (bestShift, bestMAD)
-    }
-
-    private func extractGrayBand(_ image: CGImage, yStart: Int, height: Int, targetWidth: Int) -> [Float]? {
-        guard let crop = image.cropping(to: CGRect(x: 0, y: yStart, width: image.width, height: height)) else {
-            return nil
-        }
-        var bytes = [UInt8](repeating: 0, count: targetWidth * height)
-        let colorSpace = CGColorSpaceCreateDeviceGray()
-        guard let ctx = CGContext(
-            data: &bytes,
-            width: targetWidth,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: targetWidth,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.none.rawValue
-        ) else {
-            return nil
-        }
-        ctx.interpolationQuality = .low
-        ctx.draw(crop, in: CGRect(x: 0, y: 0, width: targetWidth, height: height))
-        var floats = [Float](repeating: 0, count: bytes.count)
-        vDSP_vfltu8(bytes, 1, &floats, 1, vDSP_Length(bytes.count))
-        return floats
     }
 }
 
@@ -560,7 +244,10 @@ final class LongShotController: NSObject {
         pauseStitchLoop(reachedCap: false)
     }
 
-    func start(screenRect: CGRect, initialImage: CGImage, screen: NSScreen, dpiScale: CGFloat) {
+    func start(
+        screenRect: CGRect, initialImage: CGImage, screen: NSScreen, dpiScale: CGFloat,
+        document: AnnotationDocument = AnnotationDocument()
+    ) {
         stopAndCleanup()
 
         self.targetRect = screenRect.integral
@@ -568,11 +255,18 @@ final class LongShotController: NSObject {
         self.targetDisplayID = CaptureGeometry.screenDisplayID(for: screen)
         self.targetScreenFrame = screen.frame
         self.dpiScale = max(1.0, dpiScale)
-        self.stitcher.reset()
-        _ = self.stitcher.ingest(frame: initialImage)
+        if !document.isEmpty {
+            stitcher.renderFirstFrame = { image in
+                AnnotationRenderer().renderCompositeCGImage(baseImage: image, dpiScale: dpiScale, document: document)
+            }
+        }
+        guard stitcher.ingest(frame: initialImage), let preview = stitcher.makeStitchedImage() else {
+            stopAndCleanup()
+            return
+        }
 
         buildBorderOverlay(around: self.targetRect, on: screen)
-        buildControlBar(beside: self.targetRect, on: screen, initialPreview: initialImage)
+        buildControlBar(beside: self.targetRect, on: screen, initialPreview: preview)
         installKeyMonitors()
 
         let excluded = Set([borderPanel?.windowNumber, controlPanel?.windowNumber].compactMap { num -> CGWindowID? in

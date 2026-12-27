@@ -162,7 +162,10 @@ final class PinSurfaceDragTracker {
     }
 
     func beginMouseDown(with event: NSEvent, in view: NSView, onDoubleClick: (() -> Void)?) {
-        view.window?.makeKeyAndOrderFront(nil)
+        guard let window = view.window else { return }
+        // Focus changes can take long enough for the live cursor to move past the press.
+        startMouseScreen = window.convertPoint(toScreen: event.locationInWindow)
+        window.makeKeyAndOrderFront(nil)
         didStartExternalDrag = false
 
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
@@ -174,12 +177,10 @@ final class PinSurfaceDragTracker {
 
         if flags.contains(.command) {
             pendingCommandDownEvent = event
-            startMouseScreen = NSEvent.mouseLocation
             startWindowOrigin = nil
             lastRawOrigin = nil
-        } else if let window = view.window {
+        } else {
             pendingCommandDownEvent = nil
-            startMouseScreen = NSEvent.mouseLocation
             startWindowOrigin = window.frame.origin
             lastRawOrigin = window.frame.origin
         }
@@ -191,10 +192,9 @@ final class PinSurfaceDragTracker {
         resolveSnappedOrigin: ((CGPoint, NSEvent.ModifierFlags) -> CGPoint)?,
         beginCommandDragOut: ((NSView, NSEvent) -> Void)?
     ) {
-        if didStartExternalDrag { return }
-
-        let currentMouse = NSEvent.mouseLocation
-        if let downEvent = pendingCommandDownEvent, let startMouseScreen {
+        guard !didStartExternalDrag, let window = view.window, let startMouseScreen else { return }
+        let currentMouse = window.convertPoint(toScreen: event.locationInWindow)
+        if let downEvent = pendingCommandDownEvent {
             if hypot(currentMouse.x - startMouseScreen.x, currentMouse.y - startMouseScreen.y) >= 3.0 {
                 didStartExternalDrag = true
                 pendingCommandDownEvent = nil
@@ -203,11 +203,7 @@ final class PinSurfaceDragTracker {
             return
         }
 
-        guard let window = view.window,
-              let startMouseScreen,
-              let startWindowOrigin else {
-            return
-        }
+        guard let startWindowOrigin else { return }
 
         let rawOrigin = CGPoint(
             x: startWindowOrigin.x + (currentMouse.x - startMouseScreen.x),
@@ -398,9 +394,21 @@ final class PinRimOverlayView: NSView {
     }
 }
 
+// MARK: - Custom pin buttons
+
+class PinButtonView: NSView {
+    // A pin is shown without becoming key. Handle the first click like an NSButton
+    // so switching from another app or pin doesn't consume the mouse-down.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+}
+
 // MARK: - PinImageDisplayView
 
 final class PinImageDisplayView: NSView {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     var onDoubleClick: (() -> Void)?
     var onRequestContextMenu: ((NSEvent) -> Void)?
     var onClickOCRBlock: ((RecognizedTextBlock) -> Void)?
@@ -591,7 +599,7 @@ final class PinImageDisplayView: NSView {
     }
 }
 
-final class OCRHighlightButton: NSView {
+final class OCRHighlightButton: PinButtonView {
     let block: RecognizedTextBlock
     private let onClick: (RecognizedTextBlock) -> Void
     private var trackingAreaRef: NSTrackingArea?
@@ -657,14 +665,6 @@ final class OCRHighlightButton: NSView {
 
     override func resetCursorRects() {
         addCursorRect(bounds, cursor: .pointingHand)
-    }
-
-    override func isAccessibilityElement() -> Bool {
-        true
-    }
-
-    override func accessibilityRole() -> NSAccessibility.Role? {
-        .button
     }
 
     override func accessibilityLabel() -> String? {
@@ -767,6 +767,8 @@ final class OCRHighlightButton: NSView {
 // MARK: - PinTextCardView
 
 final class PinTextCardView: NSVisualEffectView {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     var onDoubleClick: (() -> Void)?
     var onRequestContextMenu: ((NSEvent) -> Void)?
     var onCopyRequested: (() -> Void)?
@@ -779,7 +781,7 @@ final class PinTextCardView: NSVisualEffectView {
     var onBeginCommandDragOut: ((NSView, NSEvent) -> Void)?
 
     private let backdropTintView = PinTextCardBackdropView()
-    private let headerBar = NSView()
+    private let headerBar = NSLayoutGuide()
     private let headerTitleView: PinTextHeaderTitleView
     private let quickCopyButton = PinQuickCopyPillButton()
     private let scrollView = NSScrollView()
@@ -823,17 +825,17 @@ final class PinTextCardView: NSVisualEffectView {
         backdropTintView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(backdropTintView)
 
-        headerBar.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(headerBar)
+        // Keep the header draggable without putting another hit target over the card.
+        addLayoutGuide(headerBar)
 
         headerTitleView.translatesAutoresizingMaskIntoConstraints = false
-        headerBar.addSubview(headerTitleView)
+        addSubview(headerTitleView)
 
         quickCopyButton.translatesAutoresizingMaskIntoConstraints = false
         quickCopyButton.onTrigger = { [weak self] in
             self?.onCopyRequested?()
         }
-        headerBar.addSubview(quickCopyButton)
+        addSubview(quickCopyButton)
 
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
@@ -1171,7 +1173,7 @@ private final class PinTextHeaderTitleView: NSView {
     }
 }
 
-private final class PinQuickCopyPillButton: NSView {
+private final class PinQuickCopyPillButton: PinButtonView {
     var onTrigger: (() -> Void)?
     private let font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
     private var trackingAreaRef: NSTrackingArea?
@@ -1263,14 +1265,6 @@ private final class PinQuickCopyPillButton: NSView {
 
     func refreshAppearance() {
         needsDisplay = true
-    }
-
-    override func isAccessibilityElement() -> Bool {
-        true
-    }
-
-    override func accessibilityRole() -> NSAccessibility.Role? {
-        .button
     }
 
     override func accessibilityLabel() -> String? {
@@ -1365,6 +1359,8 @@ private final class PinQuickCopyPillButton: NSView {
 }
 
 private final class PinSelectableTextView: NSTextView {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     var onDoubleClick: (() -> Void)?
     var onRequestContextMenu: ((NSEvent) -> Void)?
     var onScroll: ((NSEvent) -> Bool)?
@@ -1375,7 +1371,6 @@ private final class PinSelectableTextView: NSTextView {
     var onBeginCommandDragOut: ((NSEvent) -> Void)?
 
     private var pendingCommandDownEvent: NSEvent?
-    private var commandDownScreenPoint: CGPoint?
     private var didTriggerCommandDrag = false
 
     override func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool {
@@ -1396,11 +1391,9 @@ private final class PinSelectableTextView: NSTextView {
 
         if flags.contains(.command) {
             pendingCommandDownEvent = event
-            commandDownScreenPoint = NSEvent.mouseLocation
             return
         }
         pendingCommandDownEvent = nil
-        commandDownScreenPoint = nil
 
         if event.clickCount == 2 {
             onDoubleClick?()
@@ -1410,14 +1403,14 @@ private final class PinSelectableTextView: NSTextView {
     }
 
     override func mouseDragged(with event: NSEvent) {
-        if let downEvent = pendingCommandDownEvent, let start = commandDownScreenPoint {
-            if !didTriggerCommandDrag {
-                let now = NSEvent.mouseLocation
-                if hypot(now.x - start.x, now.y - start.y) >= 3.0 {
-                    didTriggerCommandDrag = true
-                    pendingCommandDownEvent = nil
-                    onBeginCommandDragOut?(downEvent)
-                }
+        guard !didTriggerCommandDrag else { return }
+        if let downEvent = pendingCommandDownEvent {
+            let start = downEvent.locationInWindow
+            let now = event.locationInWindow
+            if hypot(now.x - start.x, now.y - start.y) >= 3.0 {
+                didTriggerCommandDrag = true
+                pendingCommandDownEvent = nil
+                onBeginCommandDragOut?(downEvent)
             }
             return
         }
@@ -1427,7 +1420,6 @@ private final class PinSelectableTextView: NSTextView {
     override func mouseUp(with event: NSEvent) {
         if pendingCommandDownEvent != nil || didTriggerCommandDrag {
             pendingCommandDownEvent = nil
-            commandDownScreenPoint = nil
             didTriggerCommandDrag = false
             return
         }
@@ -1484,6 +1476,8 @@ private final class PinSelectableTextView: NSTextView {
 // MARK: - PinMiniBadgeView
 
 final class PinMiniBadgeView: NSVisualEffectView {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     var onDoubleClick: (() -> Void)?
     var onExpandRequested: (() -> Void)?
     var onRequestContextMenu: ((NSEvent) -> Void)?
@@ -1857,7 +1851,7 @@ private final class PinMiniSymbolBadgeView: NSView {
     }
 }
 
-private final class PinMiniExpandButton: NSView {
+private final class PinMiniExpandButton: PinButtonView {
     var onClick: (() -> Void)?
     private var trackingAreaRef: NSTrackingArea?
     private var isHovered = false
@@ -1916,14 +1910,6 @@ private final class PinMiniExpandButton: NSView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         needsDisplay = true
-    }
-
-    override func isAccessibilityElement() -> Bool {
-        true
-    }
-
-    override func accessibilityRole() -> NSAccessibility.Role? {
-        .button
     }
 
     override func accessibilityLabel() -> String? {
@@ -2027,7 +2013,7 @@ struct PinActionButtonSpec {
     }
 }
 
-final class PinActionIconButton: NSView {
+final class PinActionIconButton: PinButtonView {
     var onTrigger: (() -> Void)?
     private let symbolName: String
     private let accessibleTitle: String
@@ -2054,14 +2040,6 @@ final class PinActionIconButton: NSView {
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
-    }
-
-    override func isAccessibilityElement() -> Bool {
-        true
-    }
-
-    override func accessibilityRole() -> NSAccessibility.Role? {
-        .button
     }
 
     override func accessibilityLabel() -> String? {

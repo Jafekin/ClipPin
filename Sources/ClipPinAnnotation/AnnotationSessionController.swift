@@ -446,17 +446,21 @@ public final class AnnotationSessionController: NSObject {
         }
     }
 
-    public func renderCompositeCGImage() -> CGImage {
+    public func committedDocument() -> AnnotationDocument {
         if internalCanvasView.isEditingText {
             internalCanvasView.commitTextEditor()
         }
         if internalCanvasView.isDrawingPolyline {
             _ = internalCanvasView.finishPolylineIfNeeded()
         }
+        return document
+    }
+
+    public func renderCompositeCGImage() -> CGImage {
         return annotationRenderer.renderCompositeCGImage(
             baseImage: baseImage,
             dpiScale: dpiScale,
-            document: document
+            document: committedDocument()
         )
     }
 

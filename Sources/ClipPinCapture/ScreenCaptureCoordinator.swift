@@ -831,7 +831,7 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
 
     private func startLongShotForCurrentSelection() {
         guard let info = currentCroppedBaseImage() else { return }
-        let composite = annotationController?.renderCompositeCGImage() ?? info.image
+        let document = annotationController?.committedDocument() ?? AnnotationDocument()
         let targetRect = info.appKitRect
         let targetScreen = info.screen
         let scale = info.scale
@@ -843,9 +843,10 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
         longShotController.onRequestCreatePin = pinCallback
         longShotController.start(
             screenRect: targetRect,
-            initialImage: composite,
+            initialImage: info.image,
             screen: targetScreen,
-            dpiScale: scale
+            dpiScale: scale,
+            document: document
         )
     }
 
