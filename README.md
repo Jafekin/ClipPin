@@ -26,6 +26,16 @@
   剪贴板历史支持搜索图片里的文字。识别在本机完成，历史记录不跨设备同步。
 </p>
 
+<p align="center">
+  <picture>
+    <source media="(max-width: 600px)" srcset="assets/readme/memory-phone.webp">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/memory-dark.webp">
+    <img src="assets/readme/memory-light.webp" width="100%" alt="ClipPin 1.1.0 的「关于」页显示内存占用 189.2 MB。连续运行 56 小时后，PixPin 3.7.4 占用 797 MB，Maccy 2.8.0 占用 950 MB，合计 1,747 MB。">
+  </picture>
+</p>
+
+各应用的运行时长和负载不同。ClipPin 的「设置 → 关于」当时显示内存 **189.2 MB**，本地存储 **48.2 MB**。
+
 ## 截图与标注
 
 按 `⌃⇧A` **截图并编辑**。拖动框选区域，或等窗口高亮后单击截取整个窗口。在选区下方的工具栏里，可以画箭头、加文字、打码或识别图中文字。

@@ -675,7 +675,9 @@ private struct ClipboardStorageSettingsTab: View {
 
                     switchRow(
                         title: "输入时在文字光标旁打开剪贴板",
-                        subtitle: "优先于鼠标位置。需要辅助功能权限，无法定位时沿用原位置设置。",
+                        subtitle: settings.clipboardPanelFollowsCaret && !viewModel.accessibilityGranted
+                            ? "暂时无法定位光标。请在「截图与通用」中为 ClipPin 授予辅助功能权限。"
+                            : "优先于鼠标位置。需要辅助功能权限，无法定位时沿用原位置设置。",
                         isOn: $settings.clipboardPanelFollowsCaret
                     )
 

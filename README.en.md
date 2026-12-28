@@ -27,6 +27,16 @@
   Search the text inside clipboard images. Recognition and history stay on your Mac.
 </p>
 
+<p align="center">
+  <picture>
+    <source media="(max-width: 600px)" srcset="assets/readme/memory-en-phone.webp">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/memory-en-dark.webp">
+    <img src="assets/readme/memory-en-light.webp" width="100%" alt="ClipPin 1.1.0 reported 189.2 MB of memory in its About panel. After 56 hours, PixPin 3.7.4 used 797 MB and Maccy 2.8.0 used 950 MB, totaling 1,747 MB.">
+  </picture>
+</p>
+
+These readings come from different workloads and uptimes. ClipPin’s **Settings → About** panel showed **189.2 MB** of memory in use and **48.2 MB** of local data on disk.
+
 ## Capture and annotate
 
 Press `⌃⇧A` to **capture and edit**. Drag over an area or click a highlighted window. Use the toolbar to draw arrows, add text, mask details or extract words from the image. ClipPin’s interface is in Simplified Chinese.

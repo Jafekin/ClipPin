@@ -26,19 +26,26 @@ struct ClipboardPanelPlacementTests {
         #expect(flipped.minY == edge.y + 12)
     }
 
+    private func resolve(_ field: [String: AnyObject], writable: Bool) -> CGRect? {
+        ClipboardCaret.resolve(in: field, valueIsWritable: writable) { _, _ in
+            var rect = CGRect(x: 80, y: 300, width: 0, height: 21)
+            return AXValueCreate(.cgRect, &rect)
+        }
+    }
+
     @Test func acceptsOnlyAnInsertionPointOutsideOfSecureFields() throws {
         var range = CFRange(location: 0, length: 0)
         let caret = try #require(AXValueCreate(.cfRange, &range))
         var field: [String: AnyObject] = [kAXSelectedTextRangeAttribute: caret]
-        #expect(ClipboardCaret.insertionPoint(in: field, valueIsWritable: true) != nil)
+        #expect(resolve(field, writable: true) != nil)
         field[kAXSubroleAttribute] = kAXSecureTextFieldSubrole as NSString
-        #expect(ClipboardCaret.insertionPoint(in: field, valueIsWritable: true) == nil)
+        #expect(resolve(field, writable: true) == nil)
         field = [kAXSelectedTextRangeAttribute: NSNull()]
-        #expect(ClipboardCaret.insertionPoint(in: field, valueIsWritable: true) == nil)
+        #expect(resolve(field, writable: true) == nil)
         for var invalid in [CFRange(location: -1, length: 0), CFRange(location: 4, length: 2)] {
             let value = try #require(AXValueCreate(.cfRange, &invalid))
             field[kAXSelectedTextRangeAttribute] = value
-            #expect(ClipboardCaret.insertionPoint(in: field, valueIsWritable: true) == nil)
+            #expect(resolve(field, writable: true) == nil)
         }
     }
 
@@ -46,13 +53,13 @@ struct ClipboardPanelPlacementTests {
         var range = CFRange(location: 5, length: 0)
         let caret = try #require(AXValueCreate(.cfRange, &range))
         var field: [String: AnyObject] = [kAXSelectedTextRangeAttribute: caret]
-        #expect(ClipboardCaret.insertionPoint(in: field, valueIsWritable: false) == nil)
+        #expect(resolve(field, writable: false) == nil)
         field["AXEditable"] = NSNumber(value: true)
-        #expect(ClipboardCaret.insertionPoint(in: field, valueIsWritable: false) != nil)
+        #expect(resolve(field, writable: false) != nil)
         field[kAXEnabledAttribute] = NSNumber(value: false)
-        #expect(ClipboardCaret.insertionPoint(in: field, valueIsWritable: true) == nil)
+        #expect(resolve(field, writable: true) == nil)
         field = [kAXSelectedTextRangeAttribute: caret, kAXIsEditableAttribute: NSNumber(value: false)]
-        #expect(ClipboardCaret.insertionPoint(in: field, valueIsWritable: true) == nil)
+        #expect(resolve(field, writable: true) == nil)
     }
 
     @Test func zeroWidthCaretUsesItsDisplayAndThePrimaryScreenOrigin() throws {

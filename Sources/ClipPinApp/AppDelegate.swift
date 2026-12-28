@@ -139,6 +139,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Service Wiring
 
     private func wireCoreServices() {
+        if !isSelfTest {
+            // QQ builds its accessibility tree asynchronously. Prepare it before
+            // the first hotkey, without switching unrelated apps to screen-reader mode.
+            let workspace = NSWorkspace.shared
+            workspace.notificationCenter.publisher(for: NSWorkspace.didActivateApplicationNotification)
+                .map { $0.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication }
+                .prepend(workspace.frontmostApplication)
+                .combineLatest(AppSettings.shared.$clipboardPanelFollowsCaret.removeDuplicates())
+                .compactMap { app, enabled -> pid_t? in
+                    guard enabled, app?.bundleIdentifier == "com.tencent.qq" else { return nil }
+                    return app?.processIdentifier
+                }
+                .receive(on: DispatchQueue.global(qos: .userInitiated))
+                .sink { ClipboardCaret.prepareEditor(in: $0) }
+                .store(in: &cancellables)
+        }
+
         PasteboardService.shared.onItemsChanged = {
             ClipboardPanelController.shared.refreshIfVisible()
         }

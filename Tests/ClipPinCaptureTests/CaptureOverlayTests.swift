@@ -71,6 +71,54 @@ struct CaptureOverlayTests {
         try checkBorder(overlay.selectFullScreen())
     }
 
+    @Test("A live panel refreshes the outline when snapping to a window and on every drag")
+    func liveDragOutline() throws {
+        let coordinator = ScreenCaptureCoordinator.shared
+        let window = WindowSnapshot(
+            windowID: 1, ownerPID: 1, ownerName: "Test", title: "", appIcon: nil,
+            appKitFrame: CGRect(x: 100, y: 100, width: 1000, height: 600)
+        )
+        coordinator.startCaptureForTesting(snapshots: [try makeOverlay().snapshot], windows: [window])
+        defer { coordinator.cancelCapture() }
+        let panel = try #require(coordinator.activeOverlayPanelForTesting)
+        let overlay = panel.overlayView
+        let chrome = try #require(overlay.subviews.first { $0.frame == overlay.bounds }?.layer)
+
+        func mouse(_ type: NSEvent.EventType, _ point: CGPoint) throws {
+            let event = try #require(NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ))
+            panel.sendEvent(event)
+        }
+        // cacheDisplay forces a redraw, masking stale layers. Check each live
+        // invalidation after AppKit has committed the previous frame.
+        func commitFrame() {
+            panel.displayIfNeeded()
+            CATransaction.flush()
+            #expect(!chrome.needsDisplay())
+        }
+
+        overlay.seedHover(atLocalPoint: .zero)
+        commitFrame()
+        let start = CGPoint(x: 200, y: 600)
+        try mouse(.mouseMoved, start)
+        #expect(overlay.hoverLocalRect == window.appKitFrame)
+        #expect(chrome.needsDisplay())
+        commitFrame()
+        try mouse(.leftMouseDown, start)
+        for x in [900, 1000] {
+            try mouse(.leftMouseDragged, CGPoint(x: x, y: 200))
+            #expect(overlay.phase == .draggingNew)
+            #expect(overlay.selectionLocalRect?.maxX == CGFloat(x))
+            #expect(chrome.needsDisplay())
+            commitFrame()
+        }
+        try mouse(.leftMouseUp, CGPoint(x: 1000, y: 200))
+        #expect(overlay.phase == .editing)
+        #expect(chrome.needsDisplay())
+    }
+
     @Test("Toolbar controls receive clicks below, above and inside a selection")
     func annotationToolbarHits() throws {
         let overlay = try makeOverlay()

@@ -111,8 +111,12 @@ final class CaptureOverlayView: NSView {
     private var trackingArea: NSTrackingArea?
 
     override var needsDisplay: Bool {
-        didSet {
-            if needsDisplay {
+        get { super.needsDisplay }
+        set {
+            super.needsDisplay = newValue
+            // In a live panel AppKit can mark the layer dirty while the view's
+            // getter still returns false. Forward the request, not the getter.
+            if newValue {
                 chromeView.needsDisplay = true
             }
         }
