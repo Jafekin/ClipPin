@@ -786,6 +786,7 @@ final class PinTextCardView: NSVisualEffectView {
     private let quickCopyButton = PinQuickCopyPillButton()
     private let scrollView = NSScrollView()
     private let textView = PinSelectableTextView()
+    private var savedScrollOrigin: NSPoint = .zero
     private let dragTracker = PinSurfaceDragTracker()
     private let rawText: String
     private let isCodeSnippet: Bool
@@ -802,6 +803,19 @@ final class PinTextCardView: NSVisualEffectView {
     var hasScrollableOverflow: Bool {
         guard let docView = scrollView.documentView else { return false }
         return docView.frame.height > scrollView.contentView.bounds.height + 2.0
+    }
+
+    func prepareForCollapse() {
+        savedScrollOrigin = scrollView.contentView.bounds.origin
+        // Hold the expanded size at the top left so the text never reflows to the badge width.
+        autoresizingMask = [.maxXMargin, .minYMargin]
+    }
+
+    func finishExpansion() {
+        autoresizingMask = [.width, .height]
+        // AppKit can scroll the text view while only part of the card is visible.
+        layoutSubtreeIfNeeded()
+        textView.scroll(savedScrollOrigin)
     }
 
     init(text: String, zoomScale: CGFloat) {

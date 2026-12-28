@@ -865,6 +865,7 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
             expandedFrame = panel.frame
             isCollapsed = true
 
+            textCardView?.prepareForCollapse()
             actionStripView?.setVisible(false)
             hudView.isHidden = true
 
@@ -964,8 +965,7 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
 
             imageView?.isHidden = false
             if let textCardView, textCardView.superview == nil {
-                textCardView.frame = CGRect(origin: .zero, size: targetFrame.size)
-                textCardView.autoresizingMask = [.width, .height]
+                textCardView.setFrameOrigin(CGPoint(x: 0, y: rootView.bounds.maxY - textCardView.frame.height))
                 rootView.addSubview(textCardView, positioned: .below, relativeTo: miniBadgeView ?? rimOverlayView)
             }
             textCardView?.isHidden = false
@@ -986,6 +986,7 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
                     guard let self else { return }
                     self.miniBadgeView?.removeFromSuperview()
                     self.miniBadgeView = nil
+                    self.textCardView?.finishExpansion()
                     self.isAnimatingCollapse = false
                     self.panel.invalidateShadow()
                     self.refreshActionStripVisibility()
@@ -994,6 +995,7 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
                 miniBadgeView?.removeFromSuperview()
                 miniBadgeView = nil
                 panel.setFrame(targetFrame, display: true)
+                textCardView?.finishExpansion()
                 panel.invalidateShadow()
                 refreshActionStripVisibility()
             }
