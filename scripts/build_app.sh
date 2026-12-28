@@ -16,6 +16,21 @@ SCRATCH_PATH="${1:-${CLIPPIN_SCRATCH_PATH:-/tmp/clippin-build-release}}"
 DIST_DIR="$REPO_ROOT/dist"
 APP_DIR="$DIST_DIR/ClipPin.app"
 INSTALL_DIR="$HOME/Applications/ClipPin.app"
+# Pin the certificate, not its display name. Self-signed identities are
+# intentionally absent from "security find-identity -v" (trusted only).
+RELEASE_IDENTITY="97BFB95972D68EA9CD3C9973F010001C75CDDB16"
+IDENTITY="$RELEASE_IDENTITY"
+SIGN_ARGS=()
+if [[ -n "${CLIPPIN_SIGNING_KEYCHAIN:-}" ]]; then
+    SIGN_ARGS=(--keychain "$CLIPPIN_SIGNING_KEYCHAIN")
+elif ! security find-identity -p codesigning | grep -F "$IDENTITY" >/dev/null; then
+    if [[ "${CLIPPIN_REQUIRE_RELEASE_SIGNING:-0}" == 1 ]]; then
+        echo "ClipPin release signing certificate is missing." >&2
+        exit 1
+    fi
+    echo "==> No release identity. Using ad-hoc signing for a local build."
+    IDENTITY=-
+fi
 
 build_binary() {
     local scratch="$1"
@@ -41,8 +56,10 @@ if [[ "$ARCHIVE" == true ]]; then
     BIN_PATH="$SCRATCH_PATH/ClipPin-universal"
     xcrun lipo -create "$ARM_BIN" "$INTEL_BIN" -output "$BIN_PATH"
     verify_universal "$BIN_PATH"
+    SPARKLE_DIR="$SCRATCH_PATH/arm64/artifacts/sparkle/Sparkle"
 else
     BIN_PATH="$(build_binary "$SCRATCH_PATH")"
+    SPARKLE_DIR="$SCRATCH_PATH/artifacts/sparkle/Sparkle"
 fi
 
 echo "==> Assembling $APP_DIR"
@@ -52,6 +69,11 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources/zh-Hans.lproj" "
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/ClipPin"
 chmod +x "$APP_DIR/Contents/MacOS/ClipPin"
 cp "$REPO_ROOT/LICENSE" "$APP_DIR/Contents/Resources/LICENSE"
+cp "$SPARKLE_DIR/LICENSE" "$APP_DIR/Contents/Resources/Sparkle-LICENSE"
+FRAMEWORK="$APP_DIR/Contents/Frameworks/Sparkle.framework"
+mkdir -p "$APP_DIR/Contents/Frameworks"
+ditto "$SPARKLE_DIR/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework" "$FRAMEWORK"
+verify_universal "$FRAMEWORK/Sparkle"
 
 cat > "$APP_DIR/Contents/Resources/zh-Hans.lproj/InfoPlist.strings" <<'STRINGS'
 "CFBundleDisplayName" = "ClipPin";
@@ -98,6 +120,22 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
     <string>14.0</string>
     <key>LSUIElement</key>
     <true/>
+    <key>SUFeedURL</key>
+    <string>https://github.com/Jafekin/ClipPin/releases/latest/download/appcast.xml</string>
+    <key>SUPublicEDKey</key>
+    <string>+xDIFqcfKSQYjuHJahi7M68RflgcbD/sU92zhCnJFKE=</string>
+    <key>SUEnableAutomaticChecks</key>
+    <true/>
+    <key>SUAutomaticallyUpdate</key>
+    <true/>
+    <key>SUScheduledCheckInterval</key>
+    <integer>21600</integer>
+    <key>SURequireSignedFeed</key>
+    <true/>
+    <key>SUVerifyUpdateBeforeExtraction</key>
+    <true/>
+    <key>SUAllowsPackageUpdates</key>
+    <false/>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSHumanReadableCopyright</key>
@@ -112,12 +150,26 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-echo "==> Ad-hoc signing $APP_DIR"
-codesign --force --deep --sign - "$APP_DIR"
+echo "==> Signing $APP_DIR"
+sign() {
+    codesign --force --sign "$IDENTITY" --timestamp=none ${SIGN_ARGS[@]+"${SIGN_ARGS[@]}"} "$@"
+}
+if [[ "$IDENTITY" != - ]]; then
+    SPARKLE="$FRAMEWORK/Versions/B"
+    sign -o runtime "$SPARKLE/XPCServices/Installer.xpc"
+    sign -o runtime --preserve-metadata=entitlements "$SPARKLE/XPCServices/Downloader.xpc"
+    sign -o runtime "$SPARKLE/Autoupdate"
+    sign -o runtime "$SPARKLE/Updater.app"
+    sign "$FRAMEWORK"
+fi
+sign "$APP_DIR"
 
 echo "==> Validating plist & signature"
 plutil -lint "$APP_DIR/Contents/Info.plist"
 codesign --verify --deep --strict "$APP_DIR"
+if [[ "$IDENTITY" != - ]]; then
+    codesign --verify --strict --all-architectures -R="identifier \"com.jafekin.ClipPin\" and certificate leaf = H\"$RELEASE_IDENTITY\"" "$APP_DIR"
+fi
 
 if [[ "$ARCHIVE" == true ]]; then
     cd "$DIST_DIR"

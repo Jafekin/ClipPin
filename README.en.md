@@ -88,11 +88,17 @@ ClipPin runs on macOS 14 or later. The same download works on Apple silicon and 
 1. Go to [Releases](https://github.com/Jafekin/ClipPin/releases) and download the file ending in `macOS-universal.zip`.
 2. Quit any running copy. Unzip the archive, drag `ClipPin.app` to Applications and open it.
 
-The download uses an ad hoc signature and has no Apple notarization. macOS may block it from opening. You can also [build from source](docs/development.en.md#build-from-source).
+Starting with 1.2.0, releases use a consistent self-signed ClipPin certificate and have no Apple notarization. macOS may block it from opening. You can also [build from source](docs/development.en.md#build-from-source).
 
 Once the paper clip appears in the menu bar, copy two snippets. Press `⇧⌘C`, select the first and press `↩`. With Accessibility permission, ClipPin pastes it into the previous app. Otherwise, press `⌘V` to paste it yourself.
 
-Screen capture requires Screen Recording permission. Open **设置 → 截图与通用 → 系统权限** and click **系统设置…**. After a local rebuild, macOS may ask you to grant access again and reopen ClipPin.
+Screen capture requires Screen Recording permission. Open **设置 → 截图与通用 → 系统权限** and click **系统设置…**. When you switch from an ad hoc build or change signing identities, macOS may ask you to grant Screen Recording and Accessibility again and reopen ClipPin.
+
+### Automatic updates
+
+If you use 1.1.0 or earlier, install 1.2.0 or later manually once. ClipPin then checks the [latest stable GitHub release](https://github.com/Jafekin/ClipPin/releases/latest) every six hours and downloads and verifies updates automatically. Once you finish capturing, close all pins (including hidden pins) and close ClipPin windows, ClipPin restarts after about 30 seconds of computer inactivity. You can also quit normally once an update is ready. The next launch uses the new version.
+
+Choose **检查更新…** in the menu bar to check now. Under **设置 → 关于**, select **仅自动检查** for notifications only or **手动检查** for manual checks. Update requests do not include your clipboard, screenshots or pins.
 
 ## Settings
 

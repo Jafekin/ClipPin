@@ -9,6 +9,9 @@ let package = Package(
     products: [
         .executable(name: "ClipPin", targets: ["ClipPinApp"])
     ],
+    dependencies: [
+        .package(url: "https://github.com/sparkle-project/Sparkle.git", exact: "2.11.1")
+    ],
     targets: [
         .target(
             name: "ClipPinCore",
@@ -40,8 +43,16 @@ let package = Package(
                 "ClipPinAnnotation",
                 "ClipPinClipboard",
                 "ClipPinCapture",
-                "ClipPinPinning"
+                "ClipPinPinning",
+                .product(name: "Sparkle", package: "Sparkle")
+            ],
+            linkerSettings: [
+                .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])
             ]
+        ),
+        .testTarget(
+            name: "ClipPinAppTests",
+            dependencies: ["ClipPinApp"]
         ),
         .testTarget(
             name: "ClipPinCoreTests",

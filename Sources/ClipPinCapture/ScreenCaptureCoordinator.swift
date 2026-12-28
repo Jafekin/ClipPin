@@ -10,6 +10,7 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
     public var onRequestCreatePin: ((CapturedPinPayload) -> Void)?
 
     public private(set) var isCapturing: Bool = false
+    public var hasActiveSession: Bool { isCapturing || longShotController.isActive }
 
     private var mode: CaptureMode = .edit
     private var panels: [CaptureOverlayPanel] = []

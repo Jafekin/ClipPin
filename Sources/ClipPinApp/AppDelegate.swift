@@ -69,6 +69,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         if isSelfTest {
             startSelfTestMode()
+        } else {
+            AppUpdater.shared.start()
         }
     }
 
@@ -383,10 +385,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Dynamic NSMenu with Crisp 13.5pt SF Symbols
 
     func menuWillOpen(_ menu: NSMenu) {
+        AppUpdater.shared.setMenuOpen(true)
         rebuildStatusMenu()
     }
 
-    private func rebuildStatusMenu() {
+    func menuDidClose(_ menu: NSMenu) {
+        AppUpdater.shared.setMenuOpen(false)
+    }
+
+    @MainActor private func rebuildStatusMenu() {
         statusMenu.removeAllItems()
 
         let settings = AppSettings.shared
@@ -527,6 +534,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             action: #selector(handleOpenAboutMenu)
         )
         statusMenu.addItem(aboutItem)
+
+        let updater = AppUpdater.shared
+        if updater.isAvailable {
+            statusMenu.addItem(makeSimpleItem(
+                title: updater.menuTitle,
+                symbol: "arrow.triangle.2.circlepath",
+                action: #selector(handleCheckForUpdates),
+                enabled: updater.canCheck
+            ))
+        }
 
         statusMenu.addItem(.separator())
 
@@ -784,6 +801,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func handleOpenAboutMenu() {
         openSettings(tab: .about)
+    }
+
+    @MainActor @objc private func handleCheckForUpdates() {
+        AppUpdater.shared.checkForUpdates()
     }
 
     private func ensureSettingsController() -> SettingsWindowController {

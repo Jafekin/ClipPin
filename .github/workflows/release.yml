@@ -27,12 +27,43 @@ jobs:
       - name: Run the test suite
         run: swift test
 
+      - name: Import the release identity into a temporary keychain
+        env:
+          CERTIFICATE: ${{ secrets.CLIPPIN_CERTIFICATE_BASE64 }}
+          PASSWORD: ${{ secrets.CLIPPIN_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          p12="$RUNNER_TEMP/ClipPin.p12"
+          trap 'rm -f "$p12"' EXIT
+          printf '%s' "${CERTIFICATE:?Missing signing certificate}" | base64 -D > "$p12"
+          keychain="$RUNNER_TEMP/ClipPin.keychain-db"
+          keychain_password="$(openssl rand -hex 32)"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$p12" -k "$keychain" -P "${PASSWORD:?Missing certificate password}" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null
+
       - name: Build and verify the universal app
         env:
           CLIPPIN_SCRATCH_PATH: ${{ runner.temp }}/clippin-release
+          CLIPPIN_SIGNING_KEYCHAIN: ${{ runner.temp }}/ClipPin.keychain-db
         run: bash scripts/build_app.sh --archive
 
-      - name: Publish the tested commit and both assets
+      - name: Remove the temporary keychain
+        if: always()
+        run: |
+          keychain="$RUNNER_TEMP/ClipPin.keychain-db"
+          if [[ -f "$keychain" ]]; then security delete-keychain "$keychain"; fi
+
+      - name: Sign and verify the Sparkle update
+        env:
+          CLIPPIN_SPARKLE_KEY: ${{ secrets.CLIPPIN_SPARKLE_KEY }}
+        run: |
+          : "${CLIPPIN_SPARKLE_KEY:?Missing Sparkle signing key}"
+          bash scripts/make_appcast.sh
+
+      - name: Publish the tested commit, archive, checksum and signed feed
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -59,12 +90,12 @@ jobs:
 
           下载 **$archive**，解压后将 ClipPin.app 放进「应用程序」。首次截图需要屏幕录制权限。
 
-          此版本使用临时签名，未经 Apple 公证。The app is ad hoc signed and is not notarized by Apple.
+          此版本使用 ClipPin 自签名证书，未经 Apple 公证。The app is self-signed and is not notarized by Apple.
 
           [安装与用法](https://github.com/$GITHUB_REPOSITORY/blob/$tag/README.md) · [English](https://github.com/$GITHUB_REPOSITORY/blob/$tag/README.en.md)"
           if [[ -f "docs/releases/$tag.md" ]]; then
             notes+=$'\n\n'"$(cat "docs/releases/$tag.md")"
           fi
-          gh release create "$tag" "dist/$archive" "dist/$archive.sha256" \
+          gh release create "$tag" "dist/$archive" "dist/$archive.sha256" dist/appcast.xml \
             --target "$GITHUB_SHA" --title "ClipPin $version" --generate-notes --notes "$notes"
           gh release view "$tag" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"

@@ -12,7 +12,7 @@ cd ClipPin
 bash scripts/build_app.sh && open ~/Applications/ClipPin.app
 ```
 
-[构建脚本](../scripts/build_app.sh) 生成 `dist/ClipPin.app`，用本地临时签名签署并校验，然后替换 `~/Applications/ClipPin.app`。默认构建目录是 `/tmp/clippin-build-release`，可用 `CLIPPIN_SCRATCH_PATH` 指定其他位置。
+[构建脚本](../scripts/build_app.sh) 生成 `dist/ClipPin.app`，优先使用钥匙串中匹配发布证书指纹的身份签名，找不到时使用临时签名并校验，然后替换 `~/Applications/ClipPin.app`。默认构建目录是 `/tmp/clippin-build-release`，可用 `CLIPPIN_SCRATCH_PATH` 指定其他位置。
 
 [图标生成器](../scripts/generate_icon.swift) 与应用共用[回形针图形和三套配色](../Sources/ClipPinCore/AppIconStyle.swift)。本地打包时读取上次选择，首次安装默认瓷白蓝。运行时切换配色只更新应用内图标及可选的彩色菜单栏图标，不改写已签名的应用包。
 
@@ -25,7 +25,7 @@ bash scripts/build_app.sh && open ~/Applications/ClipPin.app
 .build/debug/ClipPin --snapshot-suite /tmp/clippin-shots
 ```
 
-第一条命令用示例内容打开剪贴板、设置和贴图。退出预览后再运行第二条，可在指定目录获得深浅色 PNG，进程会在导出后退出。两种模式均不监听剪贴板或注册全局快捷键。
+第一条命令用示例内容打开剪贴板、设置和贴图。退出预览后再运行第二条，可在指定目录获得深浅色 PNG，进程会在导出后退出。两种模式均不监听剪贴板或注册全局快捷键。预览、快照、自检和裸 SwiftPM 可执行文件均不启动更新器。
 
 预览仍会初始化存储目录。生成文档配图时，可以为调试进程指定临时主目录，避免读取日常使用的历史库。
 
@@ -40,7 +40,13 @@ HOME="$work" CFFIXED_USER_HOME="$work" .build/debug/ClipPin --snapshot-suite "$w
 
 发布时将根目录的 [VERSION](../VERSION) 改为新的三段式版本号，例如 `1.0.1`，随代码一起推送到 `master`。如需补充更新说明，可一并提交 `docs/releases/v1.0.1.md`。无需手动打标签。普通提交不会触发发布。
 
-[Publish ClipPin](../.github/workflows/release.yml) 会运行测试，分别编译 arm64 和 x86_64，再合并、签名、解压校验。全部通过后，工作流会创建指向该提交的 `v1.0.1` 标签和 [GitHub Release](https://github.com/Jafekin/ClipPin/releases)，并附上通用版 ZIP 和 SHA-256 校验文件。若发布中断，可在 Actions 中选择该工作流，在 `master` 上手动运行。已发布的标签不会移到其他提交。
+[Publish ClipPin](../.github/workflows/release.yml) 会运行测试，分别编译 arm64 和 x86_64，再合并、签名、解压校验。全部通过后，工作流会创建指向该提交的 `v1.0.1` 标签和 [GitHub Release](https://github.com/Jafekin/ClipPin/releases)，并附上通用版 ZIP、SHA-256 校验文件和已签名的 `appcast.xml`。若发布中断，可在 Actions 中选择该工作流，在 `master` 上手动运行。已发布的标签不会移到其他提交。
+
+### 更新签名
+
+- 发布工作流从 Actions Secrets 的 `CLIPPIN_CERTIFICATE_BASE64` 和 `CLIPPIN_CERTIFICATE_PASSWORD` 将加密的 PKCS#12 身份导入临时钥匙串。构建脚本按证书指纹签名并核对应用身份。正式发布缺少证书时会失败。保持证书与应用标识一致有助于 macOS 识别后续版本，系统仍可要求重新授权。
+- [生成更新清单](../scripts/make_appcast.sh)使用 Sparkle 和独立的 `CLIPPIN_SPARKLE_KEY`，为更新包和清单签名并复验。客户端从 GitHub 最新正式版获取清单，按版本标签下载对应 ZIP，解压前验签。保管好两套私钥，发布时沿用原密钥。更换更新公钥前需规划兼容旧客户端的迁移。
+- 本机发布演练先运行 `swift test`，再运行 `CLIPPIN_REQUIRE_RELEASE_SIGNING=1 bash scripts/build_app.sh --archive` 和 `bash scripts/make_appcast.sh`。后者默认从钥匙串的 `com.jafekin.ClipPin` 账户读取 Sparkle 私钥。分支项目应先替换证书指纹、更新公钥、清单和下载地址。
 
 本地运行 `bash scripts/build_app.sh --archive` 可以在 `dist/` 里生成同格式的发布包，不会安装应用。验证下载时，将 ZIP 和同名的 `.sha256` 文件放在同一目录，在该目录运行以下命令。
 

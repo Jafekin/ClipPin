@@ -1250,6 +1250,19 @@ private struct GeneralCaptureSettingsTab: View {
 private struct AboutSettingsTab: View {
     @ObservedObject var viewModel: SettingsViewModel
     @ObservedObject var settings: AppSettings
+    @ObservedObject private var updater = AppUpdater.shared
+
+    private var updateDetail: String {
+        if let version = updater.readyVersion {
+            return "v\(version) 已下载。请结束截图并关闭贴图，空闲时或退出后安装。"
+        }
+        if !updater.isAvailable && !viewModel.isDemoPreview { return "请使用打包的 ClipPin.app 检查更新。" }
+        switch updater.mode {
+        case .automatic: return "每 6 小时检查 GitHub。没有贴图和截图任务时，空闲后自动重启。"
+        case .notify: return "每 6 小时检查 GitHub，有新版本时提醒。"
+        case .manual: return "只在点击「检查更新」时连接 GitHub。"
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -1270,6 +1283,29 @@ private struct AboutSettingsTab: View {
                         .foregroundStyle(.secondary)
                 }
             }
+
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("软件更新")
+                    Text(updateDetail)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Picker("更新方式", selection: Binding(get: { updater.mode }, set: updater.setMode)) {
+                    ForEach(AppUpdater.Mode.allCases, id: \.self) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 134)
+                .disabled(!updater.isAvailable)
+                Button("检查更新…") { updater.checkForUpdates() }
+                    .disabled(!updater.canCheck)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .modifier(InsetGroupedCardModifier())
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
