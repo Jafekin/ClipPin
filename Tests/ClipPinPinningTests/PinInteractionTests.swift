@@ -1,4 +1,6 @@
 import AppKit
+import Carbon.HIToolbox
+import ClipPinCore
 import Testing
 @testable import ClipPinAnnotation
 @testable import ClipPinPinning
@@ -58,9 +60,15 @@ struct PinInteractionTests {
         }
     }
 
-    @Test("Command-drag on a background pin exports once without moving the window")
-    func commandDragOut() throws {
+    @Test("Default and customized drag modifiers export a background pin once without moving it",
+          arguments: [NSEvent.ModifierFlags.command, .option])
+    func dragOut(flags: NSEvent.ModifierFlags) throws {
         _ = NSApplication.shared
+        let suite = "ClipPinDragTest.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(userDefaults: defaults)
+        if flags != .command { settings.setLocalShortcut(.modifiersOnly(flags), for: .pinDragExport) }
         let image = PinImageDisplayView(frame: .zero)
         let text = PinTextCardView(text: "Selectable text", zoomScale: 1)
         var exports = 0
@@ -71,6 +79,7 @@ struct PinInteractionTests {
                 contentRect: CGRect(x: 100, y: 100, width: 320, height: 160),
                 styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false
             )
+            panel.shortcutSettings = settings
             panel.contentView = view
             panel.alphaValue = 0
             panel.orderFrontRegardless()
@@ -81,15 +90,90 @@ struct PinInteractionTests {
             try #require(!panel.isKeyWindow)
             let initial = panel.frame
             let before = exports
-            try send(.leftMouseDown, in: panel, at: start, flags: .command)
+            try send(.leftMouseDown, in: panel, at: start, flags: flags)
             for dx in [1.0, 8.0, 16.0] {
                 let point = CGPoint(x: start.x + dx, y: start.y)
-                try send(.leftMouseDragged, in: panel, at: point, flags: .command)
+                try send(.leftMouseDragged, in: panel, at: point, flags: flags)
                 #expect(exports == before + (dx < 3 ? 0 : 1))
                 #expect(panel.frame == initial)
             }
-            try send(.leftMouseUp, in: panel, at: start, flags: .command)
+            try send(.leftMouseUp, in: panel, at: start, flags: flags)
+            if view === image, flags != .command {
+                try send(.leftMouseDown, in: panel, at: start, flags: .command)
+                try send(.leftMouseDragged, in: panel, at: CGPoint(x: start.x + 10, y: start.y), flags: .command)
+                try send(.leftMouseUp, in: panel, at: start, flags: .command)
+                #expect(exports == before + 1)
+                #expect(panel.frame.minX == initial.minX + 10)
+            }
         }
+    }
+
+    @Test("An existing pin follows edited shortcuts in its keyboard handler, menu and tooltip")
+    func customShortcuts() throws {
+        _ = NSApplication.shared
+        let suite = "ClipPinKeyTest.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(userDefaults: defaults)
+        let image = try #require(CGContext(
+            data: nil, width: 320, height: 160, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )?.makeImage())
+        let pin = PinPanelController(
+            payload: .image(baseImage: image, dpiScale: 1, document: AnnotationDocument(), storedImageRelPath: nil),
+            initialFrame: CGRect(x: 100, y: 100, width: 480, height: 240), initialZoom: 1.5, initialOpacity: 1,
+            onClose: { _, _ in }, onStateChanged: {}, onToggleAllVisibility: {}
+        )
+        pin.panel.shortcutSettings = settings
+        defer { pin.hideTemporarily() }
+        func keyEvent(_ combo: KeyCombo) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: combo.nsEventModifierFlags, timestamp: 0,
+                windowNumber: pin.panel.windowNumber, context: nil, characters: combo.menuKeyEquivalent,
+                charactersIgnoringModifiers: combo.menuKeyEquivalent, isARepeat: false, keyCode: UInt16(combo.keyCode)
+            ))
+        }
+        func press(_ combo: KeyCombo) throws -> Bool {
+            pin.panel.performKeyEquivalent(with: try keyEvent(combo))
+        }
+        let original = KeyCombo(keyCode: UInt32(kVK_ANSI_O), carbonModifiers: UInt32(optionKey))
+        let rotate = KeyCombo(keyCode: UInt32(kVK_ANSI_K), carbonModifiers: UInt32(controlKey))
+        let annotate = KeyCombo(keyCode: UInt32(kVK_ANSI_J), carbonModifiers: UInt32(optionKey))
+        settings.setLocalShortcut(original, for: .pinOriginalSize)
+        settings.setLocalShortcut(rotate, for: .pinRotate)
+        settings.setLocalShortcut(annotate, for: .pinAnnotate)
+        let menu = pin.buildContextMenu()
+        let zoom = try #require(menu.items.first { $0.title.hasPrefix("缩放") }?.submenu)
+        #expect(zoom.item(withTitle: "100%")?.keyEquivalent == "o")
+        #expect(zoom.item(withTitle: "100%")?.keyEquivalentModifierMask == .option)
+        #expect(menu.item(withTitle: "顺时针旋转 90°")?.keyEquivalent == "k")
+        #expect(menu.item(withTitle: "顺时针旋转 90°")?.keyEquivalentModifierMask == .control)
+        #expect(menu.item(withTitle: "二次标注")?.keyEquivalent == "j")
+        pin.setShowcaseHoverAndAnnotating(hovered: true, activeAnnotatingAppearance: false)
+        let root = try #require(pin.panel.contentView)
+        let button = try #require(firstView(in: root) { $0.toolTip == "二次标注 (⌥J)" })
+        for action in [LocalShortcutAction.pinOriginalSize, .pinRotate, .pinAnnotate] {
+            #expect(try !press(action.defaultCombo))
+        }
+        #expect(pin.zoomScale == 1.5)
+        #expect(try press(original))
+        #expect(pin.zoomScale == 1)
+        #expect(try press(rotate))
+        #expect(pin.currentBaseImageForTesting?.width == 160)
+        #expect(try press(KeyCombo(keyCode: UInt32(kVK_ANSI_R), carbonModifiers: UInt32(shiftKey | cmdKey))))
+        #expect(pin.currentBaseImageForTesting?.width == 320)
+        #expect(try press(annotate))
+        #expect(pin.isAnnotating)
+        // Exercise ordinary key dispatch with the annotation canvas as first responder.
+        let plain = KeyCombo(keyCode: UInt32(kVK_ANSI_J), carbonModifiers: 0)
+        settings.setLocalShortcut(plain, for: .pinAnnotate)
+        pin.panel.sendEvent(try keyEvent(plain))
+        #expect(!pin.isAnnotating)
+        settings.setLocalShortcut(.disabled(), for: .pinAnnotate)
+        #expect(try !press(plain))
+        #expect(pin.buildContextMenu().item(withTitle: "二次标注")?.keyEquivalent == "")
+        pin.setShowcaseHoverAndAnnotating(hovered: true, activeAnnotatingAppearance: false)
+        #expect(button.toolTip == "二次标注")
     }
 
     @Test("A single click on a non-key pin invokes its button exactly once")

@@ -15,6 +15,8 @@ public final class AppSettings: ObservableObject {
         static let autoSaveDirectoryPath = "ClipPin.autoSaveDirectoryPath"
         static let clipboardPreviewExpanded = "ClipPin.clipboardPreviewExpanded"
         static let clipboardOpensAtMouse = "ClipPin.clipboardOpensAtMouse"
+        static let clipboardPanelFollowsCaret = "ClipPin.clipboardPanelFollowsCaret"
+        static let localShortcuts = "ClipPin.localShortcuts"
         static let colorFormatIsRGB = "ClipPin.colorFormatIsRGB"
         static let colorMenuBarIcon = "ClipPin.colorMenuBarIcon"
         static func hotkey(_ action: HotkeyAction) -> String {
@@ -32,6 +34,7 @@ public final class AppSettings: ObservableObject {
 
     private let userDefaults: UserDefaults
     private var hotkeysCache: [HotkeyAction: KeyCombo]
+    @Published private var localShortcuts: [String: KeyCombo]
 
     @Published public var maxHistoryItems: Int {
         didSet {
@@ -76,6 +79,10 @@ public final class AppSettings: ObservableObject {
         didSet { userDefaults.set(clipboardOpensAtMouse, forKey: Keys.clipboardOpensAtMouse) }
     }
 
+    @Published public var clipboardPanelFollowsCaret: Bool {
+        didSet { userDefaults.set(clipboardPanelFollowsCaret, forKey: Keys.clipboardPanelFollowsCaret) }
+    }
+
     @Published public var colorFormatIsRGB: Bool {
         didSet { userDefaults.set(colorFormatIsRGB, forKey: Keys.colorFormatIsRGB) }
     }
@@ -102,12 +109,16 @@ public final class AppSettings: ObservableObject {
         self.autoSaveDirectoryPath = userDefaults.string(forKey: Keys.autoSaveDirectoryPath) ?? "~/Pictures/截图"
         self.clipboardPreviewExpanded = (userDefaults.object(forKey: Keys.clipboardPreviewExpanded) as? Bool) ?? false
         self.clipboardOpensAtMouse = userDefaults.bool(forKey: Keys.clipboardOpensAtMouse)
+        self.clipboardPanelFollowsCaret = userDefaults.bool(forKey: Keys.clipboardPanelFollowsCaret)
         self.colorFormatIsRGB = (userDefaults.object(forKey: Keys.colorFormatIsRGB) as? Bool) ?? false
         self.appIconStyle = AppIconStyle.preferred(in: userDefaults)
         self.colorMenuBarIcon = userDefaults.bool(forKey: Keys.colorMenuBarIcon)
 
         var loadedHotkeys: [HotkeyAction: KeyCombo] = [:]
         let decoder = JSONDecoder()
+        self.localShortcuts = userDefaults.data(forKey: Keys.localShortcuts).flatMap {
+            try? decoder.decode([String: KeyCombo].self, from: $0)
+        } ?? [:]
         for action in HotkeyAction.allCases {
             if let data = userDefaults.data(forKey: Keys.hotkey(action)),
                let combo = try? decoder.decode(KeyCombo.self, from: data) {
@@ -146,5 +157,32 @@ public final class AppSettings: ObservableObject {
             userDefaults.set(data, forKey: Keys.hotkey(action))
         }
         objectWillChange.send()
+    }
+
+    public func localShortcut(for action: LocalShortcutAction) -> KeyCombo {
+        localShortcuts[action.rawValue] ?? action.defaultCombo
+    }
+
+    public func localShortcutError(_ combo: KeyCombo, for action: LocalShortcutAction) -> String? {
+        if combo.isDisabled { return nil }
+        if let error = action.validationError(for: combo) { return error }
+        if let global = HotkeyAction.allCases.first(where: { hotkey(for: $0).hasSameKeys(as: combo) }) {
+            return "与全局快捷键「\(global.localizedTitle)」冲突。"
+        }
+        if let other = LocalShortcutAction.allCases.first(where: {
+            $0 != action && action.overlaps($0) && localShortcut(for: $0).hasSameKeys(as: combo)
+        }) {
+            return "与「\(other.localizedTitle)」的快捷键冲突。"
+        }
+        return nil
+    }
+
+    public func setLocalShortcut(_ combo: KeyCombo, for action: LocalShortcutAction) {
+        localShortcuts[action.rawValue] = combo == action.defaultCombo ? nil : combo
+        if localShortcuts.isEmpty {
+            userDefaults.removeObject(forKey: Keys.localShortcuts)
+        } else if let data = try? JSONEncoder().encode(localShortcuts) {
+            userDefaults.set(data, forKey: Keys.localShortcuts)
+        }
     }
 }

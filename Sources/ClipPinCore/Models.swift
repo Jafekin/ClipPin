@@ -179,7 +179,9 @@ public struct KeyCombo: Equatable, Codable, Sendable {
         if (carbonModifiers & UInt32(optionKey)) != 0 { result.append("⌥") }
         if (carbonModifiers & UInt32(shiftKey)) != 0 { result.append("⇧") }
         if (carbonModifiers & UInt32(cmdKey)) != 0 { result.append("⌘") }
-        result.append(keyName(for: keyCode))
+        if keyCode != modifiersOnlyCode {
+            result.append(keyName(for: keyCode))
+        }
         return result
     }
 

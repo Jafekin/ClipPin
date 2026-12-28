@@ -2,7 +2,13 @@
 
 [Back to English README](../README.en.md) · [简体中文](shortcuts.md)
 
-Choose **设置… → 快捷键** in the menu bar to change or disable any global shortcut. See the settings window in [light mode](../assets/readme/settings-light.webp) or [dark mode](../assets/readme/settings-dark.webp).
+Choose **设置… → 快捷键** in the menu bar, select a group and click a shortcut to record it. Press `Esc` to cancel or `⌫` to disable it. **恢复本组默认** resets only the current group. You can also click a shortcut summary under **关于** to jump to its group.
+
+The tables show default bindings. In addition to global shortcuts, you can customize these actions.
+
+- **Clipboard Panel** includes paste, paste as plain text, save as, pin to desktop and pin to list. Use `⌘`, `⌥` or `⌃` with printable keys to keep search available.
+- **Capture & Annotation** includes full screen, hold to move the selection, duplicate annotation and pin. Duplication also works when editing a pin. Space still confirms a hovered window.
+- **Desktop Pins** includes original size, clockwise rotation, annotation and drag export. To record a drag gesture, press and release the modifier keys together.
 
 ## Global Shortcuts
 
@@ -17,6 +23,8 @@ Choose **设置… → 快捷键** in the menu bar to change or disable any glob
 ## Clipboard Panel
 
 By default, the panel opens near the top center of the display containing the pointer. Enable **在鼠标指针旁打开剪贴板** in **Settings → Clipboard & Storage** to position the panel next to the pointer each time it opens. The panel adjusts at screen edges and stays in place as you move the pointer.
+
+Enable **输入时在文字光标旁打开剪贴板** to prefer the text cursor while editing. This requires Accessibility permission and queries insertion geometry and control attributes without reading the text. The panel uses your pointer or centered preference when access is unavailable, the editor cannot report a position, text is selected or a password field is active.
 
 | Key / Gesture | Behavior |
 | --- | --- |

@@ -4,32 +4,23 @@ import ClipPinCore
 import SwiftUI
 
 struct ShortcutRecorderView: NSViewRepresentable {
-    var actionTitle: String = "快捷键"
+    let target: ShortcutTarget
     let combo: KeyCombo
     @Binding var isRecording: Bool
     var conflictReason: String? = nil
+    let validate: (KeyCombo) -> Bool
     let onComboChanged: (KeyCombo) -> Void
 
     func makeNSView(context: Context) -> ShortcutRecorderControl {
         let control = ShortcutRecorderControl()
-        control.onComboChanged = onComboChanged
-        control.onRecordingChanged = { recording in
-            DispatchQueue.main.async {
-                if self.isRecording != recording {
-                    self.isRecording = recording
-                }
-            }
-        }
-        control.update(
-            actionTitle: actionTitle,
-            combo: combo,
-            isRecording: isRecording,
-            conflictReason: conflictReason
-        )
+        updateNSView(control, context: context)
         return control
     }
 
     func updateNSView(_ nsView: ShortcutRecorderControl, context: Context) {
+        nsView.modifiersOnly = target == .local(.pinDragExport)
+        nsView.isGlobal = target.isGlobal
+        nsView.validate = validate
         nsView.onComboChanged = onComboChanged
         nsView.onRecordingChanged = { recording in
             DispatchQueue.main.async {
@@ -39,7 +30,7 @@ struct ShortcutRecorderView: NSViewRepresentable {
             }
         }
         nsView.update(
-            actionTitle: actionTitle,
+            actionTitle: target.title,
             combo: combo,
             isRecording: isRecording,
             conflictReason: conflictReason
@@ -48,6 +39,10 @@ struct ShortcutRecorderView: NSViewRepresentable {
 }
 
 final class ShortcutRecorderControl: NSView {
+    var modifiersOnly = false
+    var isGlobal = true
+    var validate: ((KeyCombo) -> Bool)?
+    private var pendingModifiers: NSEvent.ModifierFlags = []
     var onComboChanged: ((KeyCombo) -> Void)?
     var onRecordingChanged: ((Bool) -> Void)?
 
@@ -119,7 +114,7 @@ final class ShortcutRecorderControl: NSView {
         if let reason = conflictReason, !reason.isEmpty {
             toolTip = "冲突：\(reason)\n点击重新录制组合键（Esc 取消，⌫ 停用）"
         } else if currentCombo.isDisabled {
-            toolTip = "点击设置全局快捷键（Esc 取消）"
+            toolTip = "点击设置快捷键（Esc 取消）"
         } else {
             toolTip = "点击录制新快捷键（Esc 取消，⌫ 或悬停点击 × 停用）"
         }
@@ -263,7 +258,7 @@ final class ShortcutRecorderControl: NSView {
         outerPath.stroke()
 
         if isRecording {
-            drawCenteredPrompt("按下组合键…", color: .controlAccentColor, weight: .semibold)
+            drawCenteredPrompt(modifiersOnly ? "按下并松开修饰键…" : "按下快捷键…", color: .controlAccentColor, weight: .semibold)
             return
         }
 
@@ -347,14 +342,28 @@ final class ShortcutRecorderControl: NSView {
 
     private func startMonitoring() {
         stopMonitoring()
-        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, self.isRecording else { return event }
+        let mask: NSEvent.EventTypeMask = modifiersOnly ? [.flagsChanged, .keyDown] : .keyDown
+        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+            guard let self, self.isRecording, let window = self.window,
+                  event.window === window || (event.window == nil && window.isKeyWindow) else { return event }
+            if event.type == .flagsChanged {
+                let flags = event.modifierFlags.intersection([.command, .shift, .control, .option])
+                if flags.isEmpty && !self.pendingModifiers.isEmpty {
+                    let combo = KeyCombo.modifiersOnly(self.pendingModifiers)
+                    self.pendingModifiers = []
+                    self.accept(combo)
+                } else if flags.isSuperset(of: self.pendingModifiers) {
+                    self.pendingModifiers = flags
+                }
+                return event
+            }
             self.handleRecordedKeyEvent(event)
             return nil
         }
     }
 
     private func stopMonitoring() {
+        pendingModifiers = []
         if let localKeyMonitor {
             NSEvent.removeMonitor(localKeyMonitor)
             self.localKeyMonitor = nil
@@ -380,16 +389,28 @@ final class ShortcutRecorderControl: NSView {
             return
         }
 
-        // Require at least one modifier key (or F1–F12) so plain typing keys are never hijacked globally.
-        let carbonMods = KeyCombo.carbonModifiers(from: flags)
-        guard carbonMods != 0 || KeyCombo.isFunctionKey(keyCode) else {
+        if modifiersOnly {
+            pendingModifiers = []
             NSSound.beep()
             return
         }
 
-        let newCombo = KeyCombo(keyCode: keyCode, carbonModifiers: carbonMods)
-        currentCombo = newCombo
+        let carbonMods = KeyCombo.carbonModifiers(from: flags)
+        guard !isGlobal || carbonMods != 0 || KeyCombo.isFunctionKey(keyCode) else {
+            NSSound.beep()
+            return
+        }
+        let code = isGlobal ? keyCode : KeyCombo.canonicalKeyCode(keyCode)
+        accept(KeyCombo(keyCode: code, carbonModifiers: carbonMods))
+    }
+
+    private func accept(_ combo: KeyCombo) {
+        guard validate?(combo) != false else {
+            NSSound.beep()
+            return
+        }
+        currentCombo = combo
         setRecording(false)
-        onComboChanged?(newCombo)
+        onComboChanged?(combo)
     }
 }

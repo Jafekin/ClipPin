@@ -158,7 +158,23 @@ enum IgnoredAppCatalog {
 
 final class SettingsViewModel: ObservableObject {
     @Published var selectedTab: SettingsTab = .hotkeys
-    @Published var recordingAction: HotkeyAction?
+    @Published var shortcutScope: LocalShortcutScope? {
+        didSet { recordingAction = nil }
+    }
+    @Published var recordingError: String?
+    @Published var recordingAction: ShortcutTarget? {
+        didSet {
+            guard oldValue != recordingAction else { return }
+            recordingError = nil
+            guard !isDemoPreview else { return }
+            // Let the recorder see combinations currently claimed by our Carbon registrations.
+            if recordingAction == nil {
+                HotkeyManager.shared.registerAllFromSettings()
+            } else if oldValue == nil {
+                HotkeyManager.shared.unregisterAll()
+            }
+        }
+    }
     @Published var demoStates: [HotkeyAction: HotkeyRegistrationState] = [:]
     @Published var diskUsageBytes: Int64 = 0
     @Published var physFootprintBytes: Int64 = 0
@@ -224,6 +240,7 @@ final class SettingsViewModel: ObservableObject {
 
     func updateHotkey(_ combo: KeyCombo, for action: HotkeyAction) {
         AppSettings.shared.setHotkey(combo, for: action)
+        guard recordingAction == nil || isDemoPreview else { return }
         if isDemoPreview {
             demoStates = HotkeyPresentation.previewStates(for: AppSettings.shared)
         } else {
@@ -233,6 +250,13 @@ final class SettingsViewModel: ObservableObject {
 
     func restoreDefaultHotkeys() {
         recordingAction = nil
+        if let scope = shortcutScope {
+            for action in scope.actions {
+                AppSettings.shared.setLocalShortcut(action.defaultCombo, for: action)
+            }
+            showNotice("已恢复「\(scope.title)」的默认快捷键")
+            return
+        }
         for action in HotkeyAction.allCases {
             AppSettings.shared.setHotkey(AppSettings.defaultHotkey(for: action), for: action)
         }
@@ -444,7 +468,7 @@ struct SettingsView: View {
                 case .general:
                     GeneralCaptureSettingsTab(viewModel: viewModel, settings: settings)
                 case .about:
-                    AboutSettingsTab(viewModel: viewModel)
+                    AboutSettingsTab(viewModel: viewModel, settings: settings)
                 }
             }
             .frame(width: SettingsWindowController.contentWidth, alignment: .top)
@@ -489,46 +513,61 @@ private struct HotkeysSettingsTab: View {
     @ObservedObject var settings: AppSettings
     @ObservedObject var hotkeyManager: HotkeyManager
 
+    private var targets: [ShortcutTarget] {
+        if let scope = viewModel.shortcutScope {
+            return scope.actions.map(ShortcutTarget.local)
+        }
+        return HotkeyAction.allCases.map(ShortcutTarget.global)
+    }
+
+    private var helpText: String {
+        switch viewModel.recordingAction {
+        case nil: return "点按键位可重新录制，录制时按 ⌫ 停用。"
+        case .local(.pinDragExport): return "按下并松开修饰键，按 Esc 取消，按 ⌫ 停用。"
+        default: return "按下新快捷键，按 Esc 取消，按 ⌫ 停用。"
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    sectionHeader("全局快捷键")
-                    Spacer()
-                    if viewModel.conflictCount > 0 {
-                        Text("\(viewModel.conflictCount) 个快捷键可能冲突")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
+            HStack {
+                Picker("快捷键范围", selection: $viewModel.shortcutScope) {
+                    Text("全局快捷键").tag(nil as LocalShortcutScope?)
+                    ForEach(LocalShortcutScope.allCases, id: \.self) { scope in
+                        Text(scope.title).tag(Optional(scope))
                     }
                 }
+                .labelsHidden()
+                .pickerStyle(.segmented)
 
-                VStack(spacing: 0) {
-                    ForEach(Array(HotkeyAction.allCases.enumerated()), id: \.element) { index, action in
-                        hotkeyRow(for: action)
-                        if index < HotkeyAction.allCases.count - 1 {
-                            insetDivider
-                        }
-                    }
+                if viewModel.shortcutScope == nil && viewModel.conflictCount > 0 {
+                    Spacer()
+                    Text("\(viewModel.conflictCount) 个快捷键可能冲突")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                 }
-                .modifier(InsetGroupedCardModifier())
             }
 
+            let rows = targets
+            VStack(spacing: 0) {
+                ForEach(rows, id: \.self) { target in
+                    hotkeyRow(for: target)
+                    if target != rows.last { insetDivider }
+                }
+            }
+            .modifier(InsetGroupedCardModifier())
+
             HStack(spacing: 8) {
-                Text(viewModel.recordingAction == nil
-                     ? "点按快捷键可重新录制，录制时按 ⌫ 停用。"
-                     : "按下新的组合键，按 Esc 取消，按 ⌫ 停用。")
+                Text(helpText)
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("重新检测") {
-                    viewModel.refreshHotkeyStates()
+                if viewModel.shortcutScope == nil {
+                    Button("重新检测") { viewModel.refreshHotkeyStates() }
+                        .controlSize(.small)
                 }
-                .controlSize(.small)
-
-                Button("恢复默认") {
-                    viewModel.restoreDefaultHotkeys()
-                }
-                .controlSize(.small)
+                Button("恢复本组默认") { viewModel.restoreDefaultHotkeys() }
+                    .controlSize(.small)
             }
             .padding(.horizontal, 2)
         }
@@ -536,42 +575,48 @@ private struct HotkeysSettingsTab: View {
         .padding(.vertical, 16)
     }
 
-    private func hotkeyRow(for action: HotkeyAction) -> some View {
-        let state = viewModel.effectiveHotkeyStates[action] ?? .disabled
-        let combo = settings.hotkey(for: action)
-        let conflictReason: String? = {
-            if case .conflict(let reason) = state { return reason }
+    private func conflictReason(for target: ShortcutTarget, combo: KeyCombo) -> String? {
+        if viewModel.recordingAction == target, let error = viewModel.recordingError { return error }
+        switch target {
+        case .global(let action):
+            if case .conflict(let reason) = viewModel.effectiveHotkeyStates[action] { return reason }
             return nil
-        }()
-        let isRecordingBinding = Binding<Bool>(
-            get: { viewModel.recordingAction == action },
+        case .local(let action):
+            return settings.localShortcutError(combo, for: action)
+        }
+    }
+
+    private func hotkeyRow(for target: ShortcutTarget) -> some View {
+        let combo = switch target {
+        case .global(let action): settings.hotkey(for: action)
+        case .local(let action): settings.localShortcut(for: action)
+        }
+        let reason = conflictReason(for: target, combo: combo)
+        let recording = Binding<Bool>(
+            get: { viewModel.recordingAction == target },
             set: { newValue in
                 if newValue {
-                    viewModel.recordingAction = action
-                } else if viewModel.recordingAction == action {
+                    viewModel.recordingAction = target
+                } else if viewModel.recordingAction == target {
                     viewModel.recordingAction = nil
                 }
             }
         )
-
         return HStack(alignment: .center, spacing: 11) {
-            Image(systemName: actionIconName(for: action))
+            Image(systemName: target.icon)
                 .font(.system(size: 15))
                 .foregroundStyle(.secondary)
                 .frame(width: 22)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(action.localizedTitle)
-                if let reason = conflictReason {
-                    HStack(spacing: 4) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
-                        Text(reason)
-                    }
-                    .font(.callout)
-                    .lineLimit(1)
+                Text(target.title)
+                if let reason {
+                    Label(reason, systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                        .lineLimit(1)
                 } else {
-                    Text(action.localizedDescription)
+                    Text(target.detail)
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -579,36 +624,27 @@ private struct HotkeysSettingsTab: View {
             }
 
             Spacer(minLength: 8)
-
             ShortcutRecorderView(
-                actionTitle: action.localizedTitle,
+                target: target,
                 combo: combo,
-                isRecording: isRecordingBinding,
-                conflictReason: conflictReason,
+                isRecording: recording,
+                conflictReason: reason,
+                validate: { candidate in
+                    viewModel.recordingError = target.recordingError(for: candidate, in: settings)
+                    return viewModel.recordingError == nil
+                },
                 onComboChanged: { newCombo in
-                    viewModel.updateHotkey(newCombo, for: action)
+                    switch target {
+                    case .global(let action): viewModel.updateHotkey(newCombo, for: action)
+                    case .local(let action): settings.setLocalShortcut(newCombo, for: action)
+                    }
                 }
             )
             .frame(width: 120, height: 28)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .help(action.localizedDescription)
-    }
-
-    private func actionIconName(for action: HotkeyAction) -> String {
-        switch action {
-        case .screenshotEdit:
-            return "viewfinder"
-        case .screenshotCopy:
-            return "camera.on.rectangle"
-        case .pinFromClipboard:
-            return "pin"
-        case .toggleClipboard:
-            return "doc.on.clipboard"
-        case .toggleAllPins:
-            return "eye"
-        }
+        .help(reason ?? target.detail)
     }
 }
 
@@ -633,6 +669,14 @@ private struct ClipboardStorageSettingsTab: View {
                     switchRow(
                         title: "在鼠标指针旁打开剪贴板",
                         isOn: $settings.clipboardOpensAtMouse
+                    )
+
+                    insetDivider
+
+                    switchRow(
+                        title: "输入时在文字光标旁打开剪贴板",
+                        subtitle: "优先于鼠标位置。需要辅助功能权限，无法定位时沿用原位置设置。",
+                        isOn: $settings.clipboardPanelFollowsCaret
                     )
 
                     insetDivider
@@ -1151,7 +1195,7 @@ private struct GeneralCaptureSettingsTab: View {
                     permissionRow(
                         icon: "accessibility",
                         title: "辅助功能",
-                        detail: "允许自动粘贴。未授权时，按回车只会复制。",
+                        detail: "用于自动粘贴和定位文字光标。未授权时只复制。",
                         granted: viewModel.accessibilityGranted,
                         action: viewModel.openAccessibilitySettings
                     )
@@ -1203,6 +1247,7 @@ private struct GeneralCaptureSettingsTab: View {
 
 private struct AboutSettingsTab: View {
     @ObservedObject var viewModel: SettingsViewModel
+    @ObservedObject var settings: AppSettings
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -1254,23 +1299,10 @@ private struct AboutSettingsTab: View {
                 sectionHeader("常用快捷键")
 
                 VStack(spacing: 0) {
-                    shortcutReferenceRow(
-                        icon: "doc.on.clipboard",
-                        domain: "剪贴板面板",
-                        summary: "↵ 粘贴　⌥↵ 粘贴纯文本　⌘S 另存为　⌥D 贴图　⌥P 固定"
-                    )
-                    insetDivider
-                    shortcutReferenceRow(
-                        icon: "viewfinder",
-                        domain: "截图与标注",
-                        summary: "⌘A 全屏　按住空格移动选区　⌘D 复制标注　⌘T 贴图"
-                    )
-                    insetDivider
-                    shortcutReferenceRow(
-                        icon: "pin",
-                        domain: "桌面悬浮贴图",
-                        summary: "⌘0 原始大小　⌘R 旋转　⌘E 标注　⌘ 拖动导出"
-                    )
+                    ForEach(LocalShortcutScope.allCases, id: \.self) { scope in
+                        if scope != .clipboard { insetDivider }
+                        shortcutReferenceRow(scope)
+                    }
                 }
                 .modifier(InsetGroupedCardModifier())
             }
@@ -1279,23 +1311,45 @@ private struct AboutSettingsTab: View {
         .padding(.vertical, 16)
     }
 
-    private func shortcutReferenceRow(icon: String, domain: String, summary: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: icon)
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
-                .frame(width: 18)
-            Text(domain)
-                .font(.system(size: 12.5, weight: .semibold))
-                .frame(width: 82, alignment: .leading)
-            Text(summary)
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            Spacer(minLength: 0)
+    private func shortcutReferenceRow(_ scope: LocalShortcutScope) -> some View {
+        let summary = scope.actions.compactMap { action -> String? in
+            let combo = settings.localShortcut(for: action)
+            guard !combo.isDisabled else { return nil }
+            if action == .captureMoveSelection {
+                let key = combo == action.defaultCombo ? "空格" : combo.displayString
+                return "按住\(key)移动选区"
+            }
+            return "\(combo.displayString) \(action.localizedTitle)"
+        }.joined(separator: "　")
+
+        return Button {
+            viewModel.shortcutScope = scope
+            viewModel.selectedTab = .hotkeys
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: scope.icon)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 18)
+                Text(scope.title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .frame(width: 82, alignment: .leading)
+                Text(summary.isEmpty ? "未绑定快捷键" : summary)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.88)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
+        .buttonStyle(.plain)
+        .help("编辑\(scope.title)快捷键")
     }
 }
 

@@ -70,7 +70,9 @@ enum ClipboardFilterCategory: Int, CaseIterable, Equatable {
         case .text: return "暂无文本记录"
         case .image: return "暂无图片记录"
         case .file: return "暂无文件记录"
-        case .pinned: return "暂无已固定记录（按 ⌥P 可固定）"
+        case .pinned:
+            let combo = AppSettings.shared.localShortcut(for: .clipboardTogglePin)
+            return combo.isDisabled ? "暂无已固定记录" : "暂无已固定记录（按 \(combo.displayString) 可固定）"
         }
     }
 }

@@ -119,19 +119,19 @@ final class ClipboardPreviewPaneView: NSView {
     override init(frame frameRect: NSRect) {
         pinToDesktopButton = ClipboardIconButton(
             symbolName: "rectangle.on.rectangle",
-            tooltip: "贴到桌面 (⌥D)",
+            tooltip: "贴到桌面",
             target: nil,
             action: nil
         )
         pinToListButton = ClipboardIconButton(
             symbolName: "pin",
-            tooltip: "固定到列表顶部 (⌥P)",
+            tooltip: "固定到列表顶部",
             target: nil,
             action: nil
         )
         pasteButton = ClipboardIconButton(
             symbolName: "doc.on.clipboard",
-            tooltip: "粘贴 (↩)",
+            tooltip: "粘贴",
             target: nil,
             action: nil
         )
@@ -1044,7 +1044,11 @@ final class ClipboardPreviewPaneView: NSView {
         // Pin state
         pinToListButton.setSymbol(record.isPinned ? "pin.fill" : "pin")
         pinToListButton.isActive = record.isPinned
-        pinToListButton.toolTip = record.isPinned ? "取消固定 (⌥P)" : "固定到列表顶部 (⌥P)"
+        let settings = AppSettings.shared
+        pinToListButton.toolTip = settings.localShortcut(for: .clipboardTogglePin)
+            .tooltip(record.isPinned ? "取消固定" : "固定到列表顶部")
+        pinToDesktopButton.toolTip = settings.localShortcut(for: .clipboardPinDesktop).tooltip("贴到桌面")
+        pasteButton.toolTip = settings.localShortcut(for: .clipboardPaste).tooltip("粘贴")
 
         // Footer metadata
         appIconView.image = appIcon

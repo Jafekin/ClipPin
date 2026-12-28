@@ -41,9 +41,9 @@ enum SettingsTab: String, CaseIterable, Hashable {
     var preferredContentHeight: CGFloat {
         switch self {
         case .hotkeys:
-            return 364
+            return 382
         case .clipboard:
-            return 566
+            return 622
         case .general:
             return 524
         case .about:
@@ -190,6 +190,10 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSW
             window.makeMain()
         }
         window.orderFrontRegardless()
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        viewModel.recordingAction = nil
     }
 
     func windowWillClose(_ notification: Notification) {

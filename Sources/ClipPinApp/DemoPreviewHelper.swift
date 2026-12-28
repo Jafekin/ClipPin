@@ -23,6 +23,8 @@ enum DemoPreviewHelper {
         let autoSaveDirectoryPath: String
         let clipboardPreviewExpanded: Bool
         let clipboardOpensAtMouse: Bool
+        let clipboardPanelFollowsCaret: Bool
+        let localShortcuts: [LocalShortcutAction: KeyCombo]
         let colorFormatIsRGB: Bool
         let appIconStyle: AppIconStyle
         let colorMenuBarIcon: Bool
@@ -39,6 +41,8 @@ enum DemoPreviewHelper {
                 "ClipPin.autoSaveDirectoryPath",
                 "ClipPin.clipboardPreviewExpanded",
                 "ClipPin.clipboardOpensAtMouse",
+                "ClipPin.clipboardPanelFollowsCaret",
+                "ClipPin.localShortcuts",
                 "ClipPin.colorFormatIsRGB",
                 AppIconStyle.defaultsKey,
                 "ClipPin.colorMenuBarIcon"
@@ -71,6 +75,10 @@ enum DemoPreviewHelper {
                 autoSaveDirectoryPath: settings.autoSaveDirectoryPath,
                 clipboardPreviewExpanded: settings.clipboardPreviewExpanded,
                 clipboardOpensAtMouse: settings.clipboardOpensAtMouse,
+                clipboardPanelFollowsCaret: settings.clipboardPanelFollowsCaret,
+                localShortcuts: Dictionary(uniqueKeysWithValues: LocalShortcutAction.allCases.map {
+                    ($0, settings.localShortcut(for: $0))
+                }),
                 colorFormatIsRGB: settings.colorFormatIsRGB,
                 appIconStyle: settings.appIconStyle,
                 colorMenuBarIcon: settings.colorMenuBarIcon,
@@ -89,6 +97,10 @@ enum DemoPreviewHelper {
             settings.autoSaveDirectoryPath = "~/Pictures/截图"
             settings.clipboardPreviewExpanded = false
             settings.clipboardOpensAtMouse = false
+            settings.clipboardPanelFollowsCaret = false
+            for action in LocalShortcutAction.allCases {
+                settings.setLocalShortcut(action.defaultCombo, for: action)
+            }
             settings.colorFormatIsRGB = false
             settings.appIconStyle = .porcelain
             settings.colorMenuBarIcon = false
@@ -108,6 +120,10 @@ enum DemoPreviewHelper {
             settings.autoSaveDirectoryPath = autoSaveDirectoryPath
             settings.clipboardPreviewExpanded = clipboardPreviewExpanded
             settings.clipboardOpensAtMouse = clipboardOpensAtMouse
+            settings.clipboardPanelFollowsCaret = clipboardPanelFollowsCaret
+            for (action, combo) in localShortcuts {
+                settings.setLocalShortcut(combo, for: action)
+            }
             settings.colorFormatIsRGB = colorFormatIsRGB
             settings.appIconStyle = appIconStyle
             settings.colorMenuBarIcon = colorMenuBarIcon
@@ -281,12 +297,12 @@ enum DemoPreviewHelper {
                                 .toggleAllPins: .registered
                             ]
                             settingsController.viewModel.demoStates = conflictStates
-                            settingsController.viewModel.recordingAction = .pinFromClipboard
+                            settingsController.viewModel.recordingAction = .global(.pinFromClipboard)
                             pumpRunLoop(seconds: 0.08)
 
                             for theme in themes {
                                 settingsController.viewModel.demoStates = conflictStates
-                                settingsController.viewModel.recordingAction = .pinFromClipboard
+                                settingsController.viewModel.recordingAction = .global(.pinFromClipboard)
                                 pumpRunLoop(seconds: 0.04)
                                 let destURL = outputDir.appendingPathComponent("settings_hotkeys_conflict_\(theme.suffix).png")
                                 if captureWindowSnapshot(

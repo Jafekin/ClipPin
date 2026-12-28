@@ -1,4 +1,5 @@
 import AppKit
+import ClipPinCore
 import CoreGraphics
 import CoreText
 import Foundation
@@ -1382,7 +1383,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
 
             let pinBtn = makeIconButton(
                 symbol: "pin",
-                tooltip: "贴到桌面 (⌘T)",
+                tooltip: AppSettings.shared.localShortcut(for: .capturePin).tooltip("贴到桌面"),
                 frame: CGRect(x: x, y: midY, width: btnSize, height: btnSize),
                 target: self,
                 action: #selector(handlePin)
@@ -1658,7 +1659,7 @@ final class AnnotationToolbarView: NSView, NSTextFieldDelegate {
             addSep()
             let dupBtn = makeIconButton(
                 symbol: "plus.square.on.square",
-                tooltip: "复制标注项 (⌘D / ⌥拖拽)",
+                tooltip: AppSettings.shared.localShortcut(for: .duplicateAnnotation).tooltip("复制标注项", alternative: "⌥拖拽"),
                 frame: CGRect(x: x, y: (secondaryHeight - 26) * 0.5, width: 26, height: 26),
                 target: self,
                 action: #selector(handleDuplicateSelected)

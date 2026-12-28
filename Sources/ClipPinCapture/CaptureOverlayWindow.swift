@@ -94,12 +94,12 @@ final class CaptureOverlayView: NSView {
     private var activeModifiers: NSEvent.ModifierFlags = []
     private var lastCursorLocalPoint: CGPoint = .zero
     private var lastSampledColor: SampledColor = SampledColor(r: 0, g: 0, b: 0)
-    var isSpaceHeld: Bool = false {
+    private var heldMoveKeyCode: UInt16? {
         didSet {
-            guard isSpaceHeld != oldValue else { return }
-            updateCursor(at: lastCursorLocalPoint)
+            if heldMoveKeyCode != oldValue { updateCursor(at: lastCursorLocalPoint) }
         }
     }
+    var isMoveKeyHeld: Bool { heldMoveKeyCode != nil }
 
     private let chromeView = SelectionChromeOverlayView(frame: .zero)
     private let magnifierView = MagnifierHUDView(frame: NSRect(origin: .zero, size: MagnifierHUDView.hudSize))
@@ -167,23 +167,30 @@ final class CaptureOverlayView: NSView {
 
     override var acceptsFirstResponder: Bool { true }
 
-    override func keyDown(with event: NSEvent) {
-        let flags = event.modifierFlags.intersection([.command, .control])
-        if event.keyCode == 49 && flags.isEmpty && (isActivelyDraggingSelection || phase == .editing) {
-            if !event.isARepeat {
-                isSpaceHeld = true
+    // A modifier can be released before the main key. AppKit can also omit the
+    // key-up for Command combinations, so either release ends the gesture.
+    func handleSelectionMoveKey(_ event: NSEvent, combo: KeyCombo) -> Bool {
+        switch event.type {
+        case .keyUp:
+            guard heldMoveKeyCode == event.keyCode else { return false }
+            heldMoveKeyCode = nil
+            return true
+        case .flagsChanged:
+            if !event.modifierFlags.isSuperset(of: combo.nsEventModifierFlags) {
+                heldMoveKeyCode = nil
             }
-            return
+            return false
+        case .keyDown:
+            guard isActivelyDraggingSelection || phase == .editing else { return false }
+            // Keep Shift/Option constraints usable while panning a new selection with Space.
+            let constrainedSpace = isActivelyDraggingSelection && combo == LocalShortcutAction.captureMoveSelection.defaultCombo
+                && event.keyCode == combo.keyCode && event.modifierFlags.intersection([.command, .control]).isEmpty
+            guard combo.matches(event) || constrainedSpace else { return false }
+            if !event.isARepeat { heldMoveKeyCode = event.keyCode }
+            return true
+        default:
+            return false
         }
-        super.keyDown(with: event)
-    }
-
-    override func keyUp(with event: NSEvent) {
-        if event.keyCode == 49 {
-            isSpaceHeld = false
-            return
-        }
-        super.keyUp(with: event)
     }
 
     override func updateTrackingAreas() {
@@ -240,7 +247,7 @@ final class CaptureOverlayView: NSView {
 
         switch dragOp {
         case .creating(let anchor, _):
-            guard !isSpaceHeld else { break }
+            guard !isMoveKeyHeld else { break }
             let rect = CaptureGeometry.selectionRect(
                 from: anchor,
                 to: lastCursorLocalPoint,
@@ -268,6 +275,7 @@ final class CaptureOverlayView: NSView {
     }
 
     func clearSelectionBackToHover() {
+        heldMoveKeyCode = nil
         unmountAnnotationViews()
         selectionLocalRect = nil
         dragOp = .none
@@ -513,7 +521,7 @@ final class CaptureOverlayView: NSView {
         return sel.contains(local)
     }
 
-    // Intercept clicks on toolbar, resize handles, Space-panning, and border band before annotation canvas sees them.
+    // Intercept clicks on toolbar, resize handles, selection panning, and border band before annotation canvas sees them.
     override func hitTest(_ point: NSPoint) -> NSView? {
         // NSView.hitTest expects its superview's coordinates. Both children share this overlay as their superview.
         let local = convert(point, from: superview)
@@ -524,7 +532,7 @@ final class CaptureOverlayView: NSView {
         }
 
         if phase == .editing, let sel = selectionLocalRect {
-            if isSpaceHeld && sel.contains(local) {
+            if isMoveKeyHeld && sel.contains(local) {
                 return self
             }
             if hitTestHandle(at: local, for: sel) != nil {
@@ -580,13 +588,13 @@ final class CaptureOverlayView: NSView {
         }
 
         if phase == .editing, let sel = selectionLocalRect {
-            if event.clickCount == 2 && sel.contains(local) && !isSpaceHeld {
+            if event.clickCount == 2 && sel.contains(local) && !isMoveKeyHeld {
                 if let panel = ownerPanel {
                     delegate?.overlayDidRequestDoubleClickCopy(on: panel)
                 }
                 return
             }
-            if isSpaceHeld && sel.contains(local) {
+            if isMoveKeyHeld && sel.contains(local) {
                 dragOp = .moving(startRect: sel, startPoint: local)
                 NSCursor.closedHand.set()
                 needsDisplay = true
@@ -615,7 +623,7 @@ final class CaptureOverlayView: NSView {
         switch dragOp {
         case .creating(var anchor, let lastPoint):
             let rect: CGRect
-            if isSpaceHeld {
+            if isMoveKeyHeld {
                 let dx = local.x - lastPoint.x
                 let dy = local.y - lastPoint.y
                 let baseRect = selectionLocalRect ?? CGRect(origin: anchor, size: .zero)
@@ -675,7 +683,7 @@ final class CaptureOverlayView: NSView {
         switch dragOp {
         case .creating(let anchor, let lastPoint):
             let dragged: CGRect
-            if isSpaceHeld, let current = selectionLocalRect {
+            if isMoveKeyHeld, let current = selectionLocalRect {
                 let dx = local.x - lastPoint.x
                 let dy = local.y - lastPoint.y
                 dragged = CaptureGeometry.clampRect(current.offsetBy(dx: dx, dy: dy), to: bounds)
@@ -767,7 +775,7 @@ final class CaptureOverlayView: NSView {
             return
         }
         if case .creating = dragOp {
-            (isSpaceHeld ? NSCursor.closedHand : NSCursor.crosshair).set()
+            (isMoveKeyHeld ? NSCursor.closedHand : NSCursor.crosshair).set()
             return
         }
 
@@ -780,7 +788,7 @@ final class CaptureOverlayView: NSView {
             NSCursor.arrow.set()
             return
         }
-        if isSpaceHeld && sel.contains(local) {
+        if isMoveKeyHeld && sel.contains(local) {
             NSCursor.openHand.set()
         } else if let handle = hitTestHandle(at: local, for: sel) {
             handle.cursor.set()
@@ -918,42 +926,42 @@ final class CaptureOverlayView: NSView {
     fileprivate func drawSelectionChrome(in ctx: CGContext) {
         let activeCutout = selectionLocalRect ?? hoverLocalRect
         guard let cutout = activeCutout, cutout.width >= 2, cutout.height >= 2 else { return }
-        let accent = NSColor.controlAccentColor.usingColorSpace(.sRGB)
-            ?? NSColor(srgbRed: 0.04, green: 0.52, blue: 1.0, alpha: 1.0)
+        // Keep the outline bright even with the system's graphite accent.
+        let accent = NSColor(srgbRed: 0.0, green: 0.74, blue: 1.0, alpha: 1.0)
         let scale = max(1.0, snapshot.scaleFactor)
         let pxW = Int(round(cutout.width * scale))
         let pxH = Int(round(cutout.height * scale))
         let safe = safeVisibleBounds
 
-        // 3. Window hover snapping vs Active selection border + rule-of-thirds + pills + 8 handles
-        if phase == .hover {
-            if let win = hoveredWindow {
-                let winPath = CaptureGeometry.continuousRoundedPath(in: cutout, radius: 11.0)
-                let innerWinPath = CaptureGeometry.continuousRoundedPath(in: cutout.insetBy(dx: 1.1, dy: 1.1), radius: 10.0)
+        if phase != .hover && isActivelyDraggingSelection && cutout.width >= 36 && cutout.height >= 36 {
+            drawRuleOfThirds(in: cutout, ctx: ctx)
+        }
 
-                ctx.saveGState()
-                // Subtle accent glass tint over the snapped window
-                ctx.addPath(winPath)
+        // Use the same outline on hover, drag and edit. Keep both points of color
+        // on screen, with a dark rim for bright or similarly colored backgrounds.
+        let frameRect = cutout.intersection(bounds.insetBy(dx: 1, dy: 1))
+        if !frameRect.isEmpty {
+            let windowHover = phase == .hover && hoveredWindow != nil
+            let path = CaptureGeometry.continuousRoundedPath(in: frameRect, radius: windowHover ? 11 : 0)
+            ctx.saveGState()
+            if windowHover {
+                ctx.addPath(path)
                 ctx.setFillColor(accent.withAlphaComponent(0.065).cgColor)
                 ctx.fillPath()
+            }
+            ctx.addPath(path)
+            ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.62).cgColor)
+            ctx.setLineWidth(4)
+            ctx.strokePath()
+            ctx.addPath(path)
+            ctx.setStrokeColor(accent.cgColor)
+            ctx.setLineWidth(2)
+            ctx.strokePath()
+            ctx.restoreGState()
+        }
 
-                // Crisp dual-contrast continuous rounded border
-                ctx.addPath(winPath)
-                ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.45).cgColor)
-                ctx.setLineWidth(3.4)
-                ctx.strokePath()
-
-                ctx.addPath(winPath)
-                ctx.setStrokeColor(accent.cgColor)
-                ctx.setLineWidth(2.0)
-                ctx.strokePath()
-
-                ctx.addPath(innerWinPath)
-                ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.42).cgColor)
-                ctx.setLineWidth(0.75)
-                ctx.strokePath()
-                ctx.restoreGState()
-
+        if phase == .hover {
+            if let win = hoveredWindow {
                 drawWindowHeaderPill(
                     window: win,
                     dimensionsText: "\(pxW) × \(pxH)",
@@ -962,14 +970,6 @@ final class CaptureOverlayView: NSView {
                     in: ctx
                 )
             } else {
-                // Full-screen hover state when pointer is over empty desktop
-                ctx.saveGState()
-                let insetRect = cutout.insetBy(dx: 1.0, dy: 1.0)
-                ctx.setStrokeColor(accent.withAlphaComponent(0.85).cgColor)
-                ctx.setLineWidth(2.0)
-                ctx.stroke(insetRect)
-                ctx.restoreGState()
-
                 drawDimensionsPill(
                     prefix: "全屏",
                     dimensionsText: "\(pxW) × \(pxH)",
@@ -979,31 +979,6 @@ final class CaptureOverlayView: NSView {
                 )
             }
         } else {
-            // Selection Dragging / Editing mode
-            if isActivelyDraggingSelection && cutout.width >= 36 && cutout.height >= 36 {
-                drawRuleOfThirds(in: cutout, ctx: ctx)
-            }
-
-            // Crisp dual-contrast selection frame (inset slightly at screen boundary so full-screen border isn't half-clipped)
-            let frameRect = cutout.intersection(bounds.insetBy(dx: 0.8, dy: 0.8))
-            ctx.saveGState()
-            if !frameRect.isNull && frameRect.width >= 2 && frameRect.height >= 2 {
-                ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.42).cgColor)
-                ctx.setLineWidth(2.6)
-                ctx.stroke(frameRect)
-
-                ctx.setStrokeColor(accent.cgColor)
-                ctx.setLineWidth(1.5)
-                ctx.stroke(frameRect)
-
-                if frameRect.width >= 8 && frameRect.height >= 8 {
-                    ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.30).cgColor)
-                    ctx.setLineWidth(0.6)
-                    ctx.stroke(frameRect.insetBy(dx: 0.9, dy: 0.9))
-                }
-            }
-            ctx.restoreGState()
-
             // Live Selection Dimensions Pill (W × H)
             drawDimensionsPill(
                 prefix: nil,
@@ -1013,7 +988,7 @@ final class CaptureOverlayView: NSView {
                 in: ctx
             )
 
-            // 8-Direction crisp 8×8pt circular white handles with controlAccentColor stroke & soft shadow
+            // Keep the resize handles in the same color as the frame.
             if phase == .editing {
                 ctx.saveGState()
                 ctx.setShadow(

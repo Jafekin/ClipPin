@@ -108,9 +108,16 @@ public final class ClipboardPanelController: NSObject {
         forcePreviewExpanded: Bool? = nil
     ) {
         let mouseLocation = NSEvent.mouseLocation
+        var caret: CGRect?
         if let frontApp = NSWorkspace.shared.frontmostApplication,
-           frontApp.bundleIdentifier != Bundle.main.bundleIdentifier {
+           frontApp.processIdentifier != ProcessInfo.processInfo.processIdentifier {
             previousFrontmostApp = frontApp
+            // Resolve before the panel's search field can take keyboard focus.
+            if recordsOverride == nil, AppSettings.shared.clipboardPanelFollowsCaret,
+               let primaryTop = NSScreen.screens.first?.frame.maxY,
+               let bounds = ClipboardCaret.bounds(in: frontApp.processIdentifier) {
+                caret = ClipboardCaret.appKitRect(from: bounds, primaryTop: primaryTop)
+            }
         }
 
         demoRecordsOverride = recordsOverride
@@ -133,7 +140,7 @@ public final class ClipboardPanelController: NSObject {
         rightPaneBottomConstraint?.isActive = previewExpanded
 
         reloadRecords(keepingSelectionIndex: 0, adjustWindowHeight: false)
-        positionPanel(panel, mouseLocation: mouseLocation)
+        positionPanel(panel, mouseLocation: mouseLocation, caret: caret)
         installEventMonitors()
 
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -489,12 +496,19 @@ public final class ClipboardPanelController: NSObject {
         }
     }
 
-    private func positionPanel(_ panel: NSPanel, mouseLocation: NSPoint) {
+    private func positionPanel(_ panel: NSPanel, mouseLocation: NSPoint, caret: CGRect?) {
         let size = desiredPanelSize
+        let caretFrame = caret.flatMap { rect in
+            ClipboardPanelPlacement.openingFrame(
+                nearCaret: rect, size: size, visibleFrames: NSScreen.screens.map(\.visibleFrame)
+            )
+        }
+        let openingFrame = caretFrame ?? resolveActiveScreen(at: mouseLocation).map { screen in
+            let placement = ClipboardPanelPlacement(size: size, visibleFrame: screen.visibleFrame)
+            return placement.openingFrame(near: AppSettings.shared.clipboardOpensAtMouse ? mouseLocation : nil)
+        }
         isUpdatingFrameInternally = true
-        if let visible = resolveActiveScreen(at: mouseLocation)?.visibleFrame {
-            let placement = ClipboardPanelPlacement(size: size, visibleFrame: visible)
-            let frame = placement.openingFrame(near: AppSettings.shared.clipboardOpensAtMouse ? mouseLocation : nil)
+        if let frame = openingFrame {
             fitPanes(to: frame.width)
             panel.setFrame(frame, display: true)
         } else {
@@ -1483,15 +1497,13 @@ public final class ClipboardPanelController: NSObject {
             title: "粘贴",
             symbolName: "doc.on.clipboard",
             action: #selector(handleContextMenuPaste),
-            keyEquivalent: "\r",
-            modifiers: []
+            shortcut: .clipboardPaste
         ))
         menu.addItem(makeContextMenuItem(
             title: "纯文本粘贴",
             symbolName: "text.alignleft",
             action: #selector(handleContextMenuPastePlain),
-            keyEquivalent: "\r",
-            modifiers: [.option]
+            shortcut: .clipboardPastePlain
         ))
         menu.addItem(makeContextMenuItem(
             title: "仅复制到剪贴板",
@@ -1504,8 +1516,7 @@ public final class ClipboardPanelController: NSObject {
             title: "另存为…",
             symbolName: "square.and.arrow.down",
             action: #selector(handleContextMenuSaveAs),
-            keyEquivalent: "s",
-            modifiers: [.command]
+            shortcut: .clipboardSave
         )
         if case .file(let summary) = semantic, !summary.anyExists {
             saveAsItem.isEnabled = false
@@ -1515,15 +1526,13 @@ public final class ClipboardPanelController: NSObject {
             title: "贴到桌面",
             symbolName: "rectangle.on.rectangle",
             action: #selector(handleContextMenuPinDesktop),
-            keyEquivalent: "d",
-            modifiers: [.option]
+            shortcut: .clipboardPinDesktop
         ))
         menu.addItem(makeContextMenuItem(
             title: record.isPinned ? "取消固定" : "固定到顶部",
             symbolName: record.isPinned ? "pin.slash" : "pin",
             action: #selector(handleContextMenuTogglePin),
-            keyEquivalent: "p",
-            modifiers: [.option]
+            shortcut: .clipboardTogglePin
         ))
 
         switch semantic {
@@ -1638,6 +1647,16 @@ public final class ClipboardPanelController: NSObject {
         ))
 
         return menu
+    }
+
+    private func makeContextMenuItem(
+        title: String, symbolName: String, action: Selector, shortcut: LocalShortcutAction
+    ) -> NSMenuItem {
+        let combo = AppSettings.shared.localShortcut(for: shortcut)
+        return makeContextMenuItem(
+            title: title, symbolName: symbolName, action: action,
+            keyEquivalent: combo.menuKeyEquivalent, modifiers: combo.nsEventModifierFlags
+        )
     }
 
     private func makeContextMenuItem(
@@ -1879,12 +1898,30 @@ public final class ClipboardPanelController: NSObject {
         return true
     }
 
+    private static let shortcuts = LocalShortcutScope.clipboard.actions
+
+    static func shortcutAction(for event: NSEvent, settings: AppSettings = .shared) -> LocalShortcutAction? {
+        shortcuts.first { settings.localShortcut(for: $0).matches(event) }
+    }
+
     private func handleKeyEvent(_ event: NSEvent) -> Bool {
         if hasActiveIMEMarkedText {
             return false
         }
 
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+
+        if let action = Self.shortcutAction(for: event) {
+            switch action {
+            case .clipboardPaste: pasteSelectedRecord(plainTextOnly: false)
+            case .clipboardPastePlain: pasteSelectedRecord(plainTextOnly: true)
+            case .clipboardSave: saveSelectedRecordAs()
+            case .clipboardPinDesktop: pinSelectedRecordToDesktop()
+            case .clipboardTogglePin: togglePinOnSelectedRecord()
+            default: return false
+            }
+            return true
+        }
 
         // ⌘, closes Clipboard panel and opens Preferences
         if flags == .command && event.keyCode == 43 {
@@ -1917,12 +1954,6 @@ public final class ClipboardPanelController: NSObject {
         if flags == .command && event.keyCode == 3 {
             refocusSearchField()
             searchBarView?.textField.selectText(nil)
-            return true
-        }
-
-        // ⌘S exports selected record directly via NSSavePanel ("另存为…")
-        if flags == .command && event.keyCode == 1 {
-            saveSelectedRecordAs()
             return true
         }
 
@@ -2008,14 +2039,6 @@ public final class ClipboardPanelController: NSObject {
                 pasteSelectedRecord(plainTextOnly: false)
                 return true
             }
-            if flags == .option {
-                pasteSelectedRecord(plainTextOnly: true)
-                return true
-            }
-            if flags.isEmpty {
-                pasteSelectedRecord(plainTextOnly: false)
-                return true
-            }
             return false
 
         case 51, 117: // Backspace / Forward Delete
@@ -2030,10 +2053,6 @@ public final class ClipboardPanelController: NSObject {
             return false
 
         case 35: // P
-            if flags == .option {
-                togglePinOnSelectedRecord()
-                return true
-            }
             if flags == .control && !isPreviewTextViewFocused {
                 moveSelection(delta: -1)
                 return true
@@ -2043,13 +2062,6 @@ public final class ClipboardPanelController: NSObject {
         case 45: // N (⌃N moves down like native macOS Spotlight)
             if flags == .control && !isPreviewTextViewFocused {
                 moveSelection(delta: 1)
-                return true
-            }
-            return false
-
-        case 2: // D
-            if flags == .option {
-                pinSelectedRecordToDesktop()
                 return true
             }
             return false
@@ -2123,7 +2135,8 @@ extension ClipboardPanelController: NSTextFieldDelegate {
 
         switch commandSelector {
         case #selector(NSResponder.insertNewline(_:)):
-            pasteSelectedRecord(plainTextOnly: false)
+            // The key monitor already dispatched bound Return keys. An unbound Return
+            // must not fall through the field editor and paste anyway.
             return true
         case #selector(NSResponder.cancelOperation(_:)):
             if clearSearchQueryIfNonEmpty() {

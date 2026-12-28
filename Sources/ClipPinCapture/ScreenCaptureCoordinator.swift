@@ -26,7 +26,6 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
     private var isShiftHeld = false
     private var otherKeyDuringShift = false
     private var didDragDuringShift = false
-    private var isSpaceHeld = false
     private var isSavePanelOpen = false
 
     private override init() {
@@ -83,8 +82,8 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
     var activeAnnotationControllerForTesting: AnnotationSessionController? { annotationController }
 
     @discardableResult
-    func processKeyEventForTesting(_ event: NSEvent) -> NSEvent? {
-        handleLocalEvent(event)
+    func processKeyEventForTesting(_ event: NSEvent, settings: AppSettings = .shared) -> NSEvent? {
+        handleLocalEvent(event, settings: settings)
     }
 
     private func presentOverlays(for snapshots: [DisplayCaptureSnapshot]) {
@@ -158,7 +157,7 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
                let panel = self.activePanel,
                event.window === panel,
                !self.isEditingTextInAnnotation(),
-               !self.isSpaceHeld,
+               !panel.overlayView.isMoveKeyHeld,
                annot.activeTool == .select,
                !annot.hasSelectedItem,
                panel.overlayView.isPointInSelection(event.locationInWindow),
@@ -273,7 +272,13 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
         return false
     }
 
-    private func handleLocalEvent(_ event: NSEvent) -> NSEvent? {
+    private func handleLocalEvent(_ event: NSEvent, settings: AppSettings = .shared) -> NSEvent? {
+        let moveKey = settings.localShortcut(for: .captureMoveSelection)
+        if event.type == .keyUp || event.type == .flagsChanged {
+            if activePanel?.overlayView.handleSelectionMoveKey(event, combo: moveKey) == true {
+                return nil
+            }
+        }
         if isSavePanelOpen {
             return event
         }
@@ -312,15 +317,6 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
         let keyCode = event.keyCode
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
 
-        if event.type == .keyUp {
-            if keyCode == 49 { // Space
-                isSpaceHeld = false
-                activePanel?.overlayView.isSpaceHeld = false
-                return activeEditableTextView(in: event.window) != nil ? event : nil
-            }
-            return event
-        }
-
         guard event.type == .keyDown else { return event }
 
         // CRITICAL Chinese Pinyin IME safety: when composing marked text, NEVER intercept ESC, Return, Space, or numbers!
@@ -339,8 +335,7 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
             return event
         }
 
-        // Cmd+A: Snap active display panel's selection to full screen and enter/update .editing mode immediately.
-        if flags == .command && keyCode == 0 { // A
+        if settings.localShortcut(for: .captureFullScreen).matches(event) {
             selectFullScreenOnActivePanel()
             return nil
         }
@@ -354,13 +349,12 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
             return nil
         }
 
-        // Space hold to pan selection rect cleanly (works both while dragging a new selection and while editing!).
-        if keyCode == 49 && !flags.contains(.command) && !flags.contains(.control) &&
-            (annotationController != nil || (activePanel?.overlayView.isActivelyDraggingSelection ?? false)) {
-            if !event.isARepeat {
-                isSpaceHeld = true
-                activePanel?.overlayView.isSpaceHeld = true
-            }
+        if annotationController != nil, settings.localShortcut(for: .capturePin).matches(event) {
+            pinCurrentSelection()
+            return nil
+        }
+
+        if activePanel?.overlayView.handleSelectionMoveKey(event, combo: moveKey) == true {
             return nil
         }
 
@@ -378,14 +372,6 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
         if flags == .command && keyCode == 8 { // C
             if annotationController != nil {
                 finishCopyCurrentSelection()
-                return nil
-            }
-        }
-
-        // Cmd+T: Convert selection (with vector AnnotationDocument!) into a floating Pin.
-        if flags == .command && keyCode == 17 { // T
-            if annotationController != nil {
-                pinCurrentSelection()
                 return nil
             }
         }
@@ -856,7 +842,6 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
         isShiftHeld = false
         otherKeyDuringShift = false
         didDragDuringShift = false
-        isSpaceHeld = false
         isSavePanelOpen = false
 
         autoreleasepool {

@@ -1,5 +1,7 @@
 import AppKit
+import Carbon.HIToolbox
 import ClipPinAnnotation
+import ClipPinCore
 import Testing
 @testable import ClipPinCapture
 
@@ -9,10 +11,15 @@ struct CaptureOverlayTests {
     private func makeOverlay() throws -> CaptureOverlayView {
         _ = NSApplication.shared
         let screen = try #require(NSScreen.main)
-        let image = try #require(CGContext(
+        let context = try #require(CGContext(
             data: nil, width: 1200, height: 800, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        )?.makeImage())
+        ))
+        context.setFillColor(NSColor.black.cgColor)
+        context.fill(CGRect(x: 0, y: 0, width: 600, height: 800))
+        context.setFillColor(NSColor.white.cgColor)
+        context.fill(CGRect(x: 600, y: 0, width: 600, height: 800))
+        let image = try #require(context.makeImage())
         let frame = CGRect(x: 0, y: 0, width: image.width, height: image.height)
         let snapshot = DisplayCaptureSnapshot(
             screen: screen, displayID: CaptureGeometry.screenDisplayID(for: screen),
@@ -27,6 +34,41 @@ struct CaptureOverlayTests {
         guard !view.isHidden else { return [] }
         if let control = view as? NSControl, control.action != nil { return [control] }
         return view.subviews.flatMap { controls(in: $0) }
+    }
+
+    @Test("The selection stays colored on black and white backgrounds from hover through editing")
+    func selectionOutline() throws {
+        let overlay = try makeOverlay()
+        defer { overlay.teardown() }
+        let rect = CGRect(x: 200, y: 200, width: 800, height: 400)
+        let bitmap = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 1200, pixelsHigh: 800, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .calibratedRGB,
+            bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        func checkBorder(_ selection: CGRect) throws {
+            overlay.cacheDisplay(in: overlay.bounds, to: bitmap)
+            for x in [Int(selection.minX), Int(selection.maxX) - 1] {
+                let color = try #require(bitmap.colorAt(x: x, y: 300)?.usingColorSpace(.sRGB))
+                #expect(color.greenComponent > 0.6)
+                #expect(color.blueComponent - color.redComponent > 0.7)
+            }
+            // At the screen edge the outline moves one point inward.
+            let rightEdge = min(Int(selection.maxX), bitmap.pixelsWide - 1)
+            let rim = try #require(bitmap.colorAt(x: rightEdge - 2, y: 300))
+            #expect(rim.brightnessComponent < 0.6)
+        }
+
+        overlay.setWindowSnapshots([WindowSnapshot(
+            windowID: 1, ownerPID: 1, ownerName: "Test", title: "", appIcon: nil, appKitFrame: rect
+        )])
+        overlay.seedHover(atLocalPoint: CGPoint(x: rect.midX, y: rect.midY))
+        try checkBorder(rect)
+        overlay.applySelectionForShowcase(rect, asActiveDrag: true)
+        try checkBorder(rect)
+        overlay.applySelectionForShowcase(rect)
+        try checkBorder(rect)
+        try checkBorder(overlay.selectFullScreen())
     }
 
     @Test("Toolbar controls receive clicks below, above and inside a selection")
@@ -86,6 +128,54 @@ struct CaptureOverlayTests {
         #expect(didFinish)
     }
 
+    @Test("Remapped capture keys select, pan and pin without also triggering the defaults")
+    func remappedCaptureKeys() throws {
+        let suite = "ClipPinCapture.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(userDefaults: defaults)
+        settings.setLocalShortcut(KeyCombo(keyCode: UInt32(kVK_ANSI_G), carbonModifiers: UInt32(cmdKey)), for: .captureFullScreen)
+        settings.setLocalShortcut(KeyCombo(keyCode: UInt32(kVK_ANSI_J), carbonModifiers: UInt32(cmdKey)), for: .captureMoveSelection)
+        settings.setLocalShortcut(KeyCombo(keyCode: UInt32(kVK_ANSI_K), carbonModifiers: UInt32(optionKey)), for: .capturePin)
+        let coordinator = ScreenCaptureCoordinator.shared
+        var pinned = false
+        let previous = coordinator.onRequestCreatePin
+        coordinator.onRequestCreatePin = { _ in pinned = true }
+        defer {
+            coordinator.cancelCapture()
+            coordinator.onRequestCreatePin = previous
+        }
+        coordinator.startCaptureForTesting(snapshots: [try makeOverlay().snapshot])
+        let panel = try #require(coordinator.activeOverlayPanelForTesting)
+        let overlay = panel.overlayView
+        @discardableResult
+        func dispatch(_ code: Int, _ flags: NSEvent.ModifierFlags, _ type: NSEvent.EventType = .keyDown) throws -> Bool {
+            let event = try #require(NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: panel.windowNumber,
+                context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: UInt16(code)
+            ))
+            return coordinator.processKeyEventForTesting(event, settings: settings) == nil
+        }
+        #expect(try !dispatch(kVK_ANSI_A, .command))
+        #expect(overlay.selectionLocalRect == nil)
+        #expect(try dispatch(kVK_ANSI_G, .command))
+        #expect(overlay.selectionLocalRect == overlay.bounds)
+        #expect(try !dispatch(kVK_Space, []))
+        #expect(!overlay.isMoveKeyHeld)
+        #expect(try dispatch(kVK_ANSI_J, .command))
+        #expect(overlay.isMoveKeyHeld)
+        try dispatch(kVK_Command, [], .flagsChanged)
+        #expect(!overlay.isMoveKeyHeld)
+        try dispatch(kVK_ANSI_J, .command)
+        try dispatch(kVK_ANSI_J, [], .keyUp)
+        #expect(!overlay.isMoveKeyHeld)
+        #expect(try !dispatch(kVK_ANSI_T, .command))
+        #expect(!pinned)
+        #expect(try dispatch(kVK_ANSI_K, .option))
+        #expect(pinned)
+        #expect(!coordinator.isCapturing)
+    }
+
     @Test("Canvas children get clicks but resize handles and space-drag stay on the overlay")
     func canvasHits() throws {
         let overlay = try makeOverlay()
@@ -104,7 +194,11 @@ struct CaptureOverlayTests {
         #expect(overlay.hitTest(point) === text)
         #expect(overlay.hitTest(overlay.convert(NSPoint(x: rect.midX, y: rect.maxY), to: host)) === overlay)
         #expect(overlay.hitTest(NSPoint(x: 5, y: 5)) == nil)
-        overlay.isSpaceHeld = true
+        let space = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+            context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49
+        ))
+        #expect(overlay.handleSelectionMoveKey(space, combo: LocalShortcutAction.captureMoveSelection.defaultCombo))
         #expect(overlay.hitTest(point) === overlay)
     }
 }

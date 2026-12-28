@@ -449,7 +449,8 @@ public enum PinShowcaseRenderer {
             .font: NSFont.systemFont(ofSize: 12, weight: .regular),
             .foregroundColor: NSColor.white.withAlphaComponent(0.78)
         ]
-        ("双指捏合缩放 · 磁吸对齐 · ⌘拖拽导出 · 双击折叠胶囊" as NSString)
+        let dragModifier = LocalShortcutAction.pinDragExport.defaultCombo.displayString
+        ("双指捏合缩放 · 磁吸对齐 · \(dragModifier)拖拽导出 · 双击折叠胶囊" as NSString)
             .draw(at: NSPoint(x: 22, y: logicalH - 110), withAttributes: subAttrs)
 
         let cardRect = NSRect(x: 26, y: 30, width: 176, height: 54)

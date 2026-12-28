@@ -1359,7 +1359,7 @@ final class ClipboardRowCellView: NSTableCellView {
 
 final class ClipboardFooterBarView: NSView {
     private let countLabel = NSTextField(labelWithString: "0 项")
-    private let hints = NSTextField(labelWithString: "↵ 粘贴　⌥↵ 纯文本　⌥D 贴图")
+    private let hints = NSTextField(labelWithString: "")
     let moreButton = NSButton(title: "更多", target: nil, action: nil)
 
     override init(frame frameRect: NSRect) {
@@ -1406,6 +1406,12 @@ final class ClipboardFooterBarView: NSView {
     required init?(coder: NSCoder) { nil }
 
     func updateCount(displayed: Int, totalBeforeFilter: Int, isFiltered: Bool) {
+        let actions: [LocalShortcutAction] = [.clipboardPaste, .clipboardPastePlain, .clipboardPinDesktop]
+        hints.stringValue = actions.compactMap { action -> String? in
+            let combo = AppSettings.shared.localShortcut(for: action)
+            let title = action == .clipboardPastePlain ? "纯文本" : action.localizedTitle
+            return combo.isDisabled ? nil : "\(combo.displayString) \(title)"
+        }.joined(separator: "　")
         hints.isHidden = displayed == 0
         moreButton.isHidden = displayed == 0
         moreButton.isEnabled = displayed > 0

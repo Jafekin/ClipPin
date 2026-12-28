@@ -757,6 +757,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func handleOpenHotkeyConflicts() {
+        ensureSettingsController().viewModel.shortcutScope = nil
         openSettings(tab: .hotkeys)
     }
 

@@ -19,7 +19,7 @@ let package = Package(
         ),
         .target(
             name: "ClipPinAnnotation",
-            dependencies: []
+            dependencies: ["ClipPinCore"]
         ),
         .target(
             name: "ClipPinClipboard",
@@ -49,19 +49,19 @@ let package = Package(
         ),
         .testTarget(
             name: "ClipPinAnnotationTests",
-            dependencies: ["ClipPinAnnotation"]
+            dependencies: ["ClipPinCore", "ClipPinAnnotation"]
         ),
         .testTarget(
             name: "ClipPinCaptureTests",
-            dependencies: ["ClipPinCapture", "ClipPinAnnotation"]
+            dependencies: ["ClipPinCore", "ClipPinCapture", "ClipPinAnnotation"]
         ),
         .testTarget(
             name: "ClipPinClipboardTests",
-            dependencies: ["ClipPinClipboard"]
+            dependencies: ["ClipPinCore", "ClipPinClipboard"]
         ),
         .testTarget(
             name: "ClipPinPinningTests",
-            dependencies: ["ClipPinPinning", "ClipPinAnnotation"]
+            dependencies: ["ClipPinCore", "ClipPinPinning", "ClipPinAnnotation"]
         )
     ]
 )

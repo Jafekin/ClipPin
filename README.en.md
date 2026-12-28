@@ -88,7 +88,8 @@ Screen capture requires Screen Recording permission. Open **设置 → 截图与
 
 Click the paper clip in the menu bar and choose **设置…**.
 
-- **Open near the pointer** by enabling 在鼠标指针旁打开剪贴板 under 剪贴板与存储. By default the panel opens near the top center of the display under your pointer.
+- **Choose where the panel opens** under 剪贴板与存储. Turn on 输入时在文字光标旁打开剪贴板 to place it next to the text cursor when editing. This takes priority over 在鼠标指针旁打开剪贴板. Without Accessibility permission or a usable cursor location, the panel opens beside the pointer if enabled, or near the top center of its display.
+- **Customize shortcuts** under 快捷键. Pick the global, clipboard, capture or pin group. Clicking a [shortcut summary](docs/shortcuts.en.md) under 关于 also opens that group.
 - **Set the history limit** under 剪贴板与存储. The default is 200 entries, adjustable from 50 to 1,000. Items pinned to the list with `⌥P` are exempt.
 - **Choose an app icon** under 截图与通用. The three options are blue on porcelain, white on graphite and ink on ivory. Color in the menu bar is optional. Changes take effect in the app immediately. Finder shows blue on porcelain for downloads and uses your last choice for local builds.
 - **Resolve shortcut conflicts** under 快捷键 when an orange dot appears beside the menu bar icon. Click a shortcut to reassign it.

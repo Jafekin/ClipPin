@@ -1,4 +1,5 @@
 import AppKit
+import ClipPinCore
 import CoreGraphics
 import Foundation
 
@@ -73,6 +74,7 @@ private final class AnnotationInlineTextView: NSTextView {
 
 final class AnnotationCanvasView: NSView, NSTextViewDelegate {
     weak var delegate: AnnotationCanvasDelegate?
+    var shortcutSettings: AppSettings = .shared
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
@@ -832,8 +834,7 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
 
-        // Cmd+D -> Duplicate selected item with slight offset
-        if flags == .command && (chars == "d" || event.keyCode == 2) {
+        if shortcutSettings.localShortcut(for: .duplicateAnnotation).matches(event) {
             if delegate.canvasDidDuplicateSelectedItem() {
                 needsDisplay = true
                 return true
@@ -884,8 +885,7 @@ final class AnnotationCanvasView: NSView, NSTextViewDelegate {
             return
         }
 
-        // Cmd+D -> Duplicate selected item
-        if flags == .command && (chars == "d" || keyCode == 2) {
+        if shortcutSettings.localShortcut(for: .duplicateAnnotation).matches(event) {
             if delegate.canvasDidDuplicateSelectedItem() {
                 needsDisplay = true
                 return

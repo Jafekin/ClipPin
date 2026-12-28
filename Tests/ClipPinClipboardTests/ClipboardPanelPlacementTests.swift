@@ -1,3 +1,4 @@
+import ApplicationServices
 import Foundation
 import Testing
 @testable import ClipPinClipboard
@@ -23,6 +24,80 @@ struct ClipboardPanelPlacementTests {
         let flipped = placement.openingFrame(near: edge)
         #expect(flipped.maxX == edge.x - 12)
         #expect(flipped.minY == edge.y + 12)
+    }
+
+    @Test func acceptsOnlyAnInsertionPointOutsideOfSecureFields() throws {
+        var range = CFRange(location: 0, length: 0)
+        let caret = try #require(AXValueCreate(.cfRange, &range))
+        var field: [String: AnyObject] = [kAXSelectedTextRangeAttribute: caret]
+        #expect(ClipboardCaret.insertionPoint(in: field, valueIsWritable: true) != nil)
+        field[kAXSubroleAttribute] = kAXSecureTextFieldSubrole as NSString
+        #expect(ClipboardCaret.insertionPoint(in: field, valueIsWritable: true) == nil)
+        field = [kAXSelectedTextRangeAttribute: NSNull()]
+        #expect(ClipboardCaret.insertionPoint(in: field, valueIsWritable: true) == nil)
+        for var invalid in [CFRange(location: -1, length: 0), CFRange(location: 4, length: 2)] {
+            let value = try #require(AXValueCreate(.cfRange, &invalid))
+            field[kAXSelectedTextRangeAttribute] = value
+            #expect(ClipboardCaret.insertionPoint(in: field, valueIsWritable: true) == nil)
+        }
+    }
+
+    @Test func distinguishesWebEditorsFromReadOnlyText() throws {
+        var range = CFRange(location: 5, length: 0)
+        let caret = try #require(AXValueCreate(.cfRange, &range))
+        var field: [String: AnyObject] = [kAXSelectedTextRangeAttribute: caret]
+        #expect(ClipboardCaret.insertionPoint(in: field, valueIsWritable: false) == nil)
+        field["AXEditable"] = NSNumber(value: true)
+        #expect(ClipboardCaret.insertionPoint(in: field, valueIsWritable: false) != nil)
+        field[kAXEnabledAttribute] = NSNumber(value: false)
+        #expect(ClipboardCaret.insertionPoint(in: field, valueIsWritable: true) == nil)
+        field = [kAXSelectedTextRangeAttribute: caret, kAXIsEditableAttribute: NSNumber(value: false)]
+        #expect(ClipboardCaret.insertionPoint(in: field, valueIsWritable: true) == nil)
+    }
+
+    @Test func zeroWidthCaretUsesItsDisplayAndThePrimaryScreenOrigin() throws {
+        let primary = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let bounds = CGRect(x: -1100, y: -90, width: 0, height: 22)
+        let caret = try #require(ClipboardCaret.appKitRect(from: bounds, primaryTop: primary.maxY))
+        #expect(caret == CGRect(x: -1100, y: 968, width: 0, height: 22))
+        let frame = try #require(ClipboardPanelPlacement.openingFrame(
+            nearCaret: caret, size: collapsed, visibleFrames: [primary, visible]
+        ))
+        #expect(visible.contains(frame))
+        #expect(frame.minX == caret.maxX + 12)
+        #expect(frame.maxY == caret.minY - 12)
+    }
+
+    @Test func caretNearBottomRightClearsTheWholeLine() throws {
+        let caret = CGRect(x: -28, y: 91, width: 2, height: 24)
+        let frame = try #require(ClipboardPanelPlacement.openingFrame(
+            nearCaret: caret, size: collapsed, visibleFrames: [visible]
+        ))
+        #expect(frame.maxX == caret.minX - 12)
+        #expect(frame.minY == caret.maxY + 12)
+        #expect(visible.insetBy(dx: 14, dy: 14).contains(frame))
+    }
+
+    @Test func widePreviewAvoidsCoveringACentralCaret() throws {
+        let size = CGSize(width: 920, height: 588)
+        for y in [visible.midY - 30, visible.midY + 30] {
+            let caret = CGRect(x: visible.midX, y: y, width: 0, height: 20)
+            let frame = try #require(ClipboardPanelPlacement.openingFrame(
+                nearCaret: caret, size: size, visibleFrames: [visible]
+            ))
+            #expect(visible.insetBy(dx: 14, dy: 14).contains(frame))
+            #expect(frame.width == size.width)
+            #expect(frame.maxY <= caret.minY - 12 || frame.minY >= caret.maxY + 12)
+        }
+    }
+
+    @Test func missingOrOffscreenCaretAllowsFallbackPlacement() {
+        #expect(ClipboardCaret.appKitRect(from: .zero, primaryTop: 900) == nil)
+        #expect(ClipboardCaret.appKitRect(from: .null, primaryTop: 900) == nil)
+        let offscreen = CGRect(x: 3, y: 44, width: 1, height: 16)
+        #expect(ClipboardPanelPlacement.openingFrame(
+            nearCaret: offscreen, size: collapsed, visibleFrames: [visible]
+        ) == nil)
     }
 
     @Test func panelStaysInsideVisibleAreaAcrossDisplays() {

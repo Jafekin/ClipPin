@@ -320,6 +320,57 @@ final class ClipPinCoreTests {
         #expect(!AppSettings(userDefaults: testDefaults).clipboardOpensAtMouse)
     }
 
+    @Test func caretPlacementIsIndependentOfPointerPreference() {
+        #expect(!settings.clipboardPanelFollowsCaret)
+        settings.clipboardOpensAtMouse = true
+        settings.clipboardPanelFollowsCaret = true
+        let reloaded = AppSettings(userDefaults: testDefaults)
+        #expect(reloaded.clipboardPanelFollowsCaret)
+        #expect(reloaded.clipboardOpensAtMouse)
+        reloaded.clipboardOpensAtMouse = false
+        #expect(AppSettings(userDefaults: testDefaults).clipboardPanelFollowsCaret)
+    }
+
+    @Test func localShortcutDefaultsCustomizationAndDisable() {
+        let expected = ["↩", "⌥↩", "⌘S", "⌥D", "⌥P", "⌘A", "Space", "⌘D", "⌘T", "⌘0", "⌘R", "⌘E", "⌘"]
+        let actions = LocalShortcutScope.allCases.flatMap(\.actions)
+        #expect(actions.map { settings.localShortcut(for: $0).displayString } == expected)
+        for action in actions {
+            #expect(settings.localShortcutError(action.defaultCombo, for: action) == nil)
+        }
+        let custom = KeyCombo(keyCode: UInt32(kVK_ANSI_K), carbonModifiers: UInt32(optionKey | cmdKey))
+        settings.setLocalShortcut(custom, for: .clipboardPaste)
+        settings.setLocalShortcut(.disabled(), for: .capturePin)
+        settings.setLocalShortcut(.modifiersOnly([.option, .shift]), for: .pinDragExport)
+        let reloaded = AppSettings(userDefaults: testDefaults)
+        #expect(reloaded.localShortcut(for: .clipboardPaste) == custom)
+        #expect(reloaded.localShortcut(for: .capturePin).isDisabled)
+        #expect(reloaded.localShortcut(for: .capturePin).tooltip("贴到桌面") == "贴到桌面")
+        #expect(reloaded.localShortcut(for: .pinDragExport).displayString == "⌥⇧")
+        #expect(reloaded.hotkey(for: .toggleClipboard) == AppSettings.defaultHotkey(for: .toggleClipboard))
+        for action in actions { reloaded.setLocalShortcut(action.defaultCombo, for: action) }
+        #expect(testDefaults.object(forKey: "ClipPin.localShortcuts") == nil)
+    }
+
+    @Test func localShortcutValidationRespectsSharedCanvasAndTyping() {
+        let fixed = KeyCombo(keyCode: UInt32(kVK_ANSI_R), carbonModifiers: UInt32(cmdKey | shiftKey))
+        let letter = KeyCombo(keyCode: UInt32(kVK_ANSI_K), carbonModifiers: 0)
+        #expect(settings.localShortcutError(fixed, for: .pinRotate) != nil)
+        #expect(settings.localShortcutError(letter, for: .clipboardPaste) != nil)
+        #expect(settings.localShortcutError(letter, for: .captureMoveSelection) == nil)
+        #expect(settings.localShortcutError(.modifiersOnly(.option), for: .pinDragExport) == nil)
+        #expect(settings.localShortcutError(.modifiersOnly(.control), for: .pinDragExport) != nil)
+        #expect(settings.localShortcutError(.modifiersOnly(.shift), for: .clipboardPaste) != nil)
+        #expect(settings.localShortcutError(settings.hotkey(for: .toggleClipboard), for: .capturePin) != nil)
+        let duplicate = settings.localShortcut(for: .duplicateAnnotation)
+        #expect(settings.localShortcutError(duplicate, for: .clipboardTogglePin) == nil)
+        #expect(settings.localShortcutError(duplicate, for: .capturePin) != nil)
+        #expect(settings.localShortcutError(duplicate, for: .pinRotate) != nil)
+        #expect(settings.localShortcutError(.disabled(), for: .capturePin) == nil)
+        settings.setLocalShortcut(.disabled(), for: .duplicateAnnotation)
+        #expect(settings.localShortcutError(duplicate, for: .pinRotate) == nil)
+    }
+
     @Test func keyComboDisplayStringAndSettingsPersistence() {
         #expect(settings.maxHistoryItems == 200)
         #expect(settings.hotkey(for: .screenshotEdit).displayString == "⌃⇧A")

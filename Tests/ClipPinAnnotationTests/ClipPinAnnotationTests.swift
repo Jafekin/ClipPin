@@ -1,4 +1,5 @@
 import AppKit
+import ClipPinCore
 import CoreGraphics
 import Foundation
 import Testing
@@ -1564,8 +1565,21 @@ struct ClipPinAnnotationTests {
         #expect(clone1.id != rectItem.id)
         #expect(controller.selectedItemID == clone1.id)
 
-        // Second Cmd+D via keyDown chains offset cleanly from clone1 -> clone2
-        canvas.keyDown(with: cmdDEvent)
+        // Rebinding on a live canvas must affect both key dispatch paths.
+        let suite = "ClipPinCanvas.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        canvas.shortcutSettings = AppSettings(userDefaults: defaults)
+        let replacement = KeyCombo(keyCode: 40, carbonModifiers: KeyCombo.carbonModifiers(from: .option))
+        canvas.shortcutSettings.setLocalShortcut(replacement, for: .duplicateAnnotation)
+        #expect(!canvas.performKeyEquivalent(with: cmdDEvent))
+        let optionK = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .option, timestamp: 0, windowNumber: 0,
+            context: nil, characters: "k", charactersIgnoringModifiers: "k", isARepeat: false, keyCode: 40
+        ))
+        canvas.keyDown(with: optionK)
+        canvas.shortcutSettings.setLocalShortcut(.disabled(), for: .duplicateAnnotation)
+        #expect(!canvas.performKeyEquivalent(with: optionK))
         #expect(controller.document.items.count == 3)
         let clone2 = controller.document.items[2]
         #expect(clone2.id != clone1.id)

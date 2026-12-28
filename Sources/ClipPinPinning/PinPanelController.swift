@@ -277,7 +277,7 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
                 PinActionButtonSpec(id: .copy, symbolName: "doc.on.doc", tooltip: "复制图片 (⌘C)", isDestructive: false) { [weak self] in
                     self?.copyPrimaryContent()
                 },
-                PinActionButtonSpec(id: .annotate, symbolName: "pencil.tip", tooltip: "二次标注 (⌘E)", isDestructive: false) { [weak self] in
+                PinActionButtonSpec(id: .annotate, symbolName: "pencil.tip", tooltip: "二次标注", isDestructive: false) { [weak self] in
                     self?.toggleAnnotationMode()
                 },
                 PinActionButtonSpec(id: .ocr, symbolName: "text.viewfinder", tooltip: "提取文字/二维码 (OCR)", isDestructive: false) { [weak self] in
@@ -445,6 +445,10 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
     private func refreshActionStripVisibility(animated: Bool = true) {
         guard let strip = actionStripView else { return }
         let shouldShow = isPointerInside && !isCollapsed && !isAnimatingCollapse && !isClickThroughLocked
+        if shouldShow && isImagePin {
+            let shortcut = panel.shortcutSettings.localShortcut(for: .pinAnnotate)
+            strip.setTooltip(shortcut.tooltip("二次标注"), for: .annotate)
+        }
         let minWidth: CGFloat = isImagePin ? 182 : 102
         let minHeight: CGFloat = isImagePin ? 38 : 72
         strip.setVisible(shouldShow && panel.frame.width >= minWidth && panel.frame.height >= minHeight, animated: animated)
@@ -776,7 +780,7 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
         document
     }
 
-    /// Losslessly rotates an Image Pin by 90° CW (`⌘R`) or CCW (`⇧⌘R`), transforming vector
+    /// Losslessly rotates an Image Pin by 90° CW or CCW, transforming vector
     /// `AnnotationDocument` items in place without flattening and swapping `expandedFrame` dimensions
     /// around the pin's current center (clamped to `screen.visibleFrame`).
     @discardableResult
@@ -1093,7 +1097,23 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
     }
 
     private func handleKeyEquivalent(_ event: NSEvent) -> Bool {
+        let settings = panel.shortcutSettings
+        // Text pins use a selectable, read-only text view. Keep zoom available there
+        // while leaving editing shortcuts to the annotation text responder.
+        if !isClickThroughLocked, (!isImagePin || !hasActiveTextResponder),
+           settings.localShortcut(for: .pinOriginalSize).matches(event) {
+            resetZoomToOneToOne()
+            return true
+        }
         if hasActiveTextResponder { return false }
+
+        if settings.localShortcut(for: .pinRotate).matches(event) {
+            return rotateImage90(clockwise: true)
+        }
+        if isImagePin && !isClickThroughLocked && settings.localShortcut(for: .pinAnnotate).matches(event) {
+            toggleAnnotationMode()
+            return true
+        }
 
         let flags = event.modifierFlags.intersection([.command, .option, .shift, .control])
         guard flags.contains(.command) else { return false }
@@ -1109,10 +1129,7 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
         // ⇧⌘R -> Rotate Image Pin 90° Counter-Clockwise; ⇧⌘= (⌘+) -> Zoom In +10%
         if flags == [.command, .shift] {
             if code == kVK_ANSI_R || key == "r" {
-                if isImagePin && !isAnnotating && !isClickThroughLocked {
-                    return rotateImage90(clockwise: false)
-                }
-                return false
+                return rotateImage90(clockwise: false)
             }
             if (code == kVK_ANSI_Equal || code == kVK_ANSI_KeypadPlus || key == "=" || key == "+") && !isClickThroughLocked {
                 stepKeyboardZoom(by: 0.10)
@@ -1122,12 +1139,6 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
         }
 
         if flags == .command {
-            if code == kVK_ANSI_R || key == "r" {
-                if isImagePin && !isAnnotating && !isClickThroughLocked {
-                    return rotateImage90(clockwise: true)
-                }
-                return false
-            }
             if code == kVK_ANSI_C || key == "c" {
                 if isAnnotating {
                     commitAnnotationAndExit(copyResult: true)
@@ -1135,12 +1146,6 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
                 }
                 copyPrimaryContent()
                 return true
-            }
-            if code == kVK_ANSI_E || key == "e" {
-                if isImagePin && !isClickThroughLocked {
-                    toggleAnnotationMode()
-                    return true
-                }
             }
             if code == kVK_ANSI_S || key == "s" {
                 if isImagePin {
@@ -1150,10 +1155,6 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
             }
             if code == kVK_ANSI_L || key == "l" {
                 setClickThroughLocked(!isClickThroughLocked)
-                return true
-            }
-            if (code == kVK_ANSI_0 || code == kVK_ANSI_Keypad0 || key == "0") && !isClickThroughLocked {
-                resetZoomToOneToOne()
                 return true
             }
             if (code == kVK_ANSI_Equal || code == kVK_ANSI_KeypadPlus || key == "=" || key == "+") && !isClickThroughLocked {
@@ -1572,11 +1573,12 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
         }
 
         if isImagePin {
+            let annotate = panel.shortcutSettings.localShortcut(for: .pinAnnotate)
             addMenuItem(
                 to: menu,
                 title: "二次标注",
-                key: "e",
-                modifiers: [.command],
+                key: annotate.menuKeyEquivalent,
+                modifiers: annotate.nsEventModifierFlags,
                 symbol: "pencil.tip",
                 symbolConfig: symbolConfig,
                 state: isAnnotating ? .on : .off
@@ -1595,11 +1597,12 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
                 self?.toggleOrTriggerOCR()
             }
             let canRotate = !isAnnotating && !isClickThroughLocked
+            let rotate = panel.shortcutSettings.localShortcut(for: .pinRotate)
             addMenuItem(
                 to: menu,
                 title: "顺时针旋转 90°",
-                key: "r",
-                modifiers: [.command],
+                key: rotate.menuKeyEquivalent,
+                modifiers: rotate.nsEventModifierFlags,
                 symbol: "rotate.right",
                 fallbackSymbol: "arrow.clockwise",
                 symbolConfig: symbolConfig,
@@ -1664,14 +1667,15 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
             self?.stepKeyboardZoom(by: -0.10)
         }
         zoomSubmenu.addItem(.separator())
+        let originalSize = panel.shortcutSettings.localShortcut(for: .pinOriginalSize)
         for preset in [0.50, 1.00, 1.50, 200.0 / 100.0] as [CGFloat] {
             let isDefault = abs(preset - 1.0) < 0.001
             let item = NSMenuItem(
                 title: "\(Int((preset * 100).rounded()))%",
                 action: #selector(handleMenuAction(_:)),
-                keyEquivalent: isDefault ? "0" : ""
+                keyEquivalent: isDefault ? originalSize.menuKeyEquivalent : ""
             )
-            item.keyEquivalentModifierMask = isDefault ? [.command] : []
+            item.keyEquivalentModifierMask = isDefault ? originalSize.nsEventModifierFlags : []
             item.target = self
             item.state = abs(zoomScale - preset) < 0.025 ? .on : .off
             item.representedObject = MenuClosureBox { [weak self] in

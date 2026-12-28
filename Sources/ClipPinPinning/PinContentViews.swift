@@ -52,6 +52,7 @@ private func drawOpticallyCenteredText(
 // MARK: - PinPanel
 
 final class PinPanel: NSPanel {
+    var shortcutSettings: AppSettings = .shared
     var onEscape: (() -> Bool)?
     var onShortcut: ((NSEvent) -> Bool)?
     var onKeyDownEvent: ((NSEvent) -> Bool)?
@@ -148,7 +149,12 @@ final class PinPanel: NSPanel {
     }
 }
 
-// MARK: - Shared Drag & Command-Drag Gesture Tracker
+// MARK: - Window movement and drag export
+
+private func matchesExportDrag(_ event: NSEvent, in window: NSWindow?) -> Bool {
+    let settings = (window as? PinPanel)?.shortcutSettings ?? .shared
+    return settings.localShortcut(for: .pinDragExport).matches(event)
+}
 
 final class PinSurfaceDragTracker {
     private var startMouseScreen: CGPoint?
@@ -168,14 +174,14 @@ final class PinSurfaceDragTracker {
         window.makeKeyAndOrderFront(nil)
         didStartExternalDrag = false
 
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if event.clickCount == 2 && !flags.contains(.command) {
+        let exporting = matchesExportDrag(event, in: window)
+        if event.clickCount == 2 && !exporting {
             reset()
             onDoubleClick?()
             return
         }
 
-        if flags.contains(.command) {
+        if exporting {
             pendingCommandDownEvent = event
             startWindowOrigin = nil
             lastRawOrigin = nil
@@ -1401,9 +1407,7 @@ private final class PinSelectableTextView: NSTextView {
     override func mouseDown(with event: NSEvent) {
         window?.makeKeyAndOrderFront(nil)
         didTriggerCommandDrag = false
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-
-        if flags.contains(.command) {
+        if matchesExportDrag(event, in: window) {
             pendingCommandDownEvent = event
             return
         }
@@ -2268,6 +2272,10 @@ final class PinActionStripView: NSVisualEffectView {
 
     func setActive(_ active: Bool, for id: PinActionButtonID) {
         buttonsByID[id]?.isActiveState = active
+    }
+
+    func setTooltip(_ text: String, for id: PinActionButtonID) {
+        buttonsByID[id]?.toolTip = text
     }
 
     func setVisible(_ visible: Bool, animated: Bool = true) {
