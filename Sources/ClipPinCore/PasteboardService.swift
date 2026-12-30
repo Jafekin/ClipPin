@@ -17,24 +17,44 @@ public final class PasteboardService {
         "com.agilebits.onepassword"
     ]
 
+    public struct PendingSourceAttribution: Equatable, Sendable {
+        public let changeCount: Int
+        public let sourceApp: SourceAppInfo?
+
+        public init(changeCount: Int, sourceApp: SourceAppInfo?) {
+            self.changeCount = changeCount
+            self.sourceApp = sourceApp
+        }
+    }
+
     public var onItemsChanged: (() -> Void)?
 
     private let pasteboard: NSPasteboard
     private let storage: ClipPinStorage
     private let settings: AppSettings
+    private let frontmostAppProvider: () -> SourceAppInfo?
+    private let currentBundleID: String?
+    private let stateLock = NSLock()
     private var monitorTimer: Timer?
     private var lastChangeCount: Int
+    private var pendingSourceAttribution: PendingSourceAttribution?
     private var notificationToken: NSObjectProtocol?
     private var pendingPasteGeneration: UInt64 = 0
 
     public init(
         pasteboard: NSPasteboard = .general,
         storage: ClipPinStorage = .shared,
-        settings: AppSettings = .shared
+        settings: AppSettings = .shared,
+        frontmostAppProvider: @escaping () -> SourceAppInfo? = {
+            SourceAppInfo(runningApplication: NSWorkspace.shared.frontmostApplication)
+        },
+        currentBundleID: String? = Bundle.main.bundleIdentifier
     ) {
         self.pasteboard = pasteboard
         self.storage = storage
         self.settings = settings
+        self.frontmostAppProvider = frontmostAppProvider
+        self.currentBundleID = currentBundleID
         self.lastChangeCount = pasteboard.changeCount
 
         self.notificationToken = NotificationCenter.default.addObserver(
@@ -55,7 +75,10 @@ public final class PasteboardService {
 
     public func startMonitoring() {
         guard monitorTimer == nil else { return }
+        stateLock.lock()
         lastChangeCount = pasteboard.changeCount
+        pendingSourceAttribution = nil
+        stateLock.unlock()
         let timer = Timer(timeInterval: 0.35, repeats: true) { [weak self] _ in
             self?.pollPasteboard()
         }
@@ -69,48 +92,124 @@ public final class PasteboardService {
         monitorTimer = nil
     }
 
+    /// Binds a one-shot source app attribution to a specific `NSPasteboard.changeCount`.
+    /// Consumed once on an exact `changeCount` match and unconditionally cleared on the
+    /// next poll or pasteboard write so it can never bleed into an unrelated user copy.
+    public func registerPendingSourceApp(_ sourceApp: SourceAppInfo?, forChangeCount changeCount: Int) {
+        let sanitized = sourceApp?.excludingSelf(currentBundleID: currentBundleID)
+        stateLock.lock()
+        pendingSourceAttribution = PendingSourceAttribution(
+            changeCount: changeCount,
+            sourceApp: sanitized
+        )
+        stateLock.unlock()
+    }
+
+    internal func peekPendingSourceAttributionForTesting() -> PendingSourceAttribution? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return pendingSourceAttribution
+    }
+
+    internal func pollPasteboardNowForTesting() {
+        pollPasteboard()
+    }
+
     public func copyCGImageToClipboard(
         _ cgImage: CGImage,
         dpiScale: CGFloat = 2.0,
-        alsoAutoSaveIfEnabled: Bool = false
+        alsoAutoSaveIfEnabled: Bool = false,
+        sourceApp: SourceAppInfo? = nil
     ) {
         let safeScale = ImageCodec.sanitizedDPIScale(dpiScale)
-        autoreleasepool {
+        let wrote: Bool = autoreleasepool {
             guard let pngData = ImageCodec.encodePNGData(from: cgImage, dpiScale: safeScale) else {
-                return
+                return false
             }
             pasteboard.clearContents()
-            pasteboard.setData(pngData, forType: .png)
-            lastChangeCount = pasteboard.changeCount
+            let ok = pasteboard.setData(pngData, forType: .png)
+            let updatedCount = pasteboard.changeCount
+            stateLock.lock()
+            lastChangeCount = updatedCount
+            pendingSourceAttribution = nil
+            stateLock.unlock()
+            return ok
         }
+        guard wrote else { return }
 
         if alsoAutoSaveIfEnabled && settings.autoSaveScreenshots {
             storage.saveImageCopyToDirectory(cgImage, dpiScale: safeScale)
         }
 
-        let currentApp = NSRunningApplication.current
+        let resolvedSource = sourceApp?.excludingSelf(currentBundleID: currentBundleID)
         storage.storeImage(
             cgImage,
             dpiScale: safeScale,
-            sourceApp: currentApp,
+            sourceAppInfo: resolvedSource,
             triggerAutoOCR: true
         )
         notifyChangedOnMain()
     }
 
-    public func copyTextToClipboard(_ text: String, recordInHistory: Bool = true) {
+    public func copyTextToClipboard(
+        _ text: String,
+        recordInHistory: Bool = true,
+        sourceApp: SourceAppInfo? = nil
+    ) {
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
         if !recordInHistory {
             pasteboard.setData(Data(), forType: Self.transientPasteboardType)
             pasteboard.setData(Data(), forType: Self.autoGeneratedPasteboardType)
         }
-        lastChangeCount = pasteboard.changeCount
+        let updatedCount = pasteboard.changeCount
+        stateLock.lock()
+        lastChangeCount = updatedCount
+        pendingSourceAttribution = nil
+        stateLock.unlock()
 
         if recordInHistory && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            storage.upsertText(text, contentType: .text, sourceApp: NSRunningApplication.current)
+            let resolvedSource = sourceApp?.excludingSelf(currentBundleID: currentBundleID)
+            storage.upsertText(text, contentType: .text, sourceAppInfo: resolvedSource)
             notifyChangedOnMain()
         }
+    }
+
+    /// Copies encoded PNG bytes to the pasteboard without inserting/updating clipboard history
+    /// or overwriting an existing item's source app metadata (even when password filtering is off).
+    @discardableResult
+    public func copyImageDataWithoutRecording(_ pngData: Data) -> Bool {
+        pasteboard.clearContents()
+        let ok = pasteboard.setData(pngData, forType: .png)
+        pasteboard.setData(Data(), forType: Self.transientPasteboardType)
+        pasteboard.setData(Data(), forType: Self.autoGeneratedPasteboardType)
+        let updatedCount = pasteboard.changeCount
+        stateLock.lock()
+        lastChangeCount = updatedCount
+        pendingSourceAttribution = nil
+        stateLock.unlock()
+        return ok
+    }
+
+    /// Copies file URLs to the pasteboard without inserting/updating clipboard history
+    /// or overwriting an existing item's source app metadata.
+    @discardableResult
+    public func copyFileURLsWithoutRecording(_ urls: [URL], fallbackText: String) -> Bool {
+        pasteboard.clearContents()
+        let ok: Bool
+        if !urls.isEmpty && pasteboard.writeObjects(urls as [NSURL]) {
+            ok = true
+        } else {
+            ok = pasteboard.setString(fallbackText, forType: .string)
+        }
+        pasteboard.setData(Data(), forType: Self.transientPasteboardType)
+        pasteboard.setData(Data(), forType: Self.autoGeneratedPasteboardType)
+        let updatedCount = pasteboard.changeCount
+        stateLock.lock()
+        lastChangeCount = updatedCount
+        pendingSourceAttribution = nil
+        stateLock.unlock()
+        return ok
     }
 
     @discardableResult
@@ -158,7 +257,11 @@ public final class PasteboardService {
             }
         }
 
-        lastChangeCount = pasteboard.changeCount
+        let updatedCount = pasteboard.changeCount
+        stateLock.lock()
+        lastChangeCount = updatedCount
+        pendingSourceAttribution = nil
+        stateLock.unlock()
         guard wrote else { return false }
 
         if let targetApp {
@@ -285,14 +388,30 @@ public final class PasteboardService {
 
     private func pollPasteboard() {
         let currentCount = pasteboard.changeCount
-        guard currentCount != lastChangeCount else { return }
+        let matchedPending: PendingSourceAttribution?
+        stateLock.lock()
+        guard currentCount != lastChangeCount else {
+            stateLock.unlock()
+            return
+        }
         lastChangeCount = currentCount
+        let pending = pendingSourceAttribution
+        pendingSourceAttribution = nil
+        stateLock.unlock()
+
+        if let pending, pending.changeCount == currentCount {
+            matchedPending = pending
+        } else {
+            matchedPending = nil
+        }
 
         let types = pasteboard.types ?? []
-        let sourceApp = NSWorkspace.shared.frontmostApplication
+        let sourceApp: SourceAppInfo? = matchedPending != nil
+            ? matchedPending?.sourceApp
+            : frontmostAppProvider()
         if Self.shouldIgnorePasteboard(
             types: types,
-            sourceBundleID: sourceApp?.bundleIdentifier,
+            sourceBundleID: sourceApp?.bundleID,
             settings: settings
         ) {
             return
@@ -305,7 +424,7 @@ public final class PasteboardService {
                !urls.isEmpty {
                 let joined = urls.map(\.path).joined(separator: "\n")
                 if !joined.isEmpty {
-                    storage.upsertText(joined, contentType: .file, sourceApp: sourceApp)
+                    storage.upsertText(joined, contentType: .file, sourceAppInfo: sourceApp)
                     return true
                 }
             }
@@ -317,7 +436,7 @@ public final class PasteboardService {
                 storage.storeImage(
                     decoded.image,
                     dpiScale: decoded.dpiScale,
-                    sourceApp: sourceApp,
+                    sourceAppInfo: sourceApp,
                     triggerAutoOCR: true
                 )
                 return true
@@ -329,7 +448,7 @@ public final class PasteboardService {
                 storage.storeImage(
                     decoded.image,
                     dpiScale: decoded.dpiScale,
-                    sourceApp: sourceApp,
+                    sourceAppInfo: sourceApp,
                     triggerAutoOCR: true
                 )
                 return true
@@ -338,7 +457,7 @@ public final class PasteboardService {
             // 3. Fallback to plain string
             if let text = pasteboard.string(forType: .string),
                !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                storage.upsertText(text, contentType: .text, sourceApp: sourceApp)
+                storage.upsertText(text, contentType: .text, sourceAppInfo: sourceApp)
                 return true
             }
 

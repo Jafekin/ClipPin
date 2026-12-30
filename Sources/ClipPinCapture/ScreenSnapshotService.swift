@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import Foundation
 import ScreenCaptureKit
+import ClipPinCore
 
 struct DisplayCaptureSnapshot {
     let screen: NSScreen
@@ -176,7 +177,8 @@ enum ScreenSnapshotService {
         var results: [WindowSnapshot] = []
         results.reserveCapacity(rawList.count)
 
-        var appMetaCache: [pid_t: (name: String?, icon: NSImage?, policy: NSApplication.ActivationPolicy?)] = [:]
+        var appMetaCache: [pid_t: (bundleID: String?, name: String?, icon: NSImage?, policy: NSApplication.ActivationPolicy?)] = [:]
+        let currentBundleID = Bundle.main.bundleIdentifier
 
         for info in rawList {
             guard let validated = validateWindowInfo(
@@ -189,7 +191,7 @@ enum ScreenSnapshotService {
             }
             let pid = validated.ownerPID
 
-            let meta: (name: String?, icon: NSImage?, policy: NSApplication.ActivationPolicy?)
+            let meta: (bundleID: String?, name: String?, icon: NSImage?, policy: NSApplication.ActivationPolicy?)
             if let cached = appMetaCache[pid] {
                 meta = cached
             } else {
@@ -208,13 +210,30 @@ enum ScreenSnapshotService {
                     }
                     iconCopy = small
                 }
-                let entry = (running?.localizedName, iconCopy, running?.activationPolicy)
+                let entry = (running?.bundleIdentifier, running?.localizedName, iconCopy, running?.activationPolicy)
                 appMetaCache[pid] = entry
                 meta = entry
             }
 
+            if SourceAppInfo.isSelfApp(
+                bundleID: meta.bundleID,
+                pid: pid,
+                currentPID: excludingPID,
+                currentBundleID: currentBundleID
+            ) {
+                continue
+            }
+
+            if CaptureSourceAppResolver.isIgnoredSystemBundleID(meta.bundleID) {
+                continue
+            }
+
+            if meta.bundleID == "com.apple.finder" && validated.title.isEmpty && validated.isFullDisplayBackdrop {
+                continue
+            }
+
             // Filter out untitled background XPC daemon helper windows (.prohibited) and untitled non-.regular full-screen backdrops.
-            if meta.policy == .prohibited && validated.title.isEmpty {
+            if meta.policy == .prohibited && (validated.title.isEmpty || meta.bundleID == nil) {
                 continue
             }
             if validated.isFullDisplayBackdrop && validated.title.isEmpty && meta.policy != nil && meta.policy != .regular {
@@ -232,6 +251,7 @@ enum ScreenSnapshotService {
             results.append(WindowSnapshot(
                 windowID: validated.windowID,
                 ownerPID: pid,
+                ownerBundleID: meta.bundleID,
                 ownerName: resolvedOwner,
                 title: validated.title,
                 appIcon: meta.icon,

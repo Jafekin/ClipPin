@@ -210,6 +210,9 @@ final class LongShotController: NSObject {
     private var targetDisplayID: CGDirectDisplayID = 0
     private var targetScreenFrame: CGRect = .zero
     private var dpiScale: CGFloat = 2.0
+    private var sourceApp: SourceAppInfo?
+
+    var pasteboardService: PasteboardService = .shared
 
     private var borderPanel: NSPanel?
     private var controlPanel: NSPanel?
@@ -246,7 +249,8 @@ final class LongShotController: NSObject {
 
     func start(
         screenRect: CGRect, initialImage: CGImage, screen: NSScreen, dpiScale: CGFloat,
-        document: AnnotationDocument = AnnotationDocument()
+        document: AnnotationDocument = AnnotationDocument(),
+        sourceApp: SourceAppInfo? = nil
     ) {
         stopAndCleanup()
 
@@ -255,6 +259,7 @@ final class LongShotController: NSObject {
         self.targetDisplayID = CaptureGeometry.screenDisplayID(for: screen)
         self.targetScreenFrame = screen.frame
         self.dpiScale = max(1.0, dpiScale)
+        self.sourceApp = sourceApp
         if !document.isEmpty {
             stitcher.renderFirstFrame = { image in
                 AnnotationRenderer().renderCompositeCGImage(baseImage: image, dpiScale: dpiScale, document: document)
@@ -714,7 +719,13 @@ final class LongShotController: NSObject {
             return
         }
         let scale = dpiScale
-        PasteboardService.shared.copyCGImageToClipboard(final, dpiScale: scale, alsoAutoSaveIfEnabled: true)
+        let resolvedSourceApp = sourceApp ?? FrontmostAppTracker.shared.snapshotCurrentExternalApp()
+        pasteboardService.copyCGImageToClipboard(
+            final,
+            dpiScale: scale,
+            alsoAutoSaveIfEnabled: true,
+            sourceApp: resolvedSourceApp
+        )
         ToastHUD.show(message: "已复制长截图 (\(final.width)×\(final.height))")
         stopAndCleanup()
     }
@@ -734,12 +745,14 @@ final class LongShotController: NSObject {
             width: targetRect.width,
             height: logicalHeight
         )
+        let resolvedSourceApp = sourceApp ?? FrontmostAppTracker.shared.snapshotCurrentExternalApp()
         let payload = CapturedPinPayload(
             baseImage: final,
             compositeImage: final,
             dpiScale: dpiScale,
             document: AnnotationDocument(),
-            screenFrame: pinFrame
+            screenFrame: pinFrame,
+            sourceApp: resolvedSourceApp
         )
         let callback = onRequestCreatePin
         stopAndCleanup()
@@ -777,6 +790,7 @@ final class LongShotController: NSObject {
         isCaptureInFlight = false
         isSavePanelOpen = false
         cachedFilter = nil
+        sourceApp = nil
 
         autoreleasepool {
             previewImageView?.image = nil

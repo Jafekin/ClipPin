@@ -128,10 +128,24 @@ public final class ClipPinStorage {
         contentType: ClipboardContentType = .text,
         sourceApp: NSRunningApplication? = nil
     ) -> ClipboardItemRecord? {
+        upsertText(
+            text,
+            contentType: contentType,
+            sourceAppInfo: SourceAppInfo(runningApplication: sourceApp)
+        )
+    }
+
+    @discardableResult
+    public func upsertText(
+        _ text: String,
+        contentType: ClipboardContentType = .text,
+        sourceAppInfo: SourceAppInfo?
+    ) -> ClipboardItemRecord? {
         guard !isIsolatedPreviewMode else { return nil }
         guard !text.isEmpty else { return nil }
-        let bundleID = sourceApp?.bundleIdentifier
-        let appName = sourceApp?.localizedName
+        let normalizedSource = (sourceAppInfo?.isEmpty == false) ? sourceAppInfo : nil
+        let bundleID = normalizedSource?.bundleID
+        let appName = normalizedSource?.name
         let utf8Data = Data(text.utf8)
         let hash = ImageCodec.sha256Hex(of: Data("\(contentType.rawValue):".utf8) + utf8Data)
         let now = Date().timeIntervalSince1970
@@ -139,20 +153,34 @@ public final class ClipPinStorage {
         return queue.sync {
             guard let db else { return nil }
             if let existing = fetchClipboardItemByHash(hash, db: db) {
-                let updateSQL = """
-                UPDATE clipboard_items
-                SET last_copied_at = ?,
-                    copy_count = copy_count + 1,
-                    source_app_bundle_id = COALESCE(?, source_app_bundle_id),
-                    source_app_name = COALESCE(?, source_app_name)
-                WHERE id = ?;
-                """
+                let updateSQL: String
+                if normalizedSource != nil {
+                    updateSQL = """
+                    UPDATE clipboard_items
+                    SET last_copied_at = ?,
+                        copy_count = copy_count + 1,
+                        source_app_bundle_id = ?,
+                        source_app_name = ?
+                    WHERE id = ?;
+                    """
+                } else {
+                    updateSQL = """
+                    UPDATE clipboard_items
+                    SET last_copied_at = ?,
+                        copy_count = copy_count + 1
+                    WHERE id = ?;
+                    """
+                }
                 var stmt: OpaquePointer?
                 if sqlite3_prepare_v2(db, updateSQL, -1, &stmt, nil) == SQLITE_OK, let stmt {
                     sqlite3_bind_double(stmt, 1, now)
-                    bindOptionalText(stmt, index: 2, value: bundleID)
-                    bindOptionalText(stmt, index: 3, value: appName)
-                    sqlite3_bind_int64(stmt, 4, existing.id)
+                    if normalizedSource != nil {
+                        bindOptionalText(stmt, index: 2, value: bundleID)
+                        bindOptionalText(stmt, index: 3, value: appName)
+                        sqlite3_bind_int64(stmt, 4, existing.id)
+                    } else {
+                        sqlite3_bind_int64(stmt, 2, existing.id)
+                    }
                     sqlite3_step(stmt)
                     sqlite3_finalize(stmt)
                 }
@@ -195,10 +223,26 @@ public final class ClipPinStorage {
         sourceApp: NSRunningApplication? = nil,
         triggerAutoOCR: Bool = true
     ) -> ClipboardItemRecord? {
+        storeImage(
+            cgImage,
+            dpiScale: dpiScale,
+            sourceAppInfo: SourceAppInfo(runningApplication: sourceApp),
+            triggerAutoOCR: triggerAutoOCR
+        )
+    }
+
+    @discardableResult
+    public func storeImage(
+        _ cgImage: CGImage,
+        dpiScale: CGFloat = 2.0,
+        sourceAppInfo: SourceAppInfo?,
+        triggerAutoOCR: Bool = true
+    ) -> ClipboardItemRecord? {
         guard !isIsolatedPreviewMode else { return nil }
         let safeScale = ImageCodec.sanitizedDPIScale(dpiScale)
-        let bundleID = sourceApp?.bundleIdentifier
-        let appName = sourceApp?.localizedName
+        let normalizedSource = (sourceAppInfo?.isEmpty == false) ? sourceAppInfo : nil
+        let bundleID = normalizedSource?.bundleID
+        let appName = normalizedSource?.name
 
         let encoded: (hash: String, pngData: Data, thumbData: Data?)? = autoreleasepool {
             guard let pngData = ImageCodec.encodePNGData(from: cgImage, dpiScale: safeScale) else {
@@ -225,24 +269,40 @@ public final class ClipPinStorage {
             }
 
             if let existing = fetchClipboardItemByHash(encoded.hash, db: db) {
-                let updateSQL = """
-                UPDATE clipboard_items
-                SET last_copied_at = ?,
-                    copy_count = copy_count + 1,
-                    image_rel_path = ?,
-                    thumb_rel_path = COALESCE(?, thumb_rel_path),
-                    source_app_bundle_id = COALESCE(?, source_app_bundle_id),
-                    source_app_name = COALESCE(?, source_app_name)
-                WHERE id = ?;
-                """
+                let updateSQL: String
+                if normalizedSource != nil {
+                    updateSQL = """
+                    UPDATE clipboard_items
+                    SET last_copied_at = ?,
+                        copy_count = copy_count + 1,
+                        image_rel_path = ?,
+                        thumb_rel_path = COALESCE(?, thumb_rel_path),
+                        source_app_bundle_id = ?,
+                        source_app_name = ?
+                    WHERE id = ?;
+                    """
+                } else {
+                    updateSQL = """
+                    UPDATE clipboard_items
+                    SET last_copied_at = ?,
+                        copy_count = copy_count + 1,
+                        image_rel_path = ?,
+                        thumb_rel_path = COALESCE(?, thumb_rel_path)
+                    WHERE id = ?;
+                    """
+                }
                 var stmt: OpaquePointer?
                 if sqlite3_prepare_v2(db, updateSQL, -1, &stmt, nil) == SQLITE_OK, let stmt {
                     sqlite3_bind_double(stmt, 1, now)
                     bindText(stmt, index: 2, value: imageRelPath)
                     bindOptionalText(stmt, index: 3, value: thumbRelPath)
-                    bindOptionalText(stmt, index: 4, value: bundleID)
-                    bindOptionalText(stmt, index: 5, value: appName)
-                    sqlite3_bind_int64(stmt, 6, existing.id)
+                    if normalizedSource != nil {
+                        bindOptionalText(stmt, index: 4, value: bundleID)
+                        bindOptionalText(stmt, index: 5, value: appName)
+                        sqlite3_bind_int64(stmt, 6, existing.id)
+                    } else {
+                        sqlite3_bind_int64(stmt, 4, existing.id)
+                    }
                     sqlite3_step(stmt)
                     sqlite3_finalize(stmt)
                 }
@@ -295,6 +355,31 @@ public final class ClipPinStorage {
         }
 
         return record
+    }
+
+    public func fetchSourceAppForContent(image cgImage: CGImage, dpiScale: CGFloat = 2.0) -> SourceAppInfo? {
+        let safeScale = ImageCodec.sanitizedDPIScale(dpiScale)
+        guard let pngData = ImageCodec.encodePNGData(from: cgImage, dpiScale: safeScale) else {
+            return nil
+        }
+        let hash = ImageCodec.sha256Hex(of: pngData)
+        return queue.sync {
+            guard let db else { return nil }
+            return fetchClipboardItemByHash(hash, db: db)?.sourceApp
+        }
+    }
+
+    public func fetchSourceAppForContent(
+        text: String,
+        contentType: ClipboardContentType = .text
+    ) -> SourceAppInfo? {
+        guard !text.isEmpty else { return nil }
+        let utf8Data = Data(text.utf8)
+        let hash = ImageCodec.sha256Hex(of: Data("\(contentType.rawValue):".utf8) + utf8Data)
+        return queue.sync {
+            guard let db else { return nil }
+            return fetchClipboardItemByHash(hash, db: db)?.sourceApp
+        }
     }
 
     public func updateOCRText(_ text: String, forItemID itemID: Int64) {
@@ -518,8 +603,9 @@ public final class ClipPinStorage {
             INSERT INTO closed_pins (
                 is_text_pin, text_content, image_rel_path, annotation_json,
                 frame_origin_x, frame_origin_y, frame_width, frame_height,
-                zoom_scale, opacity, closed_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                zoom_scale, opacity, closed_at,
+                source_app_bundle_id, source_app_name
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
@@ -536,6 +622,8 @@ public final class ClipPinStorage {
             sqlite3_bind_double(stmt, 9, record.zoomScale)
             sqlite3_bind_double(stmt, 10, record.opacity)
             sqlite3_bind_double(stmt, 11, record.closedAt.timeIntervalSince1970)
+            bindOptionalText(stmt, index: 12, value: record.sourceAppBundleID)
+            bindOptionalText(stmt, index: 13, value: record.sourceAppName)
             sqlite3_step(stmt)
             sqlite3_finalize(stmt)
 
@@ -550,7 +638,8 @@ public final class ClipPinStorage {
             let selectSQL = """
             SELECT id, is_text_pin, text_content, image_rel_path, annotation_json,
                    frame_origin_x, frame_origin_y, frame_width, frame_height,
-                   zoom_scale, opacity, closed_at
+                   zoom_scale, opacity, closed_at,
+                   source_app_bundle_id, source_app_name
             FROM closed_pins
             ORDER BY closed_at DESC, id DESC
             LIMIT 1;
@@ -602,7 +691,8 @@ public final class ClipPinStorage {
             let sql = """
             SELECT id, is_text_pin, text_content, image_rel_path, annotation_json,
                    frame_origin_x, frame_origin_y, frame_width, frame_height,
-                   zoom_scale, opacity, closed_at
+                   zoom_scale, opacity, closed_at,
+                   source_app_bundle_id, source_app_name
             FROM closed_pins
             ORDER BY closed_at DESC, id DESC
             LIMIT ?;
@@ -766,11 +856,35 @@ public final class ClipPinStorage {
             frame_height REAL NOT NULL DEFAULT 0,
             zoom_scale REAL NOT NULL DEFAULT 1.0,
             opacity REAL NOT NULL DEFAULT 1.0,
-            closed_at REAL NOT NULL
+            closed_at REAL NOT NULL,
+            source_app_bundle_id TEXT,
+            source_app_name TEXT
         );
         """, db: handle)
 
+        ensureColumnExists(table: "closed_pins", column: "source_app_bundle_id", type: "TEXT", db: handle)
+        ensureColumnExists(table: "closed_pins", column: "source_app_name", type: "TEXT", db: handle)
+
         execSQL("CREATE INDEX IF NOT EXISTS idx_closed_pins_order ON closed_pins(closed_at DESC, id DESC);", db: handle)
+    }
+
+    private func ensureColumnExists(table: String, column: String, type: String, db: OpaquePointer) {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "PRAGMA table_info(\(table));", -1, &stmt, nil) == SQLITE_OK,
+              let stmt else {
+            return
+        }
+        var exists = false
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if columnText(stmt, index: 1) == column {
+                exists = true
+                break
+            }
+        }
+        sqlite3_finalize(stmt)
+        if !exists {
+            execSQL("ALTER TABLE \(table) ADD COLUMN \(column) \(type);", db: db)
+        }
     }
 
     private func pruneExcessUnpinnedLocked(db: OpaquePointer) {
@@ -971,7 +1085,9 @@ public final class ClipPinStorage {
             frameHeight: sqlite3_column_double(stmt, 8),
             zoomScale: sqlite3_column_double(stmt, 9),
             opacity: sqlite3_column_double(stmt, 10),
-            closedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 11))
+            closedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 11)),
+            sourceAppBundleID: columnText(stmt, index: 12),
+            sourceAppName: columnText(stmt, index: 13)
         )
     }
 

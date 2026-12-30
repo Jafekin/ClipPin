@@ -8,14 +8,20 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
     public static let shared = ScreenCaptureCoordinator()
 
     public var onRequestCreatePin: ((CapturedPinPayload) -> Void)?
+    public var pinWindowSourcesProvider: () -> [PinWindowSource] = { [] }
 
     public private(set) var isCapturing: Bool = false
     public var hasActiveSession: Bool { isCapturing || longShotController.isActive }
+
+    internal var pasteboardService: PasteboardService = .shared
+    internal var frontmostAppTracker: FrontmostAppTracker = .shared
 
     private var mode: CaptureMode = .edit
     private var panels: [CaptureOverlayPanel] = []
     private var activePanel: CaptureOverlayPanel?
     private var cachedWindows: [WindowSnapshot] = []
+    private var cachedPinWindowSources: [PinWindowSource] = []
+    private var preCaptureExternalApp: SourceAppInfo?
     private var annotationController: AnnotationSessionController?
     private var ocrPopover = OCRResultPopoverController()
     private var longShotController = LongShotController()
@@ -47,6 +53,9 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
 
         mode = immediateCopy ? .immediateCopy : .edit
         isCapturing = true
+        // Snapshot external frontmost app & visible windows BEFORE activating ClipPin's overlay.
+        preCaptureExternalApp = frontmostAppTracker.snapshotCurrentExternalApp()
+        cachedPinWindowSources = pinWindowSourcesProvider()
         cachedWindows = ScreenSnapshotService.listOnScreenWindows()
 
         ScreenSnapshotService.captureAllDisplays { [weak self] snapshots in
@@ -68,6 +77,8 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
     func startCaptureForTesting(
         snapshots: [DisplayCaptureSnapshot],
         windows: [WindowSnapshot] = [],
+        pinWindowSources: [PinWindowSource] = [],
+        preCaptureApp: SourceAppInfo? = nil,
         immediateCopy: Bool = false
     ) {
         if isCapturing {
@@ -75,6 +86,8 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
         }
         mode = immediateCopy ? .immediateCopy : .edit
         isCapturing = true
+        preCaptureExternalApp = preCaptureApp
+        cachedPinWindowSources = pinWindowSources
         cachedWindows = windows
         presentOverlays(for: snapshots)
     }
@@ -520,8 +533,18 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
             x: localPt.x + panel.snapshot.frame.origin.x,
             y: localPt.y + panel.snapshot.frame.origin.y
         )
+        let resolvedSourceApp = CaptureSourceAppResolver.resolve(
+            selection: .point(appKitPoint: globalPt),
+            windows: cachedWindows.map(\.asSourceCandidate),
+            pinWindows: cachedPinWindowSources,
+            preCaptureApp: preCaptureExternalApp
+        )
 
-        PasteboardService.shared.copyTextToClipboard(text, recordInHistory: true)
+        pasteboardService.copyTextToClipboard(
+            text,
+            recordInHistory: true,
+            sourceApp: resolvedSourceApp
+        )
         teardownSession()
         ToastHUD.show(message: "已复制色值 \(text)", near: globalPt)
     }
@@ -679,7 +702,17 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
                 x: localRect.midX + panel.snapshot.frame.origin.x,
                 y: localRect.midY + panel.snapshot.frame.origin.y
             )
-            PasteboardService.shared.copyCGImageToClipboard(crop, dpiScale: scale, alsoAutoSaveIfEnabled: true)
+            let resolvedSourceApp = resolveSourceApp(
+                forLocalRect: localRect,
+                on: panel,
+                origin: panel.overlayView.selectionOrigin
+            )
+            pasteboardService.copyCGImageToClipboard(
+                crop,
+                dpiScale: scale,
+                alsoAutoSaveIfEnabled: true,
+                sourceApp: resolvedSourceApp
+            )
             teardownSession()
             ToastHUD.show(message: "已复制截图 (\(crop.width)×\(crop.height))", near: globalCenter)
             return
@@ -733,14 +766,51 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
         panel.makeKeyAndOrderFront(nil)
     }
 
-    private func currentCroppedBaseImage() -> (image: CGImage, scale: CGFloat, appKitRect: CGRect, screen: NSScreen)? {
+    private func currentCroppedBaseImage() -> (
+        image: CGImage,
+        scale: CGFloat,
+        appKitRect: CGRect,
+        screen: NSScreen,
+        sourceApp: SourceAppInfo?
+    )? {
         guard let panel = activePanel,
               let localRect = panel.overlayView.selectionLocalRect,
               let crop = CaptureImageHelper.crop(image: panel.snapshot.image, localRect: localRect, screenFrame: panel.snapshot.frame) else {
             return nil
         }
         let appKitRect = localRect.offsetBy(dx: panel.snapshot.frame.origin.x, dy: panel.snapshot.frame.origin.y)
-        return (crop, panel.snapshot.scaleFactor, appKitRect, panel.snapshot.screen)
+        let resolvedSourceApp = resolveSourceApp(
+            forLocalRect: localRect,
+            on: panel,
+            origin: panel.overlayView.selectionOrigin
+        )
+        return (crop, panel.snapshot.scaleFactor, appKitRect, panel.snapshot.screen, resolvedSourceApp)
+    }
+
+    private func resolveSourceApp(
+        forLocalRect localRect: CGRect,
+        on panel: CaptureOverlayPanel,
+        origin: CaptureSelectionOrigin?
+    ) -> SourceAppInfo? {
+        let appKitRect = localRect.offsetBy(
+            dx: panel.snapshot.frame.origin.x,
+            dy: panel.snapshot.frame.origin.y
+        )
+        let selectionKind: CaptureSelectionKind
+        switch origin {
+        case let .window(windowID, ownerPID, sourceApp):
+            selectionKind = .window(windowID: windowID, ownerPID: ownerPID, sourceApp: sourceApp)
+        case .fullScreen:
+            selectionKind = .fullScreen
+        case .region, .none:
+            selectionKind = .region(appKitRect: appKitRect)
+        }
+        return CaptureSourceAppResolver.resolve(
+            selection: selectionKind,
+            windows: cachedWindows.map(\.asSourceCandidate),
+            pinWindows: cachedPinWindowSources,
+            preCaptureApp: preCaptureExternalApp
+        )
     }
 
     private func finishCopyCurrentSelection() {
@@ -750,7 +820,12 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
         }
         let composite = annotationController?.renderCompositeCGImage() ?? info.image
         let center = CGPoint(x: info.appKitRect.midX, y: info.appKitRect.midY)
-        PasteboardService.shared.copyCGImageToClipboard(composite, dpiScale: info.scale, alsoAutoSaveIfEnabled: true)
+        pasteboardService.copyCGImageToClipboard(
+            composite,
+            dpiScale: info.scale,
+            alsoAutoSaveIfEnabled: true,
+            sourceApp: info.sourceApp
+        )
         teardownSession()
         ToastHUD.show(message: "已复制截图 (\(composite.width)×\(composite.height))", near: center)
     }
@@ -767,7 +842,8 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
             compositeImage: composite,
             dpiScale: info.scale,
             document: document,
-            screenFrame: info.appKitRect
+            screenFrame: info.appKitRect,
+            sourceApp: info.sourceApp
         )
         let callback = onRequestCreatePin
         teardownSession()
@@ -822,18 +898,22 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
         let targetRect = info.appKitRect
         let targetScreen = info.screen
         let scale = info.scale
+        let resolvedSourceApp = info.sourceApp
         let pinCallback = onRequestCreatePin
+        let pbService = pasteboardService
 
         // Tear down frozen capture overlays cleanly before starting live scrolling stitch.
         teardownSession()
 
+        longShotController.pasteboardService = pbService
         longShotController.onRequestCreatePin = pinCallback
         longShotController.start(
             screenRect: targetRect,
             initialImage: info.image,
             screen: targetScreen,
             dpiScale: scale,
-            document: document
+            document: document,
+            sourceApp: resolvedSourceApp
         )
     }
 
@@ -844,6 +924,7 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
         otherKeyDuringShift = false
         didDragDuringShift = false
         isSavePanelOpen = false
+        preCaptureExternalApp = nil
 
         autoreleasepool {
             removeEventMonitors()
@@ -863,6 +944,7 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
             panels.removeAll()
             activePanel = nil
             cachedWindows.removeAll()
+            cachedPinWindowSources.removeAll()
         }
     }
 }

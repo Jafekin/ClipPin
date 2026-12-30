@@ -141,6 +141,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Service Wiring
 
     private func wireCoreServices() {
+        FrontmostAppTracker.shared.startObserving()
+
         if !isSelfTest {
             // QQ builds its accessibility tree asynchronously. Prepare it before
             // the first hotkey, without switching unrelated apps to screen-reader mode.
@@ -166,12 +168,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             PinWindowManager.shared.pinClipboardRecord(record)
         }
 
+        ScreenCaptureCoordinator.shared.pinWindowSourcesProvider = {
+            PinWindowManager.shared.visiblePinWindowSources()
+        }
+
         ScreenCaptureCoordinator.shared.onRequestCreatePin = { payload in
             PinWindowManager.shared.pinImage(
                 baseImage: payload.baseImage,
                 dpiScale: payload.dpiScale,
                 document: payload.document,
-                initialScreenFrame: payload.screenFrame
+                initialScreenFrame: payload.screenFrame,
+                sourceApp: payload.sourceApp
             )
         }
 

@@ -778,6 +778,7 @@ final class PinTextCardView: NSVisualEffectView {
     var onDoubleClick: (() -> Void)?
     var onRequestContextMenu: ((NSEvent) -> Void)?
     var onCopyRequested: (() -> Void)?
+    var onDidWriteSelectionToGeneralPasteboard: ((Int) -> Void)?
     var onScroll: ((NSEvent) -> Bool)?
     var onMagnify: ((NSEvent) -> Bool)?
     var onSmartMagnify: ((NSEvent) -> Bool)?
@@ -897,6 +898,9 @@ final class PinTextCardView: NSVisualEffectView {
         textView.onBeginCommandDragOut = { [weak self] downEvent in
             guard let self else { return }
             self.onBeginCommandDragOut?(self, downEvent)
+        }
+        textView.onDidWriteSelectionToGeneralPasteboard = { [weak self] changeCount in
+            self?.onDidWriteSelectionToGeneralPasteboard?(changeCount)
         }
         updateFontScale(zoomScale)
 
@@ -1389,6 +1393,7 @@ private final class PinSelectableTextView: NSTextView {
     var onKeyDown: ((NSEvent) -> Bool)?
     var onEscape: (() -> Bool)?
     var onBeginCommandDragOut: ((NSEvent) -> Void)?
+    var onDidWriteSelectionToGeneralPasteboard: ((Int) -> Void)?
 
     private var pendingCommandDownEvent: NSEvent?
     private var didTriggerCommandDrag = false
@@ -1401,7 +1406,11 @@ private final class PinSelectableTextView: NSTextView {
         let raw = (string as NSString).substring(with: sel)
         let cleaned = PinCodeSyntaxHighlighter.stripSoftBreaks(raw)
         pboard.clearContents()
-        return pboard.setString(cleaned, forType: .string)
+        let wrote = pboard.setString(cleaned, forType: .string)
+        if wrote && pboard === NSPasteboard.general {
+            onDidWriteSelectionToGeneralPasteboard?(pboard.changeCount)
+        }
+        return wrote
     }
 
     override func mouseDown(with event: NSEvent) {

@@ -12,19 +12,22 @@ public struct CapturedPinPayload {
     public let dpiScale: CGFloat
     public let document: AnnotationDocument
     public let screenFrame: CGRect
+    public let sourceApp: SourceAppInfo?
 
     public init(
         baseImage: CGImage,
         compositeImage: CGImage,
         dpiScale: CGFloat,
         document: AnnotationDocument,
-        screenFrame: CGRect
+        screenFrame: CGRect,
+        sourceApp: SourceAppInfo? = nil
     ) {
         self.baseImage = baseImage
         self.compositeImage = compositeImage
         self.dpiScale = dpiScale
         self.document = document
         self.screenFrame = screenFrame
+        self.sourceApp = sourceApp
     }
 }
 
@@ -265,10 +268,44 @@ enum ResizeHandle: CaseIterable {
 struct WindowSnapshot {
     let windowID: CGWindowID
     let ownerPID: pid_t
+    let ownerBundleID: String?
     let ownerName: String
     let title: String
     let appIcon: NSImage?
     let appKitFrame: CGRect
+
+    init(
+        windowID: CGWindowID,
+        ownerPID: pid_t,
+        ownerBundleID: String? = nil,
+        ownerName: String,
+        title: String,
+        appIcon: NSImage?,
+        appKitFrame: CGRect
+    ) {
+        self.windowID = windowID
+        self.ownerPID = ownerPID
+        self.ownerBundleID = ownerBundleID
+        self.ownerName = ownerName
+        self.title = title
+        self.appIcon = appIcon
+        self.appKitFrame = appKitFrame
+    }
+
+    var sourceApp: SourceAppInfo? {
+        let info = SourceAppInfo(bundleID: ownerBundleID, name: ownerName)
+        return info.isEmpty ? nil : info
+    }
+
+    var asSourceCandidate: CaptureWindowCandidate {
+        CaptureWindowCandidate(
+            windowID: windowID,
+            ownerPID: ownerPID,
+            ownerBundleID: ownerBundleID,
+            ownerName: ownerName,
+            appKitFrame: appKitFrame
+        )
+    }
 
     var headerTitle: String {
         let cleanOwner = ownerName.trimmingCharacters(in: .whitespacesAndNewlines)

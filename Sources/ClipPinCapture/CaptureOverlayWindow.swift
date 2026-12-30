@@ -90,6 +90,7 @@ final class CaptureOverlayView: NSView {
     private(set) var hoveredWindow: WindowSnapshot?
     private(set) var hoverLocalRect: CGRect?
     private(set) var selectionLocalRect: CGRect?
+    private(set) var selectionOrigin: CaptureSelectionOrigin?
     private var dragOp: DragOperation = .none
     private var activeModifiers: NSEvent.ModifierFlags = []
     private var lastCursorLocalPoint: CGPoint = .zero
@@ -282,6 +283,7 @@ final class CaptureOverlayView: NSView {
         heldMoveKeyCode = nil
         unmountAnnotationViews()
         selectionLocalRect = nil
+        selectionOrigin = nil
         dragOp = .none
         phase = .hover
         let detected = detectWindow(atLocalPoint: lastCursorLocalPoint)
@@ -419,6 +421,7 @@ final class CaptureOverlayView: NSView {
     func applySelectionRect(_ newRect: CGRect, notifyFinished: Bool) {
         let clamped = CaptureGeometry.clampRect(newRect, to: bounds)
         selectionLocalRect = clamped
+        selectionOrigin = .region
         mountedCanvasView?.frame = clamped
         positionToolbarSmartly()
         needsDisplay = true
@@ -442,6 +445,7 @@ final class CaptureOverlayView: NSView {
         magnifierView.isHidden = true
         let fullRect = bounds
         selectionLocalRect = fullRect
+        selectionOrigin = .fullScreen
         phase = .editing
         if let canvas = mountedCanvasView {
             canvas.frame = fullRect
@@ -461,18 +465,31 @@ final class CaptureOverlayView: NSView {
     func confirmCurrentHoverSelection() -> CGRect {
         dragOp = .none
         let candidate: CGRect
+        let resolvedOrigin: CaptureSelectionOrigin
         if let hovered = hoverLocalRect, hovered.width >= 4, hovered.height >= 4 {
             candidate = hovered.integral
+            if let win = hoveredWindow {
+                resolvedOrigin = .window(windowID: win.windowID, ownerPID: win.ownerPID, sourceApp: win.sourceApp)
+            } else {
+                resolvedOrigin = .fullScreen
+            }
         } else {
             let detected = detectWindow(atLocalPoint: lastCursorLocalPoint)
             if detected.localRect.width >= 4, detected.localRect.height >= 4 {
                 candidate = detected.localRect.integral
+                if let win = detected.window {
+                    resolvedOrigin = .window(windowID: win.windowID, ownerPID: win.ownerPID, sourceApp: win.sourceApp)
+                } else {
+                    resolvedOrigin = .fullScreen
+                }
             } else {
                 candidate = bounds
+                resolvedOrigin = .fullScreen
             }
         }
         let chosen = CaptureGeometry.clampRect(candidate.intersection(bounds), to: bounds)
         selectionLocalRect = chosen
+        selectionOrigin = resolvedOrigin
         phase = .editing
         hoveredWindow = nil
         hoverLocalRect = nil
@@ -506,6 +523,7 @@ final class CaptureOverlayView: NSView {
         unmountAnnotationViews()
         windowSnapshots.removeAll()
         hoveredWindow = nil
+        selectionOrigin = nil
         magnifierView.clearImageBuffer()
         if let existing = trackingArea {
             removeTrackingArea(existing)
@@ -704,14 +722,23 @@ final class CaptureOverlayView: NSView {
             }
             dragOp = .none
             let chosen: CGRect
+            let origin: CaptureSelectionOrigin
             if dragged.width >= 4 && dragged.height >= 4 {
                 chosen = dragged.integral
+                origin = .region
             } else if let hovered = hoverLocalRect, hovered.width >= 4 && hovered.height >= 4 {
                 chosen = hovered.integral
+                if let win = hoveredWindow {
+                    origin = .window(windowID: win.windowID, ownerPID: win.ownerPID, sourceApp: win.sourceApp)
+                } else {
+                    origin = .fullScreen
+                }
             } else {
                 chosen = bounds
+                origin = .fullScreen
             }
             selectionLocalRect = chosen.intersection(bounds)
+            selectionOrigin = origin
             phase = .editing
             hoveredWindow = nil
             hoverLocalRect = nil

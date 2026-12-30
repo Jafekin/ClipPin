@@ -18,6 +18,26 @@ public final class PinWindowManager: ObservableObject {
         controllers.map(\.panel)
     }
 
+    public func visiblePinWindowSources() -> [PinWindowSource] {
+        let collect = { () -> [PinWindowSource] in
+            guard !self.arePinsHidden else { return [] }
+            return self.controllers.compactMap { controller in
+                guard controller.panel.isVisible, controller.panel.windowNumber > 0 else {
+                    return nil
+                }
+                return PinWindowSource(
+                    windowID: CGWindowID(controller.panel.windowNumber),
+                    appKitFrame: controller.panel.frame,
+                    sourceApp: controller.sourceApp
+                )
+            }
+        }
+        if Thread.isMainThread {
+            return collect()
+        }
+        return DispatchQueue.main.sync(execute: collect)
+    }
+
     private var controllers: [PinPanelController] = []
     private var cascadeIndex: Int = 0
     private var screenParametersObserver: NSObjectProtocol?
@@ -55,7 +75,8 @@ public final class PinWindowManager: ObservableObject {
         baseImage: CGImage,
         dpiScale: CGFloat,
         document: AnnotationDocument = AnnotationDocument(),
-        initialScreenFrame: CGRect? = nil
+        initialScreenFrame: CGRect? = nil,
+        sourceApp: SourceAppInfo? = nil
     ) {
         runOnMain {
             self.createImagePin(
@@ -65,12 +86,17 @@ public final class PinWindowManager: ObservableObject {
                 storedImageRelPath: nil,
                 initialScreenFrame: initialScreenFrame,
                 initialOpacity: 1.0,
-                explicitZoom: nil
+                explicitZoom: nil,
+                sourceApp: sourceApp?.excludingSelf()
             )
         }
     }
 
-    public func pinText(_ text: String, initialScreenPoint: CGPoint? = nil) {
+    public func pinText(
+        _ text: String,
+        initialScreenPoint: CGPoint? = nil,
+        sourceApp: SourceAppInfo? = nil
+    ) {
         runOnMain {
             let frame = PinUtilities.initialTextPlacement(
                 text: text,
@@ -82,12 +108,17 @@ public final class PinWindowManager: ObservableObject {
                 payload: .text(text),
                 frame: frame,
                 zoom: 1.0,
-                opacity: 1.0
+                opacity: 1.0,
+                sourceApp: sourceApp?.excludingSelf()
             )
         }
     }
 
-    public func pinText(_ text: String, initialScreenFrame: CGRect?) {
+    public func pinText(
+        _ text: String,
+        initialScreenFrame: CGRect?,
+        sourceApp: SourceAppInfo? = nil
+    ) {
         runOnMain {
             let frame: CGRect
             if let initialScreenFrame {
@@ -109,13 +140,15 @@ public final class PinWindowManager: ObservableObject {
                 payload: .text(text),
                 frame: frame,
                 zoom: 1.0,
-                opacity: 1.0
+                opacity: 1.0,
+                sourceApp: sourceApp?.excludingSelf()
             )
         }
     }
 
     public func pinClipboardRecord(_ record: ClipboardItemRecord) {
         runOnMain {
+            let resolvedSourceApp = record.sourceApp?.excludingSelf()
             if record.contentType == .image {
                 if let cgImage = ClipPinStorage.shared.loadCGImage(for: record) {
                     let scale = CGFloat(max(1.0, record.dpiScale))
@@ -126,11 +159,12 @@ public final class PinWindowManager: ObservableObject {
                         storedImageRelPath: record.imageRelPath,
                         initialScreenFrame: nil,
                         initialOpacity: 1.0,
-                        explicitZoom: nil
+                        explicitZoom: nil,
+                        sourceApp: resolvedSourceApp
                     )
                 }
             } else if let text = record.textContent, !text.isEmpty {
-                self.pinText(text)
+                self.pinText(text, sourceApp: resolvedSourceApp)
             }
         }
     }
@@ -139,6 +173,10 @@ public final class PinWindowManager: ObservableObject {
         runOnMain {
             let result = PasteboardService.shared.readCurrentPasteboardForPin()
             if let image = result.image {
+                let resolvedSourceApp = ClipPinStorage.shared.fetchSourceAppForContent(
+                    image: image,
+                    dpiScale: result.dpiScale
+                )?.excludingSelf() ?? FrontmostAppTracker.shared.snapshotCurrentExternalApp()
                 self.createImagePin(
                     baseImage: image,
                     dpiScale: result.dpiScale,
@@ -146,10 +184,15 @@ public final class PinWindowManager: ObservableObject {
                     storedImageRelPath: nil,
                     initialScreenFrame: nil,
                     initialOpacity: 1.0,
-                    explicitZoom: nil
+                    explicitZoom: nil,
+                    sourceApp: resolvedSourceApp
                 )
             } else if let text = result.text, !text.isEmpty {
-                self.pinText(text)
+                let resolvedSourceApp = ClipPinStorage.shared.fetchSourceAppForContent(
+                    text: text,
+                    contentType: .text
+                )?.excludingSelf() ?? FrontmostAppTracker.shared.snapshotCurrentExternalApp()
+                self.pinText(text, sourceApp: resolvedSourceApp)
             }
         }
     }
@@ -198,12 +241,14 @@ public final class PinWindowManager: ObservableObject {
             let opacity = PinUtilities.clamp(CGFloat(record.opacity), min: PinConstants.minOpacity, max: PinConstants.maxOpacity)
             let zoom = PinUtilities.clamp(CGFloat(record.zoomScale), min: PinConstants.minZoom, max: PinConstants.maxZoom)
 
+            let restoredSourceApp = record.sourceApp?.excludingSelf()
             if record.isTextPin {
                 self.attachController(
                     payload: .text(record.textContent ?? ""),
                     frame: frame,
                     zoom: zoom,
-                    opacity: opacity
+                    opacity: opacity,
+                    sourceApp: restoredSourceApp
                 )
                 restored = true
                 return
@@ -228,7 +273,8 @@ public final class PinWindowManager: ObservableObject {
                 ),
                 frame: frame,
                 zoom: zoom,
-                opacity: opacity
+                opacity: opacity,
+                sourceApp: restoredSourceApp
             )
             restored = true
         }
@@ -277,7 +323,8 @@ public final class PinWindowManager: ObservableObject {
         storedImageRelPath: String?,
         initialScreenFrame: CGRect?,
         initialOpacity: CGFloat,
-        explicitZoom: CGFloat?
+        explicitZoom: CGFloat?,
+        sourceApp: SourceAppInfo? = nil
     ) {
         let safeScale = max(1.0, dpiScale)
         let baseSize = CGSize(
@@ -317,7 +364,8 @@ public final class PinWindowManager: ObservableObject {
             ),
             frame: frame,
             zoom: zoom,
-            opacity: initialOpacity
+            opacity: initialOpacity,
+            sourceApp: sourceApp
         )
     }
 
@@ -325,7 +373,8 @@ public final class PinWindowManager: ObservableObject {
         payload: PinContentPayload,
         frame: CGRect,
         zoom: CGFloat,
-        opacity: CGFloat
+        opacity: CGFloat,
+        sourceApp: SourceAppInfo? = nil
     ) {
         if arePinsHidden {
             arePinsHidden = false
@@ -339,6 +388,7 @@ public final class PinWindowManager: ObservableObject {
             initialFrame: frame,
             initialZoom: zoom,
             initialOpacity: opacity,
+            sourceApp: sourceApp,
             siblingFramesProvider: { [weak self] requester in
                 self?.siblingVisibleFrames(excluding: requester) ?? []
             },

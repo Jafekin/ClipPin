@@ -15,6 +15,8 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
     let panel: PinPanel
 
     private(set) var isImagePin: Bool
+    private(set) var sourceApp: SourceAppInfo?
+    internal var pasteboardService: PasteboardService
     private var baseImage: CGImage?
     private var dpiScale: CGFloat = 2.0
     private var renderedImage: CGImage?
@@ -61,6 +63,8 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
         initialFrame: CGRect,
         initialZoom: CGFloat,
         initialOpacity: CGFloat,
+        sourceApp: SourceAppInfo? = nil,
+        pasteboardService: PasteboardService = .shared,
         siblingFramesProvider: @escaping (PinPanelController) -> [CGRect] = { _ in [] },
         onClose: @escaping (PinPanelController, Bool) -> Void,
         onStateChanged: @escaping () -> Void,
@@ -69,6 +73,8 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
         self.expandedFrame = initialFrame
         self.zoomScale = PinUtilities.clamp(initialZoom, min: PinConstants.minZoom, max: PinConstants.maxZoom)
         self.opacity = PinUtilities.clamp(initialOpacity, min: PinConstants.minOpacity, max: PinConstants.maxOpacity)
+        self.sourceApp = sourceApp?.excludingSelf()
+        self.pasteboardService = pasteboardService
         self.siblingFramesProvider = siblingFramesProvider
         self.onClose = onClose
         self.onStateChanged = onStateChanged
@@ -193,6 +199,13 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
             view.onDoubleClick = { [weak self] in self?.toggleCollapse() }
             view.onRequestContextMenu = { [weak self] event in self?.presentContextMenu(for: event) }
             view.onCopyRequested = { [weak self] in self?.copyPrimaryContent() }
+            view.onDidWriteSelectionToGeneralPasteboard = { [weak self] changeCount in
+                guard let self else { return }
+                self.pasteboardService.registerPendingSourceApp(
+                    self.sourceApp,
+                    forChangeCount: changeCount
+                )
+            }
             view.onScroll = { [weak self] event in self?.handleScroll(event) ?? false }
             view.onMagnify = { [weak self] event in self?.handleMagnify(event) ?? false }
             view.onSmartMagnify = { [weak self] event in self?.handleSmartMagnify(event) ?? false }
@@ -392,7 +405,9 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
                 frameHeight: Double(saveFrame.size.height),
                 zoomScale: Double(zoomScale),
                 opacity: Double(opacity),
-                closedAt: Date()
+                closedAt: Date(),
+                sourceAppBundleID: sourceApp?.bundleID,
+                sourceAppName: sourceApp?.name
             )
         } else {
             return ClosedPinRecord(
@@ -406,7 +421,9 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
                 frameHeight: Double(saveFrame.size.height),
                 zoomScale: Double(zoomScale),
                 opacity: Double(opacity),
-                closedAt: Date()
+                closedAt: Date(),
+                sourceAppBundleID: sourceApp?.bundleID,
+                sourceAppName: sourceApp?.name
             )
         }
     }
@@ -1224,18 +1241,23 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
 
     // MARK: - Actions
 
+    internal func copyPrimaryContentForTesting() {
+        copyPrimaryContent()
+    }
+
     private func copyPrimaryContent() {
         if isImagePin {
             guard let img = currentCompositeImage() else { return }
-            PasteboardService.shared.copyCGImageToClipboard(
+            pasteboardService.copyCGImageToClipboard(
                 img,
                 dpiScale: dpiScale,
-                alsoAutoSaveIfEnabled: false
+                alsoAutoSaveIfEnabled: false,
+                sourceApp: sourceApp
             )
             showHUD("已复制图片")
         } else {
             let textToCopy = textCardView?.selectedText ?? textContent
-            PasteboardService.shared.copyTextToClipboard(textToCopy, recordInHistory: false)
+            pasteboardService.copyTextToClipboard(textToCopy, recordInHistory: false)
             textCardView?.flashCopiedConfirmation()
             showHUD(textCardView?.selectedText != nil ? "已复制选中文字" : "已复制文字")
         }
@@ -1407,10 +1429,11 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
         refreshActionStripVisibility()
 
         if copyResult, let renderedImage {
-            PasteboardService.shared.copyCGImageToClipboard(
+            pasteboardService.copyCGImageToClipboard(
                 renderedImage,
                 dpiScale: dpiScale,
-                alsoAutoSaveIfEnabled: false
+                alsoAutoSaveIfEnabled: false,
+                sourceApp: sourceApp
             )
             if showFeedback { showHUD("已保存标注并复制") }
         } else if showFeedback {

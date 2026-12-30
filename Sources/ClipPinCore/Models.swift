@@ -27,6 +27,11 @@ public struct ClipboardItemRecord: Identifiable, Equatable, Codable, Sendable {
     public var copyCount: Int
     public var isPinned: Bool
 
+    public var sourceApp: SourceAppInfo? {
+        let info = SourceAppInfo(bundleID: sourceAppBundleID, name: sourceAppName)
+        return info.isEmpty ? nil : info
+    }
+
     public init(
         id: Int64 = 0,
         contentType: ClipboardContentType = .text,
@@ -79,6 +84,13 @@ public struct ClosedPinRecord: Identifiable, Equatable, Codable, Sendable {
     public var zoomScale: Double
     public var opacity: Double
     public var closedAt: Date
+    public var sourceAppBundleID: String?
+    public var sourceAppName: String?
+
+    public var sourceApp: SourceAppInfo? {
+        let info = SourceAppInfo(bundleID: sourceAppBundleID, name: sourceAppName)
+        return info.isEmpty ? nil : info
+    }
 
     public init(
         id: Int64 = 0,
@@ -92,7 +104,9 @@ public struct ClosedPinRecord: Identifiable, Equatable, Codable, Sendable {
         frameHeight: Double = 0,
         zoomScale: Double = 1.0,
         opacity: Double = 1.0,
-        closedAt: Date = Date()
+        closedAt: Date = Date(),
+        sourceAppBundleID: String? = nil,
+        sourceAppName: String? = nil
     ) {
         self.id = id
         self.isTextPin = isTextPin
@@ -106,6 +120,8 @@ public struct ClosedPinRecord: Identifiable, Equatable, Codable, Sendable {
         self.zoomScale = zoomScale
         self.opacity = opacity
         self.closedAt = closedAt
+        self.sourceAppBundleID = sourceAppBundleID
+        self.sourceAppName = sourceAppName
     }
 }
 
