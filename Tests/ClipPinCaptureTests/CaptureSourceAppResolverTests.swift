@@ -436,15 +436,9 @@ struct CaptureSourceAppResolverTests {
             appKitFrame: CGRect(x: 0, y: 0, width: 1200, height: 800)
         )
 
-        let coordinator = ScreenCaptureCoordinator.shared
-        let prevPB = coordinator.pasteboardService
-        let prevPinCB = coordinator.onRequestCreatePin
+        let coordinator = ScreenCaptureCoordinator()
         coordinator.pasteboardService = pbService
-        defer {
-            coordinator.cancelCapture()
-            coordinator.pasteboardService = prevPB
-            coordinator.onRequestCreatePin = prevPinCB
-        }
+        defer { coordinator.cancelCapture() }
 
         func sendMouse(_ type: NSEvent.EventType, _ point: CGPoint, in panel: CaptureOverlayPanel) throws {
             let ev = try #require(NSEvent.mouseEvent(

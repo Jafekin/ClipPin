@@ -16,7 +16,8 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
 
     private(set) var isImagePin: Bool
     private(set) var sourceApp: SourceAppInfo?
-    internal var pasteboardService: PasteboardService
+    private let makePasteboardService: () -> PasteboardService
+    private lazy var pasteboardService = makePasteboardService()
     private var baseImage: CGImage?
     private var dpiScale: CGFloat = 2.0
     private var renderedImage: CGImage?
@@ -64,7 +65,7 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
         initialZoom: CGFloat,
         initialOpacity: CGFloat,
         sourceApp: SourceAppInfo? = nil,
-        pasteboardService: PasteboardService = .shared,
+        pasteboardService: @escaping @autoclosure () -> PasteboardService = .shared,
         siblingFramesProvider: @escaping (PinPanelController) -> [CGRect] = { _ in [] },
         onClose: @escaping (PinPanelController, Bool) -> Void,
         onStateChanged: @escaping () -> Void,
@@ -87,7 +88,7 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
         self.zoomScale = PinUtilities.clamp(initialZoom * shrink, min: PinConstants.minZoom, max: PinConstants.maxZoom)
         self.opacity = PinUtilities.clamp(initialOpacity, min: PinConstants.minOpacity, max: PinConstants.maxOpacity)
         self.sourceApp = sourceApp?.excludingSelf()
-        self.pasteboardService = pasteboardService
+        makePasteboardService = pasteboardService
         self.siblingFramesProvider = siblingFramesProvider
         self.onClose = onClose
         self.onStateChanged = onStateChanged
@@ -447,12 +448,12 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
 
     private func ensureStoredImageRelPath(for cgImage: CGImage) -> String? {
         if let existing = storedImageRelPath, !existing.isEmpty {
-            let url = ClipPinStorage.shared.baseDirectoryURL.appendingPathComponent(existing)
+            let url = pasteboardService.storage.baseDirectoryURL.appendingPathComponent(existing)
             if FileManager.default.fileExists(atPath: url.path) {
                 return existing
             }
         }
-        let relPath = ClipPinStorage.shared.storeImageFileForPin(
+        let relPath = pasteboardService.storage.storeImageFileForPin(
             cgImage: cgImage,
             dpiScale: dpiScale
         )

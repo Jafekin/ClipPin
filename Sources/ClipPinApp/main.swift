@@ -1,4 +1,7 @@
 import AppKit
+import ClipPinCore
+
+ClipPinStorage.sharedDirectoryURL = ClipPinStorage.userDirectoryURL
 
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)

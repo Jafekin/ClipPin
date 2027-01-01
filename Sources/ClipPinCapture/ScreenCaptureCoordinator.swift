@@ -13,7 +13,7 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
     public private(set) var isCapturing: Bool = false
     public var hasActiveSession: Bool { isCapturing || longShotController.isActive }
 
-    internal var pasteboardService: PasteboardService = .shared
+    internal lazy var pasteboardService: PasteboardService = .shared
     internal var frontmostAppTracker: FrontmostAppTracker = .shared
 
     private var mode: CaptureMode = .edit
@@ -36,7 +36,7 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
     private var didDragDuringShift = false
     private var isSavePanelOpen = false
 
-    private override init() {
+    override init() {
         super.init()
     }
 

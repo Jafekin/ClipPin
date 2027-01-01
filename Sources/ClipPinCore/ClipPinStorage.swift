@@ -6,7 +6,30 @@ import SQLite3
 private let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
 public final class ClipPinStorage {
-    public static let shared = ClipPinStorage()
+    /// The folder of `shared`. Only the app names it, when it starts. There is no default, so that other
+    /// code, such as a test, cannot open the history of the user by mistake.
+    public static var sharedDirectoryURL: URL?
+
+    public static let shared: ClipPinStorage = {
+        guard let sharedDirectoryURL else {
+            fatalError("""
+            ClipPinStorage.shared has no folder. In a test, pass a ClipPinStorage in a temporary folder, \
+            or set sharedDirectoryURL to one in an exit test.
+            """)
+        }
+        return ClipPinStorage(baseDirectoryURL: sharedDirectoryURL)
+    }()
+
+    /// Where the app keeps the history of the user.
+    public static var userDirectoryURL: URL {
+        let appSupport = FileManager.default.urls(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask
+        ).first ?? FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support", isDirectory: true)
+        return appSupport.appendingPathComponent("ClipPin", isDirectory: true)
+    }
+
     public static let itemsDidChangeNotification = Notification.Name("ClipPin.StorageItemsDidChange")
     public static let maxClosedPins = 20
 
@@ -24,16 +47,6 @@ public final class ClipPinStorage {
     private let queue = DispatchQueue(label: "com.clippin.storage", qos: .userInitiated)
     private let thumbnailCache = NSCache<NSString, NSImage>()
     private var db: OpaquePointer?
-
-    public convenience init() {
-        let appSupport = FileManager.default.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first ?? FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support", isDirectory: true)
-        let dir = appSupport.appendingPathComponent("ClipPin", isDirectory: true)
-        self.init(baseDirectoryURL: dir, settings: .shared)
-    }
 
     public init(baseDirectoryURL: URL, settings: AppSettings = .shared) {
         self.baseDirectoryURL = baseDirectoryURL

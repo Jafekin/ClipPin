@@ -212,7 +212,7 @@ final class LongShotController: NSObject {
     private var dpiScale: CGFloat = 2.0
     private var sourceApp: SourceAppInfo?
 
-    var pasteboardService: PasteboardService = .shared
+    lazy var pasteboardService: PasteboardService = .shared
 
     private var borderPanel: NSPanel?
     private var controlPanel: NSPanel?

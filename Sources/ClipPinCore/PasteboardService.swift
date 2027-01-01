@@ -30,7 +30,7 @@ public final class PasteboardService {
     public var onItemsChanged: (() -> Void)?
 
     private let pasteboard: NSPasteboard
-    private let storage: ClipPinStorage
+    public let storage: ClipPinStorage
     private let settings: AppSettings
     private let frontmostAppProvider: () -> SourceAppInfo?
     private let currentBundleID: String?
