@@ -72,7 +72,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ClipPinPinningTests",
-            dependencies: ["ClipPinCore", "ClipPinPinning", "ClipPinAnnotation"]
+            dependencies: ["ClipPinCore", "ClipPinPinning", "ClipPinAnnotation", "ClipPinClipboard"]
         )
     ]
 )

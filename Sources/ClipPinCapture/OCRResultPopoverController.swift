@@ -110,5 +110,5 @@ final class OCRResultPopoverController: NSObject {
 }
 
 private final class OCRPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
+    override var canBecomeKey: Bool { PanelFocusReturn.allowsKey(self) }
 }

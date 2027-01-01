@@ -1,4 +1,5 @@
 import AppKit
+import ClipPinCore
 
 /// Companion floating panel hosting `AnnotationSessionController.toolbarView`
 /// during in-place secondary vector editing of an image pin.
@@ -60,7 +61,7 @@ final class PinToolbarPanel: NSPanel {
         }
     }
 
-    override var canBecomeKey: Bool { true }
+    override var canBecomeKey: Bool { PanelFocusReturn.allowsKey(self) }
     override var canBecomeMain: Bool { false }
 
     private var hasActiveTextEditor: Bool {

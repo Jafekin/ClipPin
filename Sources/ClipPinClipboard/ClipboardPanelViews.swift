@@ -49,8 +49,29 @@ final class ClipboardHairlineView: NSView {
 // MARK: - Floating Vibrancy Panel
 
 final class ClipboardFloatingPanel: NSPanel {
+    /// The window of ours, if any, that held the keyboard before this panel opened.
+    private weak var previousKeyWindow: NSWindow?
+
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    override func makeKeyAndOrderFront(_ sender: Any?) {
+        if !isVisible { previousKeyWindow = NSApp.keyWindow }
+        super.makeKeyAndOrderFront(sender)
+    }
+
+    override func orderOut(_ sender: Any?) {
+        PanelFocusReturn.returning(to: previousKeyWindow) { super.orderOut(sender) }
+        previousKeyWindow = nil
+    }
+
+    /// Call before closing to paste. ⌘V belongs to the frontmost app, unless the user opened
+    /// history while typing in one of our own windows, such as a pin's text annotation.
+    func prepareToPaste() {
+        if (previousKeyWindow?.firstResponder as? NSTextView)?.isEditable != true {
+            previousKeyWindow = nil
+        }
+    }
 }
 
 final class ClipboardVibrancyRootView: NSVisualEffectView {

@@ -87,7 +87,7 @@ final class PinPanel: NSPanel {
         invalidateShadow()
     }
 
-    override var canBecomeKey: Bool { true }
+    override var canBecomeKey: Bool { PanelFocusReturn.allowsKey(self) }
     override var canBecomeMain: Bool { false }
 
     override func cancelOperation(_ sender: Any?) {

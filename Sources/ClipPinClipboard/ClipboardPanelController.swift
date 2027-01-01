@@ -1280,6 +1280,7 @@ public final class ClipboardPanelController: NSObject {
         let targetApp = previousFrontmostApp
         let anchorScreen = panel?.screen ?? NSScreen.main
 
+        panel?.prepareToPaste()
         closePanel()
         let didAutoPaste = PasteboardService.shared.activateItemForPaste(
             record,
