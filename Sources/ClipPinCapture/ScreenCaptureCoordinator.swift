@@ -22,6 +22,7 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
     private var cachedWindows: [WindowSnapshot] = []
     private var cachedPinWindowSources: [PinWindowSource] = []
     private var preCaptureExternalApp: SourceAppInfo?
+    private var focusBeforeCapture: FocusBeforeCapture?
     private var annotationController: AnnotationSessionController?
     private var ocrPopover = OCRResultPopoverController()
     private var longShotController = LongShotController()
@@ -101,6 +102,7 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
     }
 
     private func presentOverlays(for snapshots: [DisplayCaptureSnapshot]) {
+        focusBeforeCapture = FocusBeforeCapture()
         NSApp.activate(ignoringOtherApps: true)
         panels.removeAll()
 
@@ -903,8 +905,10 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
         let pbService = pasteboardService
 
         // Tear down frozen capture overlays cleanly before starting live scrolling stitch.
-        teardownSession()
+        // ClipPin stays active until the long shot ends, to receive its Return and ESC keys.
+        teardownSession(returningFocus: false)
 
+        longShotController.onFinished = nil
         longShotController.pasteboardService = pbService
         longShotController.onRequestCreatePin = pinCallback
         longShotController.start(
@@ -915,9 +919,19 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
             document: document,
             sourceApp: resolvedSourceApp
         )
+        if longShotController.isActive {
+            longShotController.onFinished = { [weak self] in self?.returnFocus() }
+        } else {
+            returnFocus()
+        }
     }
 
-    private func teardownSession() {
+    private func returnFocus() {
+        focusBeforeCapture?.returnToApp()
+        focusBeforeCapture = nil
+    }
+
+    private func teardownSession(returningFocus: Bool = true) {
         guard isCapturing || !panels.isEmpty || annotationController != nil else { return }
         isCapturing = false
         isShiftHeld = false
@@ -938,13 +952,18 @@ public final class ScreenCaptureCoordinator: NSObject, CaptureOverlayDelegate {
                 cp.orderOut(nil)
             }
             annotationController = nil
-            for panel in panels {
-                panel.teardown()
+            PanelFocusReturn.returning(to: focusBeforeCapture?.window) {
+                for panel in panels {
+                    panel.teardown()
+                }
             }
             panels.removeAll()
             activePanel = nil
             cachedWindows.removeAll()
             cachedPinWindowSources.removeAll()
+        }
+        if returningFocus {
+            returnFocus()
         }
     }
 }

@@ -345,9 +345,11 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
     }
 
     func hideTemporarily() {
-        ocrPopover?.close()
-        toolbarPanel?.orderOut(nil)
-        panel.orderOut(nil)
+        PanelFocusReturn.returning(to: nil) {
+            ocrPopover?.close()
+            toolbarPanel?.orderOut(nil)
+            panel.orderOut(nil)
+        }
     }
 
     func revealFromHidden() {
@@ -394,12 +396,14 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
     }
 
     func close(pushToClosedStack: Bool) {
-        if isAnnotating {
-            commitAnnotationAndExit(copyResult: false, showFeedback: false)
+        PanelFocusReturn.returning(to: nil) {
+            if isAnnotating {
+                commitAnnotationAndExit(copyResult: false, showFeedback: false)
+            }
+            tearDownOCR()
+            tearDownAnnotationPanels()
+            panel.orderOut(nil)
         }
-        tearDownOCR()
-        tearDownAnnotationPanels()
-        panel.orderOut(nil)
         onClose(self, pushToClosedStack)
     }
 

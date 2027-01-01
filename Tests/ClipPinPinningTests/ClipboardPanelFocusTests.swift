@@ -134,8 +134,9 @@ private func makeHistory() -> ClipboardFloatingPanel {
     return history
 }
 
+/// Runs `body` inside the app's event loop. Call it only in an exit test.
 @MainActor
-private func whileAppRuns(_ body: @escaping @MainActor () -> Void) {
+func whileAppRuns(_ body: @escaping @MainActor () -> Void) {
     let app = NSApplication.shared
     let timer = Timer(timeInterval: 0, repeats: false) { _ in
         MainActor.assumeIsolated {

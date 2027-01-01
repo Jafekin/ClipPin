@@ -68,7 +68,7 @@ final class ClipboardFloatingPanel: NSPanel {
     /// Call before closing to paste. ⌘V belongs to the frontmost app, unless the user opened
     /// history while typing in one of our own windows, such as a pin's text annotation.
     func prepareToPaste() {
-        if (previousKeyWindow?.firstResponder as? NSTextView)?.isEditable != true {
+        if !PanelFocusReturn.isEditingText(in: previousKeyWindow) {
             previousKeyWindow = nil
         }
     }
