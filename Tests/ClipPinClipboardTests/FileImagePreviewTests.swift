@@ -103,6 +103,75 @@ struct FileImagePreviewTests {
         previews.clear()
         #expect(previews.preview(at: locked) == nil, "Nothing stays in memory once the panel is closed")
     }
+
+    @Test("While memory is short, the pictures on screen stay and are read only once")
+    func shortMemory() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let onScreen = try ["a.png", "b.png"].map { try add($0, try encodedImage(.png, width: 64, height: 48)) }
+        let previews = FileImagePreviews(fitting: NSSize(width: 144, height: 46), cache: ForgetfulCache())
+        var loaded: [String] = []
+        // The panel builds the row again, which asks for everything on screen.
+        previews.onLoad = { [unowned previews] in
+            loaded.append($0)
+            previews.load(onScreen)
+        }
+        previews.load(onScreen)
+        try await waitUntil { Set(loaded) == Set(onScreen) }
+        for file in onScreen { #expect(previews.preview(at: file)?.image != nil) }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(loaded.sorted() == onScreen)
+    }
+
+    @Test("Pictures that are no longer needed are let go")
+    func releasedPictures() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let files = try ["a.png", "b.png"].map { try add($0, try encodedImage(.png, width: 64, height: 48)) }
+        let previews = FileImagePreviews(fitting: NSSize(width: 144, height: 46), cache: ForgetfulCache())
+        for file in files {
+            weak var image: NSImage?
+            previews.load([file])
+            try await waitUntil { previews.preview(at: file) != nil }
+            autoreleasepool { image = previews.preview(at: file)?.image }
+            #expect(image != nil)
+            if file == files[0] { previews.load([files[1]]) } else { previews.clear() }
+            try await waitUntil { image == nil }
+        }
+    }
+
+    @Test("A picture that was scrolled past while it was read is not kept and starts nothing")
+    func scrolledPast() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let large = try add("large.png", try encodedImage(.png, width: 6000, height: 4000))
+        let onScreen = try add("small.png", try encodedImage(.png, width: 64, height: 48))
+        let previews = FileImagePreviews(fitting: NSSize(width: 144, height: 46), cache: ForgetfulCache())
+        var loaded: [String] = []
+        var isLargeKept = false
+        previews.onLoad = { [unowned previews] in
+            loaded.append($0)
+            if previews.preview(at: large)?.image != nil { isLargeKept = true }
+            previews.load([onScreen])
+        }
+        var lastTry = Date.distantPast
+        try await waitUntil {
+            // Reading that has not begun yet is skipped instead, so try again.
+            if !loaded.contains(large), lastTry.timeIntervalSinceNow < -0.5 {
+                previews.load([large])
+                Thread.sleep(forTimeInterval: 0.005)
+                previews.load([onScreen])
+                lastTry = Date()
+            }
+            return loaded.contains(large) && previews.preview(at: onScreen)?.image != nil
+        }
+        #expect(!isLargeKept)
+        let before = loaded
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(loaded == before)
+    }
+}
+
+/// Keeps nothing, as the system's cache does while memory is short.
+private final class ForgetfulCache: NSCache<NSString, NSImage> {
+    override func setObject(_ image: NSImage, forKey key: NSString, cost: Int) {}
 }
 
 @MainActor

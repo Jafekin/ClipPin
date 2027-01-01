@@ -16,20 +16,25 @@ final class FileImagePreviews {
 
     private let box: NSSize
     private let queue = OperationQueue()
-    private let images = NSCache<NSString, NSImage>()
+    private let images: NSCache<NSString, NSImage>
+    /// What the last call of `load` asked for. While memory is short the cache drops even new images,
+    /// and the ones on screen would be loaded over and over.
+    private var needed: Set<String> = []
+    private var neededImages: [String: NSImage] = [:]
     private var sizes: [String: NSSize] = [:]
     private var failed: Set<String> = []
     private var loading: [String: Operation] = [:]
 
-    init(fitting box: NSSize) {
+    init(fitting box: NSSize, cache: NSCache<NSString, NSImage> = NSCache()) {
         self.box = box
+        images = cache
         queue.maxConcurrentOperationCount = 2
         queue.qualityOfService = .userInitiated
         images.totalCostLimit = 24 * 1024 * 1024
     }
 
     func preview(at path: String) -> Preview? {
-        sizes[path].map { Preview(size: $0, image: images.object(forKey: path as NSString)) }
+        sizes[path].map { Preview(size: $0, image: neededImages[path] ?? images.object(forKey: path as NSString)) }
     }
 
     /// Loads the previews needed now. Those still waiting from earlier calls are dropped, so that
@@ -39,8 +44,9 @@ final class FileImagePreviews {
             operation.cancel()
             loading[path] = nil
         }
-        for path in paths
-        where loading[path] == nil && !failed.contains(path) && images.object(forKey: path as NSString) == nil {
+        needed = Set(paths)
+        neededImages = paths.reduce(into: [:]) { $0[$1] = preview(at: $1)?.image }
+        for path in paths where loading[path] == nil && !failed.contains(path) && neededImages[path] == nil {
             let operation = BlockOperation()
             operation.addExecutionBlock { [weak self, weak operation, box] in
                 let loaded = autoreleasepool { () -> (size: NSSize, image: CGImage)? in
@@ -68,6 +74,8 @@ final class FileImagePreviews {
         failed.removeAll()
         sizes.removeAll()
         images.removeAllObjects()
+        needed.removeAll()
+        neededImages.removeAll()
     }
 
     private func finish(_ path: String, size: NSSize?, image: CGImage?) {
@@ -77,9 +85,9 @@ final class FileImagePreviews {
             return
         }
         sizes[path] = size
-        images.setObject(
-            NSImage(cgImage: image, size: size), forKey: path as NSString, cost: image.bytesPerRow * image.height
-        )
+        let preview = NSImage(cgImage: image, size: size)
+        images.setObject(preview, forKey: path as NSString, cost: image.bytesPerRow * image.height)
+        if needed.contains(path) { neededImages[path] = preview }
         onLoad?(path)
     }
 }
