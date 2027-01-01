@@ -184,6 +184,7 @@ final class SettingsViewModel: ObservableObject {
     @Published var showCustomPasteboardTypeField: Bool = false
     @Published var screenRecordingGranted: Bool = false
     @Published var accessibilityGranted: Bool = false
+    @Published var fullDiskAccessGranted: Bool = false
     @Published var launchAtLoginEnabled: Bool = false
     @Published var launchAtLoginError: String?
     @Published var showClearConfirmation: Bool = false
@@ -399,6 +400,7 @@ final class SettingsViewModel: ObservableObject {
     func refreshPermissions() {
         screenRecordingGranted = CGPreflightScreenCaptureAccess()
         accessibilityGranted = AXIsProcessTrusted()
+        fullDiskAccessGranted = FullDiskAccess.isGranted
     }
 
     func openScreenRecordingSettings() {
@@ -1200,6 +1202,18 @@ private struct GeneralCaptureSettingsTab: View {
                         detail: "用于自动粘贴和定位文字光标。未授权时只复制。",
                         granted: viewModel.accessibilityGranted,
                         action: viewModel.openAccessibilitySettings
+                    )
+
+                    insetDivider
+
+                    permissionRow(
+                        icon: "externaldrive",
+                        title: "完全磁盘访问",
+                        detail: FullDiskAccess.canAllowSingleFolders
+                            ? "粘贴 QQ、微信等 App 里的文件时需要，也可只允许单个文件夹。"
+                            : "粘贴 QQ、微信等 App 里的文件时需要。",
+                        granted: viewModel.fullDiskAccessGranted,
+                        action: FullDiskAccess.openSettings
                     )
                 }
                 .modifier(InsetGroupedCardModifier())

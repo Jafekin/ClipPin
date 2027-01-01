@@ -1250,20 +1250,16 @@ public final class ClipboardPanelController: NSObject {
                 return
             }
 
-            if case .file(let summary) = semanticContent(for: record), !summary.existingURLs.isEmpty {
-                PasteboardService.shared.copyFileURLsWithoutRecording(
-                    summary.existingURLs,
-                    fallbackText: rawText
-                )
-            } else {
-                PasteboardService.shared.copyTextToClipboard(rawText, recordInHistory: false)
-            }
+            guard let handover = fileHandover(for: record) else { return }
             closePanel()
-            ClipboardFloatingToastHUD.shared.show(
-                message: "已复制文件到剪贴板",
-                anchorScreen: anchorScreen,
-                duration: 1.6
-            )
+            handover.resolve { notice in
+                PasteboardService.shared.copyFilesWithoutRecording(rawText)
+                ClipboardFloatingToastHUD.shared.show(
+                    message: notice ?? "已复制文件到剪贴板",
+                    anchorScreen: anchorScreen,
+                    duration: notice == nil ? 1.6 : 2.4
+                )
+            }
 
         case .text:
             PasteboardService.shared.copyTextToClipboard(record.textContent ?? "", recordInHistory: false)
@@ -1279,20 +1275,38 @@ public final class ClipboardPanelController: NSObject {
     private func pasteRecord(_ record: ClipboardItemRecord, plainTextOnly: Bool) {
         let targetApp = previousFrontmostApp
         let anchorScreen = panel?.screen ?? NSScreen.main
+        let isFile = record.contentType == .file && !plainTextOnly
+        guard let handover = isFile ? fileHandover(for: record) : .proceed(notice: nil) else { return }
 
         panel?.prepareToPaste()
         closePanel()
-        let didAutoPaste = PasteboardService.shared.activateItemForPaste(
-            record,
-            plainTextOnly: plainTextOnly,
-            targetApp: targetApp
-        )
-        if !didAutoPaste {
-            ClipboardFloatingToastHUD.shared.show(
-                message: "已复制，授予辅助功能权限可自动粘贴",
-                anchorScreen: anchorScreen
+        handover.resolve { notice in
+            let didAutoPaste = PasteboardService.shared.activateItemForPaste(
+                record,
+                plainTextOnly: plainTextOnly,
+                targetApp: targetApp
             )
+            if let message = notice ?? (didAutoPaste ? nil : "已复制，授予辅助功能权限可自动粘贴") {
+                ClipboardFloatingToastHUD.shared.show(message: message, anchorScreen: anchorScreen)
+            }
         }
+    }
+
+    /// Nil if the files are gone. The panel then stays open and says so.
+    private func fileHandover(for record: ClipboardItemRecord) -> FileHandover? {
+        let files = PastedFiles(text: record.textContent ?? "")
+        let handover = FileHandover(files, accessDeclined: AppSettings.shared.fileAccessDeclined)
+        guard handover == .allFilesMissing else { return handover }
+        showMissingFileToast()
+        return nil
+    }
+
+    private func showMissingFileToast() {
+        toastView?.show(
+            message: "原文件已不存在或已被移动",
+            symbolName: "exclamationmark.triangle.fill",
+            duration: 1.5
+        )
     }
 
     private func performContextualPrimaryActionOnSelection() -> Bool {
@@ -1330,11 +1344,7 @@ public final class ClipboardPanelController: NSObject {
     private func revealFilesInFinder(_ summary: ClipboardFileSummary) {
         let urls = summary.existingURLs
         guard !urls.isEmpty else {
-            toastView?.show(
-                message: "原文件已不存在或已被移动",
-                symbolName: "exclamationmark.triangle.fill",
-                duration: 1.5
-            )
+            showMissingFileToast()
             return
         }
         closePanel()

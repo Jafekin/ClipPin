@@ -45,7 +45,7 @@ enum SettingsTab: String, CaseIterable, Hashable {
         case .clipboard:
             return 622
         case .general:
-            return 524
+            return 577
         case .about:
             return 408
         }

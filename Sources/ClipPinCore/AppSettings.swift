@@ -19,6 +19,7 @@ public final class AppSettings: ObservableObject {
         static let localShortcuts = "ClipPin.localShortcuts"
         static let colorFormatIsRGB = "ClipPin.colorFormatIsRGB"
         static let colorMenuBarIcon = "ClipPin.colorMenuBarIcon"
+        static let fileAccessDeclined = "ClipPin.fileAccessDeclined"
         static func hotkey(_ action: HotkeyAction) -> String {
             "ClipPin.hotkey.\(action.rawValue)"
         }
@@ -95,6 +96,11 @@ public final class AppSettings: ObservableObject {
         didSet { userDefaults.set(colorMenuBarIcon, forKey: Keys.colorMenuBarIcon) }
     }
 
+    /// The user chose not to let ClipPin read other apps' files. Do not ask again.
+    @Published public var fileAccessDeclined: Bool {
+        didSet { userDefaults.set(fileAccessDeclined, forKey: Keys.fileAccessDeclined) }
+    }
+
     public init(userDefaults: UserDefaults = .standard) {
         self.userDefaults = userDefaults
 
@@ -113,6 +119,7 @@ public final class AppSettings: ObservableObject {
         self.colorFormatIsRGB = (userDefaults.object(forKey: Keys.colorFormatIsRGB) as? Bool) ?? false
         self.appIconStyle = AppIconStyle.preferred(in: userDefaults)
         self.colorMenuBarIcon = userDefaults.bool(forKey: Keys.colorMenuBarIcon)
+        self.fileAccessDeclined = userDefaults.bool(forKey: Keys.fileAccessDeclined)
 
         var loadedHotkeys: [HotkeyAction: KeyCombo] = [:]
         let decoder = JSONDecoder()

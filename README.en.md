@@ -94,6 +94,8 @@ Once the paper clip appears in the menu bar, copy two snippets. Press `⇧⌘C`,
 
 Screen capture requires Screen Recording permission. Open **设置 → 截图与通用 → 系统权限** and click **系统设置…**. When you switch from an ad hoc build or change signing identities, macOS may ask you to grant Screen Recording and Accessibility again and reopen ClipPin.
 
+When you paste images or files copied from apps such as QQ or WeChat, macOS may not let ClipPin read those apps' folders. ClipPin then explains how to allow it. From macOS 27.3, you can allow only the folders you need under Files & Folders. Earlier versions require Full Disk Access, which lets ClipPin read all your files. Everything else works without it.
+
 ### Automatic updates
 
 If you use 1.1.0 or earlier, install 1.2.0 or later manually once. ClipPin then checks the [latest stable GitHub release](https://github.com/Jafekin/ClipPin/releases/latest) every six hours and downloads and verifies updates automatically. Once you finish capturing, close all pins (including hidden pins) and close ClipPin windows, ClipPin restarts after about 30 seconds of computer inactivity. You can also quit normally once an update is ready. The next launch uses the new version.
