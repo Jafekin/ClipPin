@@ -7,6 +7,9 @@ import ClipPinAnnotation
 enum PinConstants {
     static let minZoom: CGFloat = 0.10
     static let maxZoom: CGFloat = 5.00
+    /// In square points. The window server cannot draw a surface of 2^28 pixels: the pin turns
+    /// invisible and lets clicks through, yet stays open. This is 240 million pixels at 2x.
+    static let maxPinArea: CGFloat = 60_000_000
     static let minOpacity: CGFloat = 0.15
     static let maxOpacity: CGFloat = 1.00
     static let minPinDimension: CGFloat = 36.0
@@ -356,6 +359,11 @@ enum PinUtilities {
     }
 
     // MARK: - Placement & Typography
+
+    /// How much a pin of this size must shrink to be drawable. 1 if it already is.
+    static func drawableScale(for size: CGSize) -> CGFloat {
+        min(1, (PinConstants.maxPinArea / max(size.width * size.height, 1)).squareRoot())
+    }
 
     static func initialImagePlacement(
         basePointSize: CGSize,

@@ -70,8 +70,21 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
         onStateChanged: @escaping () -> Void,
         onToggleAllVisibility: @escaping () -> Void
     ) {
-        self.expandedFrame = initialFrame
-        self.zoomScale = PinUtilities.clamp(initialZoom, min: PinConstants.minZoom, max: PinConstants.maxZoom)
+        // Pins saved by earlier versions can be too large to draw.
+        let shrink = PinUtilities.drawableScale(for: initialFrame.size)
+        var frame = initialFrame
+        if shrink < 1 {
+            frame.size = CGSize(
+                width: (initialFrame.width * shrink).rounded(),
+                height: (initialFrame.height * shrink).rounded()
+            )
+            frame.origin = CGPoint(
+                x: (initialFrame.midX - frame.width / 2).rounded(),
+                y: initialFrame.maxY - frame.height
+            )
+        }
+        self.expandedFrame = frame
+        self.zoomScale = PinUtilities.clamp(initialZoom * shrink, min: PinConstants.minZoom, max: PinConstants.maxZoom)
         self.opacity = PinUtilities.clamp(initialOpacity, min: PinConstants.minOpacity, max: PinConstants.maxOpacity)
         self.sourceApp = sourceApp?.excludingSelf()
         self.pasteboardService = pasteboardService
@@ -93,7 +106,7 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
         }
 
         self.panel = PinPanel(
-            contentRect: initialFrame,
+            contentRect: frame,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -719,12 +732,13 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
     ) {
         guard !isCollapsed, !isAnimatingCollapse else { return }
         if isAnnotating && hasActiveTextResponder { return }
-        let clamped = PinUtilities.clamp(newZoom, min: PinConstants.minZoom, max: PinConstants.maxZoom)
+        var clamped = PinUtilities.clamp(newZoom, min: PinConstants.minZoom, max: PinConstants.maxZoom)
         let oldFrame = panel.frame
         let newSize: CGSize
 
         if isImagePin {
             let base = basePointSize
+            clamped *= PinUtilities.drawableScale(for: CGSize(width: base.width * clamped, height: base.height * clamped))
             newSize = CGSize(
                 width: max(PinConstants.minPinDimension, (base.width * clamped).rounded()),
                 height: max(PinConstants.minPinDimension, (base.height * clamped).rounded())
