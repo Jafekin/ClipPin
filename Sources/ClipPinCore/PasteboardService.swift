@@ -295,10 +295,17 @@ public final class PasteboardService {
         return true
     }
 
-    /// Writes the files only, without their image data, so that no app pastes both.
+    /// Writes the files. A single image file also gets its picture, for apps that only take images.
     private func writeFiles(_ text: String) -> Bool {
-        let urls = PastedFiles(text: text, library: library).urlsToPaste()
-        return !urls.isEmpty && pasteboard.writeObjects(urls as [NSURL]) || pasteboard.setString(text, forType: .string)
+        let files = PastedFiles(text: text, library: library)
+        let urls = files.urlsToPaste()
+        guard !urls.isEmpty, pasteboard.writeObjects(urls as [NSURL]) else {
+            return pasteboard.setString(text, forType: .string)
+        }
+        if files.isSingleReadableFile {
+            ImageFile(url: urls[0])?.addPicture(to: pasteboard)
+        }
+        return true
     }
 
     internal static func waitForTargetReadiness(

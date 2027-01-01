@@ -1021,6 +1021,7 @@ final class ClipboardRowCellView: NSTableCellView {
         rowIndex: Int,
         searchQuery: String,
         thumbnail: NSImage?,
+        fileImageSize: NSSize? = nil,
         sourceAppIcon: NSImage,
         fileIcon: NSImage?,
         isSelected: Bool
@@ -1047,20 +1048,8 @@ final class ClipboardRowCellView: NSTableCellView {
 
         switch semantic {
         case .image:
-            leadingContainer.isHidden = true
-            textClusterStack.isHidden = true
-            imageRowContainer.isHidden = false
-
-            thumbnailImageView.image = thumbnail
-            let size = ClipboardFormatting.thumbnailDisplaySize(
-                record: record,
-                image: thumbnail,
-                maxWidth: Self.imageMaxWidth,
-                maxHeight: Self.imageMaxHeight
-            )
-            thumbWidthConstraint.constant = size.width
-            thumbHeightConstraint.constant = size.height
-
+            showThumbnail(thumbnail, of: record, imageSize: thumbnail?.size)
+            imageTitleLabel.lineBreakMode = .byTruncatingTail
             let ocrText = record.ocrText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if !ocrText.isEmpty {
                 let collapsedOCR = ClipboardFormatting.collapseWhitespace(ocrText)
@@ -1073,13 +1062,9 @@ final class ClipboardRowCellView: NSTableCellView {
             } else {
                 currentImageTitleText = "图像截图"
             }
-            if let meta = ClipboardFormatting.imageMetadataSummary(for: record) {
-                imageMetaLabel.stringValue = meta
-                imageMetaLabel.isHidden = false
-            } else {
-                imageMetaLabel.stringValue = ""
-                imageMetaLabel.isHidden = true
-            }
+            let meta = ClipboardFormatting.imageMetadataSummary(for: record)
+            imageMetaLabel.stringValue = meta ?? ""
+            imageMetaLabel.isHidden = meta == nil
 
         case .color(let color):
             imageRowContainer.isHidden = true
@@ -1142,6 +1127,18 @@ final class ClipboardRowCellView: NSTableCellView {
             currentTitleText = jwt.rawText
             currentInlineSubtitleText = jwt.compactRowSubtitle()
             inlineSubtitlePill.isHidden = false
+
+        case .file(let summary) where fileImageSize != nil:
+            showThumbnail(thumbnail, of: record, imageSize: fileImageSize)
+            // Keep the extension visible, as in other file rows.
+            imageTitleLabel.lineBreakMode = .byTruncatingMiddle
+            currentImageTitleText = ClipboardFormatting.singleLinePreview(for: record, semantic: semantic)
+            imageMetaLabel.stringValue = ClipboardFormatting.imageMetadataSummary(
+                width: Int(fileImageSize?.width ?? 0),
+                height: Int(fileImageSize?.height ?? 0),
+                byteSize: summary.primaryEntry.byteSize ?? 0
+            ) ?? ""
+            imageMetaLabel.isHidden = false
 
         case .file:
             imageRowContainer.isHidden = true
@@ -1222,6 +1219,22 @@ final class ClipboardRowCellView: NSTableCellView {
         }
 
         applySelectionStyle(isSelected)
+    }
+
+    private func showThumbnail(_ thumbnail: NSImage?, of record: ClipboardItemRecord, imageSize: NSSize?) {
+        leadingContainer.isHidden = true
+        textClusterStack.isHidden = true
+        imageRowContainer.isHidden = false
+
+        thumbnailImageView.image = thumbnail
+        let size = ClipboardFormatting.thumbnailDisplaySize(
+            record: record,
+            imageSize: imageSize,
+            maxWidth: Self.imageMaxWidth,
+            maxHeight: Self.imageMaxHeight
+        )
+        thumbWidthConstraint.constant = size.width
+        thumbHeightConstraint.constant = size.height
     }
 
     func applySelectionStyle(_ selected: Bool) {
@@ -1356,7 +1369,7 @@ final class ClipboardRowCellView: NSTableCellView {
                 pointSize: 12.5,
                 isMonospaced: false,
                 baseWeight: .medium,
-                lineBreakMode: .byTruncatingTail,
+                lineBreakMode: imageTitleLabel.lineBreakMode,
                 baseUnselectedColor: .labelColor,
                 isSelected: selected,
                 isDark: isDark

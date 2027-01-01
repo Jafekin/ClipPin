@@ -53,7 +53,8 @@ struct PastedFilesTests {
 
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
-        let service = PasteboardService(pasteboard: pasteboard, library: library.url)
+        let storage = ClipPinStorage(baseDirectoryURL: library.url.appendingPathComponent("History"))
+        let service = PasteboardService(pasteboard: pasteboard, storage: storage, library: library.url)
         #expect(service.copyFilesWithoutRecording([photo, document, gone].joined(separator: "\n")))
 
         let urls = try #require(pasteboard.readObjects(
@@ -67,7 +68,7 @@ struct PastedFilesTests {
         #expect(PastedFiles(text: urls[0].path).files[0].appFolder == nil)
         #expect(urls[1].path == document)
 
-        // An app that takes both files and images must not find the picture twice.
+        // Only a single image file also gets its picture.
         let types = Set((pasteboard.pasteboardItems ?? []).flatMap(\.types))
         #expect(types.isDisjoint(with: [.png, .tiff]))
     }

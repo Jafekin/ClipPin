@@ -94,7 +94,7 @@ Once the paper clip appears in the menu bar, copy two snippets. Press `⇧⌘C`,
 
 Screen capture requires Screen Recording permission. Open **设置 → 截图与通用 → 系统权限** and click **系统设置…**. When you switch from an ad hoc build or change signing identities, macOS may ask you to grant Screen Recording and Accessibility again and reopen ClipPin.
 
-When you paste images or files copied from apps such as QQ or WeChat, macOS may not let ClipPin read those apps' folders. ClipPin then explains how to allow it. From macOS 27.3, you can allow only the folders you need under Files & Folders. Earlier versions require Full Disk Access, which lets ClipPin read all your files. Everything else works without it.
+When you paste images or files copied from apps such as QQ or WeChat, macOS may not let ClipPin read those apps' folders. ClipPin then explains how to allow it. From macOS 27.3, you can allow only the folders you need under Files & Folders. Earlier versions require Full Disk Access, which lets ClipPin read all your files. Everything else works without it, but the history cannot show previews of these images.
 
 ### Automatic updates
 

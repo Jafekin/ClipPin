@@ -190,6 +190,8 @@ struct ClipboardFileEntry: Equatable {
     let isDirectory: Bool
     let byteSize: Int64?
     let isImageFile: Bool
+    /// Whether ClipPin may read the file while the user only looks at the history.
+    let canPreview: Bool
 
     var fileURL: URL {
         URL(fileURLWithPath: path, isDirectory: isDirectory)
@@ -215,8 +217,12 @@ struct ClipboardFileSummary: Equatable {
         !entries.isEmpty && entries.allSatisfy(\.exists)
     }
 
-    var previewImageURL: URL? {
-        entries.first(where: { $0.exists && $0.isImageFile })?.fileURL
+    /// The file to show a picture of. A single file may be an image under any name, which only its
+    /// content tells.
+    var previewImagePath: String? {
+        let entry = entries.count == 1 ? entries[0] : entries.first(where: { $0.exists && $0.isImageFile })
+        guard let entry, entry.exists, !entry.isDirectory, entry.canPreview else { return nil }
+        return entry.path
     }
 }
 
@@ -388,14 +394,14 @@ enum ClipboardContentClassifier {
         "png", "jpg", "jpeg", "webp", "heic", "heif", "gif", "tiff", "tif", "bmp", "icns"
     ]
 
-    static func classify(_ record: ClipboardItemRecord) -> ClipboardSemanticContent {
+    static func classify(_ record: ClipboardItemRecord, access: SilentFileAccess) -> ClipboardSemanticContent {
         switch record.contentType {
         case .image:
             return .image
 
         case .file:
             let raw = record.textContent ?? ""
-            if let summary = buildFileSummary(from: raw, requireExistence: false) {
+            if let summary = buildFileSummary(from: raw, requireExistence: false, access: access) {
                 return .file(summary)
             }
             return .text(flavor: .prose, charCount: raw.count, lineCount: max(1, countLines(raw)))
@@ -420,7 +426,7 @@ enum ClipboardContentClassifier {
                 return .url(urlSummary)
             }
 
-            if let fileSummary = detectTextAsFilePaths(trimmed) {
+            if let fileSummary = detectTextAsFilePaths(trimmed, access: access) {
                 return .file(fileSummary)
             }
 
@@ -471,7 +477,7 @@ enum ClipboardContentClassifier {
 
     // MARK: - File Path Detection
 
-    private static func detectTextAsFilePaths(_ trimmed: String) -> ClipboardFileSummary? {
+    private static func detectTextAsFilePaths(_ trimmed: String, access: SilentFileAccess) -> ClipboardFileSummary? {
         guard !trimmed.isEmpty, trimmed.count <= 4096 else { return nil }
         guard trimmed.hasPrefix("/") || trimmed.hasPrefix("~/") else { return nil }
         guard !trimmed.contains("://") else { return nil }
@@ -483,10 +489,14 @@ enum ClipboardContentClassifier {
         guard !lines.isEmpty, lines.count <= 32 else { return nil }
         guard lines.allSatisfy({ $0.hasPrefix("/") || $0.hasPrefix("~/") }) else { return nil }
 
-        return buildFileSummary(from: lines.joined(separator: "\n"), requireExistence: true)
+        return buildFileSummary(from: lines.joined(separator: "\n"), requireExistence: true, access: access)
     }
 
-    private static func buildFileSummary(from rawText: String, requireExistence: Bool) -> ClipboardFileSummary? {
+    private static func buildFileSummary(
+        from rawText: String,
+        requireExistence: Bool,
+        access: SilentFileAccess
+    ) -> ClipboardFileSummary? {
         let lines = rawText
             .components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespaces) }
@@ -514,10 +524,9 @@ enum ClipboardContentClassifier {
             let isDir = exists && isDirObj.boolValue
             var byteSize: Int64?
             if exists && !isDir {
-                if let attrs = try? fm.attributesOfItem(atPath: expanded),
-                   let num = attrs[.size] as? NSNumber {
-                    byteSize = num.int64Value
-                }
+                // `attributesOfItem` also reads extended attributes, which macOS protects.
+                let values = try? URL(fileURLWithPath: expanded).resourceValues(forKeys: [.fileSizeKey])
+                byteSize = values?.fileSize.map(Int64.init)
             }
 
             let displayPath = abbreviateWithTilde(expanded, home: home)
@@ -536,7 +545,8 @@ enum ClipboardContentClassifier {
                     exists: exists,
                     isDirectory: isDir,
                     byteSize: byteSize,
-                    isImageFile: isImage
+                    isImageFile: isImage,
+                    canPreview: exists && access.allows(expanded)
                 )
             )
         }

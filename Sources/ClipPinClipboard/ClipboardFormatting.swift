@@ -165,15 +165,16 @@ enum ClipboardFormatting {
     static func rowHeight(
         for record: ClipboardItemRecord,
         thumbnail: NSImage?,
+        fileImageSize: NSSize?,
         maxWidth: CGFloat,
         maxHeight: CGFloat
     ) -> CGFloat {
-        guard record.contentType == .image else {
+        guard record.contentType == .image || fileImageSize != nil else {
             return ClipboardRowCellView.textRowHeight
         }
         let thumb = thumbnailDisplaySize(
             record: record,
-            image: thumbnail,
+            imageSize: fileImageSize ?? thumbnail?.size,
             maxWidth: maxWidth,
             maxHeight: maxHeight
         )
@@ -201,7 +202,7 @@ enum ClipboardFormatting {
 
     static func thumbnailDisplaySize(
         record: ClipboardItemRecord,
-        image: NSImage?,
+        imageSize: NSSize?,
         maxWidth: CGFloat,
         maxHeight: CGFloat
     ) -> NSSize {
@@ -210,7 +211,7 @@ enum ClipboardFormatting {
         if record.imageWidth > 0 && record.imageHeight > 0 {
             pixelW = CGFloat(record.imageWidth)
             pixelH = CGFloat(record.imageHeight)
-        } else if let size = image?.size, size.width > 0 && size.height > 0 {
+        } else if let size = imageSize, size.width > 0 && size.height > 0 {
             pixelW = size.width
             pixelH = size.height
         } else {
@@ -313,10 +314,13 @@ enum ClipboardFormatting {
 
     static func fileIcon(for entry: ClipboardFileEntry, size: CGFloat = 16) -> NSImage {
         let baseIcon: NSImage
-        if entry.exists {
+        if entry.canPreview {
+            // This reads the file.
             baseIcon = NSWorkspace.shared.icon(forFile: entry.path)
         } else if entry.isDirectory {
-            baseIcon = NSWorkspace.shared.icon(for: .folder)
+            let ext = (entry.fileName as NSString).pathExtension
+            let package = UTType(filenameExtension: ext, conformingTo: .package).flatMap { $0.isDynamic ? nil : $0 }
+            baseIcon = NSWorkspace.shared.icon(for: package ?? .folder)
         } else {
             let ext = (entry.fileName as NSString).pathExtension
             if !ext.isEmpty, let utType = UTType(filenameExtension: ext) {
@@ -337,12 +341,18 @@ enum ClipboardFormatting {
 
     static func imageMetadataSummary(for record: ClipboardItemRecord) -> String? {
         guard record.contentType == .image else { return nil }
+        return imageMetadataSummary(
+            width: record.imageWidth, height: record.imageHeight, byteSize: Int64(record.byteSize)
+        )
+    }
+
+    static func imageMetadataSummary(width: Int, height: Int, byteSize: Int64) -> String? {
         var parts: [String] = []
-        if record.imageWidth > 0 && record.imageHeight > 0 {
-            parts.append("\(record.imageWidth) × \(record.imageHeight)")
+        if width > 0 && height > 0 {
+            parts.append("\(width) × \(height)")
         }
-        if record.byteSize > 0 {
-            parts.append(formatBytes(Int64(record.byteSize)))
+        if byteSize > 0 {
+            parts.append(formatBytes(byteSize))
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }

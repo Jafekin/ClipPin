@@ -36,7 +36,9 @@ public struct PastedFiles {
         files = text.split(separator: "\n").map { line in
             let path = String(line)
             let appFolder = Self.appFolder(containing: path, library: library.path)
-            return File(path: path, state: Self.state(of: path, isPrivate: appFolder != nil), appFolder: appFolder)
+            let state = Self.state(of: path, isPrivate: appFolder != nil)
+            if let appFolder, state == .readable { SilentFileAccess.didOpenFile(in: appFolder) }
+            return File(path: path, state: state, appFolder: appFolder)
         }
     }
 
@@ -49,6 +51,12 @@ public struct PastedFiles {
             guard file.appFolder != nil, file.state == .readable else { return url }
             return Self.temporaryCopy(of: url) ?? url
         }
+    }
+
+    /// Whether this is one file that ClipPin can read now without macOS asking the user.
+    var isSingleReadableFile: Bool {
+        guard files.count == 1, files[0].state == .readable else { return false }
+        return files[0].appFolder != nil || SilentFileAccess().allows(files[0].path)
     }
 
     private static func appFolder(containing path: String, library: String) -> String? {

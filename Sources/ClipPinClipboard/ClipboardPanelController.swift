@@ -84,8 +84,12 @@ public final class ClipboardPanelController: NSObject {
     private var classificationCache: [Int64: ClipboardSemanticContent] = [:]
     private var lastLoadedPreviewItemID: Int64?
     private var lastLoadedPreviewImage: NSImage?
-    private var lastLoadedFilePreviewPath: String?
-    private var lastLoadedFilePreviewImage: NSImage?
+    private let rowPreviews = FileImagePreviews(
+        fitting: NSSize(width: ClipboardRowCellView.imageMaxWidth, height: ClipboardRowCellView.imageMaxHeight)
+    )
+    private let panePreviews = FileImagePreviews(fitting: ClipboardPreviewPaneView.fileImageMaxSize)
+    private var isLoadingRowPreviews = false
+    private lazy var fileAccess = SilentFileAccess()
 
     private override init() {
         super.init()
@@ -120,26 +124,9 @@ public final class ClipboardPanelController: NSObject {
             }
         }
 
-        demoRecordsOverride = recordsOverride
-        previewExpanded = forcePreviewExpanded ?? AppSettings.shared.clipboardPreviewExpanded
-        activeFilter = .all
-        isContextMenuOpen = false
-        isDraggingSessionActive = false
-        lastKeyDownHadMarkedText = false
-
-        ensurePanelBuilt()
-        guard let panel else { return }
-
-        searchBarView?.textField.stringValue = ""
-        searchBarView?.updateClearVisibility()
-        filterBarView?.selectedCategory = .all
-        toastView?.hideImmediately()
-        tableView?.resetHoverState()
-        previewToggleButton?.isActive = previewExpanded
-        previewPane?.isHidden = !previewExpanded
-        rightPaneBottomConstraint?.isActive = previewExpanded
-
-        reloadRecords(keepingSelectionIndex: 0, adjustWindowHeight: false)
+        guard let panel = preparePanel(
+            withRecordsOverride: recordsOverride, forcePreviewExpanded: forcePreviewExpanded
+        ) else { return }
         positionPanel(panel, mouseLocation: mouseLocation, caret: caret)
         installEventMonitors()
 
@@ -165,6 +152,34 @@ public final class ClipboardPanelController: NSObject {
         }
     }
 
+    /// Builds the panel and fills its list, without showing it.
+    func preparePanel(
+        withRecordsOverride recordsOverride: [ClipboardItemRecord]?,
+        forcePreviewExpanded: Bool?
+    ) -> ClipboardFloatingPanel? {
+        demoRecordsOverride = recordsOverride
+        previewExpanded = forcePreviewExpanded ?? AppSettings.shared.clipboardPreviewExpanded
+        activeFilter = .all
+        isContextMenuOpen = false
+        isDraggingSessionActive = false
+        lastKeyDownHadMarkedText = false
+        fileAccess = SilentFileAccess()
+
+        ensurePanelBuilt()
+
+        searchBarView?.textField.stringValue = ""
+        searchBarView?.updateClearVisibility()
+        filterBarView?.selectedCategory = .all
+        toastView?.hideImmediately()
+        tableView?.resetHoverState()
+        previewToggleButton?.isActive = previewExpanded
+        previewPane?.isHidden = !previewExpanded
+        rightPaneBottomConstraint?.isActive = previewExpanded
+
+        reloadRecords(keepingSelectionIndex: 0, adjustWindowHeight: false)
+        return panel
+    }
+
     public func closePanel() {
         removeEventMonitors()
         toastView?.hideImmediately()
@@ -180,8 +195,8 @@ public final class ClipboardPanelController: NSObject {
         // Strict idle memory hygiene: release full-res preview, row thumbnails, icons, classifications, and records.
         lastLoadedPreviewItemID = nil
         lastLoadedPreviewImage = nil
-        lastLoadedFilePreviewPath = nil
-        lastLoadedFilePreviewImage = nil
+        rowPreviews.clear()
+        panePreviews.clear()
         thumbnailCache.removeAll(keepingCapacity: false)
         appIconCache.removeAll(keepingCapacity: false)
         fileIconCache.removeAll(keepingCapacity: false)
@@ -208,6 +223,9 @@ public final class ClipboardPanelController: NSObject {
 
     public func refreshIfVisible() {
         guard isVisible else { return }
+        fileAccess = SilentFileAccess()
+        rowPreviews.retryFailed()
+        panePreviews.retryFailed()
         classificationCache.removeAll(keepingCapacity: true)
         let previousSelectedID = selectedRecord?.id
         reloadRecords(keepingSelectionID: previousSelectedID, adjustWindowHeight: true)
@@ -429,6 +447,9 @@ public final class ClipboardPanelController: NSObject {
             toast.bottomAnchor.constraint(equalTo: footerBar.topAnchor, constant: -10),
         ])
 
+        rowPreviews.onLoad = { [weak self] path in self?.showRowPreview(at: path) }
+        panePreviews.onLoad = { [weak self] path in self?.showPanePreview(at: path) }
+
         panel = newPanel
         searchBarView = searchBar
         filterBarView = filterBar
@@ -462,13 +483,7 @@ public final class ClipboardPanelController: NSObject {
 
         var rowsHeight: CGFloat = 0
         for record in records {
-            let thumb = (record.contentType == .image) ? thumbnail(for: record) : nil
-            rowsHeight += ClipboardFormatting.rowHeight(
-                for: record,
-                thumbnail: thumb,
-                maxWidth: ClipboardRowCellView.imageMaxWidth,
-                maxHeight: ClipboardRowCellView.imageMaxHeight
-            ) + 2
+            rowsHeight += rowHeight(for: record) + 2
             if rowsHeight + fixedChrome >= maxHeight {
                 return maxHeight
             }
@@ -572,7 +587,7 @@ public final class ClipboardPanelController: NSObject {
         if let cached = classificationCache[record.id] {
             return cached
         }
-        let classified = ClipboardContentClassifier.classify(record)
+        let classified = ClipboardContentClassifier.classify(record, access: fileAccess)
         classificationCache[record.id] = classified
         return classified
     }
@@ -726,22 +741,73 @@ public final class ClipboardPanelController: NSObject {
         return fallback
     }
 
-    private func loadFilePreviewImage(for summary: ClipboardFileSummary) -> NSImage? {
-        guard let imgURL = summary.previewImageURL else {
-            lastLoadedFilePreviewPath = nil
-            lastLoadedFilePreviewImage = nil
-            return nil
+    // MARK: - Previews of Image Files
+
+    /// The file whose picture the row of a record shows. Only records of a single file have one.
+    private func rowPreviewPath(for record: ClipboardItemRecord) -> String? {
+        guard record.contentType == .file, case .file(let summary) = semanticContent(for: record),
+              summary.entries.count == 1, summary.previewImagePath == record.textContent else { return nil }
+        return record.textContent
+    }
+
+    private func rowPreview(for record: ClipboardItemRecord) -> FileImagePreviews.Preview? {
+        // Row heights are needed for the whole list. Do not look for files that have no preview yet.
+        guard record.contentType == .file, let path = record.textContent,
+              let preview = rowPreviews.preview(at: path), rowPreviewPath(for: record) != nil else { return nil }
+        return preview
+    }
+
+    private func rowHeight(for record: ClipboardItemRecord) -> CGFloat {
+        ClipboardFormatting.rowHeight(
+            for: record,
+            thumbnail: record.contentType == .image ? thumbnail(for: record) : nil,
+            fileImageSize: rowPreview(for: record)?.size,
+            maxWidth: ClipboardRowCellView.imageMaxWidth,
+            maxHeight: ClipboardRowCellView.imageMaxHeight
+        )
+    }
+
+    /// Loads the previews for the rows that exist now, once the table has finished creating them.
+    private func loadRowPreviews() {
+        guard !isLoadingRowPreviews else { return }
+        isLoadingRowPreviews = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.isLoadingRowPreviews = false
+            var paths: [String] = []
+            self.tableView?.enumerateAvailableRowViews { _, row in
+                guard row >= 0, row < self.records.count else { return }
+                if let path = self.rowPreviewPath(for: self.records[row]) { paths.append(path) }
+            }
+            self.rowPreviews.load(paths)
         }
-        if lastLoadedFilePreviewPath == imgURL.path, let cached = lastLoadedFilePreviewImage {
-            return cached
+    }
+
+    private func showRowPreview(at path: String) {
+        guard let tableView, let row = records.firstIndex(where: {
+            $0.contentType == .file && $0.textContent == path
+        }) else { return }
+        let firstVisibleRow = tableView.rows(in: tableView.visibleRect).location
+        let oldHeight = tableView.rect(ofRow: row).height
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0
+            tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integer: row))
         }
-        guard let cg = ImageCodec.loadCGImage(at: imgURL) else {
-            return nil
+        tableView.reloadData(forRowIndexes: IndexSet(integer: row), columnIndexes: IndexSet(integer: 0))
+        if row < firstVisibleRow {
+            // Keep the rows the user is looking at in place.
+            let growth = tableView.rect(ofRow: row).height - oldHeight
+            tableView.scroll(NSPoint(x: tableView.visibleRect.minX, y: tableView.visibleRect.minY + growth))
         }
-        let img = ImageCodec.makeNSImage(from: cg, dpiScale: 1.0)
-        lastLoadedFilePreviewPath = imgURL.path
-        lastLoadedFilePreviewImage = img
-        return img
+        if isVisible {
+            updatePanelFrame(animated: false)
+        }
+    }
+
+    private func showPanePreview(at path: String) {
+        guard let record = selectedRecord, case .file(let summary) = semanticContent(for: record),
+              summary.previewImagePath == path else { return }
+        refreshPreviewPane()
     }
 
     private func appIcon(for bundleID: String?) -> NSImage {
@@ -770,8 +836,6 @@ public final class ClipboardPanelController: NSObject {
         guard let record = selectedRecord else {
             lastLoadedPreviewItemID = nil
             lastLoadedPreviewImage = nil
-            lastLoadedFilePreviewPath = nil
-            lastLoadedFilePreviewImage = nil
             previewPane.showEmpty(
                 hasSearchQuery: hasQuery,
                 isFiltered: activeFilter != .all
@@ -791,13 +855,11 @@ public final class ClipboardPanelController: NSObject {
             fullImage = nil
         }
 
-        let filePreviewImage: NSImage?
-        if case .file(let summary) = semantic {
-            filePreviewImage = loadFilePreviewImage(for: summary)
-        } else {
-            lastLoadedFilePreviewPath = nil
-            lastLoadedFilePreviewImage = nil
-            filePreviewImage = nil
+        var filePreviewImage: NSImage?
+        if previewExpanded, case .file(let summary) = semantic, let path = summary.previewImagePath {
+            panePreviews.load([path])
+            // Until the larger one is ready, the one from the list takes its place.
+            filePreviewImage = panePreviews.preview(at: path)?.image ?? rowPreviews.preview(at: path)?.image
         }
 
         previewPane.update(
@@ -2193,14 +2255,7 @@ extension ClipboardPanelController: NSTableViewDataSource, NSTableViewDelegate {
 
     public func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         guard row >= 0 && row < records.count else { return ClipboardRowCellView.textRowHeight }
-        let record = records[row]
-        let thumb = (record.contentType == .image) ? thumbnail(for: record) : nil
-        return ClipboardFormatting.rowHeight(
-            for: record,
-            thumbnail: thumb,
-            maxWidth: ClipboardRowCellView.imageMaxWidth,
-            maxHeight: ClipboardRowCellView.imageMaxHeight
-        )
+        return rowHeight(for: records[row])
     }
 
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -2216,7 +2271,9 @@ extension ClipboardPanelController: NSTableViewDataSource, NSTableViewDelegate {
 
         let record = records[row]
         let semantic = semanticContent(for: record)
-        let thumb = (record.contentType == .image) ? thumbnail(for: record) : nil
+        let filePreview = rowPreview(for: record)
+        let thumb = (record.contentType == .image) ? thumbnail(for: record) : filePreview?.image
+        loadRowPreviews()
         let sourceIcon = appIcon(for: record.sourceAppBundleID)
         let primaryFileIcon: NSImage?
         if case .file(let summary) = semantic {
@@ -2231,6 +2288,7 @@ extension ClipboardPanelController: NSTableViewDataSource, NSTableViewDelegate {
             rowIndex: row,
             searchQuery: currentQuery,
             thumbnail: thumb,
+            fileImageSize: filePreview?.size,
             sourceAppIcon: sourceIcon,
             fileIcon: primaryFileIcon,
             isSelected: tableView.selectedRow == row

@@ -70,6 +70,8 @@ final class ClipboardPreviewPaneView: NSView {
     // 5) File preview card + file list
     private let filePreviewContainer = NSView()
     private let fileImageStageBox = NSView()
+    /// The picture of a file is never drawn larger than this.
+    static let fileImageMaxSize = NSSize(width: 480, height: 148)
     private let filePreviewImageView = ClipboardFittedImagePreviewView()
     private let fileListScrollView = NSScrollView()
     private let fileListStack = NSStackView()
@@ -628,7 +630,7 @@ final class ClipboardPreviewPaneView: NSView {
             fileImageStageBox.leadingAnchor.constraint(equalTo: filePreviewContainer.leadingAnchor),
             fileImageStageBox.trailingAnchor.constraint(equalTo: filePreviewContainer.trailingAnchor),
             fileImageStageBox.topAnchor.constraint(equalTo: filePreviewContainer.topAnchor, constant: 4),
-            fileImageStageBox.heightAnchor.constraint(equalToConstant: 148),
+            fileImageStageBox.heightAnchor.constraint(equalToConstant: Self.fileImageMaxSize.height),
 
             filePreviewImageView.leadingAnchor.constraint(equalTo: fileImageStageBox.leadingAnchor, constant: 8),
             filePreviewImageView.trailingAnchor.constraint(equalTo: fileImageStageBox.trailingAnchor, constant: -8),
@@ -1515,7 +1517,7 @@ final class ClipboardPreviewPaneView: NSView {
 /// Renders an aspect-fitted preview image with a soft elevation shadow and crisp adaptive inner/outer rim
 /// directly hugging the fitted image bounds so dark screenshots stay distinct on dark stages and white
 /// screenshots stay distinct on light stages.
-private final class ClipboardFittedImagePreviewView: NSView {
+final class ClipboardFittedImagePreviewView: NSView {
     var image: NSImage? {
         didSet { needsDisplay = true }
     }
