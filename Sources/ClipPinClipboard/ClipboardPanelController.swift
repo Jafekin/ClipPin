@@ -75,7 +75,6 @@ public final class ClipboardPanelController: NSObject {
     private var isDraggingSessionActive = false
     private var lastKeyDownHadMarkedText = false
     private var contextMenuTargetRow: Int?
-    private var tempDragFileURLs: [URL] = []
 
     // Ephemeral caches cleared completely whenever closePanel() runs.
     private var thumbnailCache: [Int64: NSImage] = [:]
@@ -207,18 +206,8 @@ public final class ClipboardPanelController: NSObject {
         demoRecordsOverride = nil
         tableView?.resetHoverState()
         tableView?.reloadData()
-        cleanupTempDragFiles()
 
         ClipPinStorage.shared.purgeThumbnailMemoryCache()
-    }
-
-    private func cleanupTempDragFiles() {
-        guard !tempDragFileURLs.isEmpty else { return }
-        let fm = FileManager.default
-        for url in tempDragFileURLs {
-            try? fm.removeItem(at: url)
-        }
-        tempDragFileURLs.removeAll(keepingCapacity: false)
     }
 
     public func refreshIfVisible() {
@@ -2331,29 +2320,20 @@ extension ClipboardPanelController: NSTableViewDataSource, NSTableViewDelegate {
             var wroteAny = false
 
             if let existingURL = resolvedImageFileURL(for: record.imageRelPath),
-               FileManager.default.fileExists(atPath: existingURL.path) {
-                Self.writeFileURL(existingURL, to: item)
-                if let pngData = try? Data(contentsOf: existingURL) {
-                    item.setData(pngData, forType: .png)
-                }
+               let pngData = try? Data(contentsOf: existingURL) {
+                writePNG(pngData, of: record, to: item)
                 wroteAny = true
             } else if let cgImage = ClipPinStorage.shared.loadCGImage(for: record),
                       let pngData = ImageCodec.encodePNGData(
                         from: cgImage,
                         dpiScale: CGFloat(max(1.0, record.dpiScale))
                       ) {
-                if let tempURL = writeTempDragPNG(pngData, recordID: record.id) {
-                    Self.writeFileURL(tempURL, to: item)
-                }
-                item.setData(pngData, forType: .png)
+                writePNG(pngData, of: record, to: item)
                 wroteAny = true
             } else if let thumb = thumbnail(for: record), let tiff = thumb.tiffRepresentation {
                 if let rep = NSBitmapImageRep(data: tiff),
                    let pngData = rep.representation(using: .png, properties: [:]) {
-                    if let tempURL = writeTempDragPNG(pngData, recordID: record.id) {
-                        Self.writeFileURL(tempURL, to: item)
-                    }
-                    item.setData(pngData, forType: .png)
+                    writePNG(pngData, of: record, to: item)
                 }
                 item.setData(tiff, forType: .tiff)
                 wroteAny = true
@@ -2409,27 +2389,12 @@ extension ClipboardPanelController: NSTableViewDataSource, NSTableViewDelegate {
         }
     }
 
-    private static func writeFileURL(_ url: URL, to item: NSPasteboardItem) {
-        if let plist = (url as NSURL).pasteboardPropertyList(forType: .fileURL) {
-            item.setPropertyList(plist, forType: .fileURL)
-        } else {
-            item.setData(url.dataRepresentation, forType: .fileURL)
+    /// Offers the picture of a record as a file and as PNG. It is one item, so that an app takes either.
+    private func writePNG(_ png: Data, of record: ClipboardItemRecord, to item: NSPasteboardItem) {
+        // Not the stored file: an app that opens it could change the history.
+        if let file = PastedFiles.temporaryFile(named: "ClipPin_\(record.id).png", write: { try png.write(to: $0) }) {
+            item.setFileURL(file)
         }
-    }
-
-    private func writeTempDragPNG(_ pngData: Data, recordID: Int64) -> URL? {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ClipPinDrag-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let fileURL = dir.appendingPathComponent("ClipPin_\(recordID).png")
-        do {
-            try pngData.write(to: fileURL, options: .atomic)
-            if !tempDragFileURLs.contains(fileURL) {
-                tempDragFileURLs.append(fileURL)
-            }
-            return fileURL
-        } catch {
-            return nil
-        }
+        item.setData(png, forType: .png)
     }
 }

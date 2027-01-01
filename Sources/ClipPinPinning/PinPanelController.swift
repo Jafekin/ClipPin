@@ -574,20 +574,22 @@ final class PinPanelController: NSObject, NSPopoverDelegate, NSDraggingSource {
         .copy
     }
 
+    /// The picture as a file and as PNG. It is one item, so that an app takes either.
+    func dragOutItem(for cgImage: CGImage) -> NSPasteboardItem? {
+        guard let exported = PinUtilities.writeDragOutTempPNG(cgImage: cgImage, dpiScale: dpiScale) else {
+            return nil
+        }
+        let item = NSPasteboardItem()
+        item.setFileURL(exported.fileURL)
+        item.setData(exported.pngData, forType: .png)
+        return item
+    }
+
     private func beginCommandDragOut(from sourceView: NSView, event: NSEvent) {
         if isImagePin {
-            guard let cgImage = currentCompositeImage(),
-                  let exported = PinUtilities.writeDragOutTempPNG(cgImage: cgImage, dpiScale: dpiScale) else {
+            guard let cgImage = currentCompositeImage(), let pasteboardItem = dragOutItem(for: cgImage) else {
                 return
             }
-
-            let pasteboardItem = NSPasteboardItem()
-            if let urlPlist = (exported.fileURL as NSURL).pasteboardPropertyList(forType: .fileURL) {
-                pasteboardItem.setPropertyList(urlPlist, forType: .fileURL)
-            } else {
-                pasteboardItem.setData(exported.fileURL.dataRepresentation, forType: .fileURL)
-            }
-            pasteboardItem.setData(exported.pngData, forType: .png)
 
             let draggingItem = NSDraggingItem(pasteboardWriter: pasteboardItem)
             let previewImage = PinUtilities.makeDragPreviewImage(

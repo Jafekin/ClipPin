@@ -87,6 +87,11 @@ public struct PastedFiles {
     }
 
     private static func temporaryCopy(of url: URL) -> URL? {
+        temporaryFile(named: url.lastPathComponent) { try FileManager.default.copyItem(at: url, to: $0) }
+    }
+
+    /// Writes a file that another app may open, and keeps it for a day at least.
+    public static func temporaryFile(named name: String, write: (URL) throws -> Void) -> URL? {
         let fileManager = FileManager.default
         let root = fileManager.temporaryDirectory.appendingPathComponent("ClipPin-Pasted", isDirectory: true)
         // Keep recent copies: an app may read a pasted file later, such as when a message is sent.
@@ -100,11 +105,11 @@ public struct PastedFiles {
         }
 
         let folder = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let copy = folder.appendingPathComponent(url.lastPathComponent)
+        let file = folder.appendingPathComponent(name)
         do {
             try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
-            try fileManager.copyItem(at: url, to: copy)
-            return copy
+            try write(file)
+            return file
         } catch {
             try? fileManager.removeItem(at: folder)
             return nil
