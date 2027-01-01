@@ -28,6 +28,29 @@ struct ClipboardPanelFocusTests {
         }
     }
 
+    /// A pin can be on screen without anyone seeing it or being able to click it, for example when
+    /// it is too large for the window server to draw.
+    @Test("Closing clipboard history does not give the keyboard to an invisible, click-through pin")
+    func invisiblePinStaysUnfocused() async {
+        await #expect(processExitsWith: .success) {
+            await whileAppRuns {
+                let pin = makePin()
+                pin.ignoresMouseEvents = true
+                pin.orderFrontRegardless()
+                let center = NSPoint(x: pin.frame.midX, y: pin.frame.midY)
+                #expect(pin.isVisible)
+                #expect(pin.alphaValue == 0)
+                #expect(NSWindow.windowNumber(at: center, belowWindowWithWindowNumber: 0) != pin.windowNumber)
+
+                let history = makeHistory()
+                history.makeKeyAndOrderFront(nil)
+                #expect(history.isKeyWindow)
+                history.orderOut(nil)
+                #expect(NSApp.keyWindow == nil)
+            }
+        }
+    }
+
     @Test("Closing clipboard history does not give the keyboard to a visible annotation toolbar")
     func visibleToolbarStaysUnfocused() async {
         await #expect(processExitsWith: .success) {
