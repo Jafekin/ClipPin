@@ -44,8 +44,8 @@ HOME="$work" CFFIXED_USER_HOME="$work" .build/debug/ClipPin --snapshot-suite "$w
 
 ### 更新签名
 
-- 发布工作流从 Actions Secrets 的 `CLIPPIN_CERTIFICATE_BASE64` 和 `CLIPPIN_CERTIFICATE_PASSWORD` 将加密的 PKCS#12 身份导入临时钥匙串。构建脚本按证书指纹签名并核对应用身份。正式发布缺少证书时会失败。保持证书与应用标识一致有助于 macOS 识别后续版本，系统仍可要求重新授权。
-- [生成更新清单](../scripts/make_appcast.sh)使用 Sparkle 和独立的 `CLIPPIN_SPARKLE_KEY`，为更新包和清单签名并复验。客户端从 GitHub 最新正式版获取清单，按版本标签下载对应 ZIP，解压前验签。保管好两套私钥，发布时沿用原密钥。更换更新公钥前需规划兼容旧客户端的迁移。
+- 发布工作流从 Actions Secrets 的 `CLIPPIN_CERTIFICATE_BASE64` 和 `CLIPPIN_CERTIFICATE_PASSWORD` 将加密的 PKCS#12 身份导入临时钥匙串，并在构建前确认其中有发布证书且能用来签名。构建脚本按证书指纹签名并核对应用身份。正式发布缺少证书时会失败。保持证书与应用标识一致有助于 macOS 识别后续版本，系统仍可要求重新授权。
+- [生成更新清单](../scripts/make_appcast.sh)使用 Sparkle 和独立的 `CLIPPIN_SPARKLE_KEY`，为更新包和清单签名并复验，再用应用内置的更新公钥核对。公钥与私钥不匹配时会失败。客户端从 GitHub 最新正式版获取清单，按版本标签下载对应 ZIP，解压前验签。保管好两套私钥，发布时沿用原密钥。更换更新公钥前需规划兼容旧客户端的迁移。
 - 本机发布演练先运行 `swift test`，再运行 `CLIPPIN_REQUIRE_RELEASE_SIGNING=1 bash scripts/build_app.sh --archive` 和 `bash scripts/make_appcast.sh`。后者默认从钥匙串的 `com.jafekin.ClipPin` 账户读取 Sparkle 私钥。分支项目应先替换证书指纹、更新公钥、清单和下载地址。
 
 本地运行 `bash scripts/build_app.sh --archive` 可以在 `dist/` 里生成同格式的发布包，不会安装应用。验证下载时，将 ZIP 和同名的 `.sha256` 文件放在同一目录，在该目录运行以下命令。

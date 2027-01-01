@@ -29,6 +29,11 @@ run_tool() {
         "$TOOLS/$tool" --account com.jafekin.ClipPin "$@"
     fi
 }
+# Installed copies check updates with the public key built into the app. Stop if this key does not
+# match it. sign_update --verify would not notice, because it checks with the same private key.
+public_key="$(plutil -extract SUPublicEDKey raw "$ROOT/dist/ClipPin.app/Contents/Info.plist")"
+swift "$ROOT/scripts/verify_update_signature.swift" \
+    "$public_key" "$(run_tool sign_update -p "$ROOT/dist/$ZIP")" "$ROOT/dist/$ZIP"
 run_tool generate_appcast --download-url-prefix "$RELEASE" --maximum-deltas 0 --embed-release-notes "$WORK"
 feed="$WORK/appcast.xml"
 run_tool sign_update --verify "$feed"
