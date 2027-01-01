@@ -10,7 +10,6 @@ import UniformTypeIdentifiers
 @Suite(.serialized)
 struct FileImagePreviewTests {
     private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ClipPinTests-\(UUID())")
-    private let textRowHeight = ClipboardRowCellView.textRowHeight
 
     init() throws {
         _ = NSApplication.shared
@@ -40,32 +39,10 @@ struct FileImagePreviewTests {
     }
 
     @Test("Files without a picture keep their row, and nothing is asked")
-    func otherFiles() async throws {
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let pipe = folder.appendingPathComponent("pipe.png").path
-        try #require(mkfifo(pipe, 0o600) == 0)
-        let locked = try add("locked.png", try encodedImage(.png, width: 64, height: 48))
-        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: locked)
-        let image = try add("image.png", try encodedImage(.png, width: 64, height: 48))
-        let files = [
-            folder.appendingPathComponent("gone.png").path,
-            locked,
-            try add("text.png", Data("Only the name says picture".utf8)),
-            try add("damaged.png", try encodedImage(.png, width: 64, height: 48).prefix(40)),
-            pipe,
-            folder.path,
-            "\(image)\n\(locked)",
-            image
-        ]
-        let list = try HistoryList(files: files)
-        // Requests are served in order, so the others are done when the last one is.
-        try await list.waitUntil { list.picture(inRow: files.count - 1) != nil }
-        for row in 0..<(files.count - 1) {
-            #expect(list.picture(inRow: row) == nil, "\(files[row])")
-            #expect(list.height(ofRow: row) == textRowHeight, "\(files[row])")
+    func otherFiles() async {
+        await #expect(processExitsWith: .success) {
+            try await checkOtherFiles()
         }
-        #expect(NSApp.modalWindow == nil)
-        #expect(NSApp.windows.filter(\.isVisible).isEmpty)
     }
 
     @Test("A file that macOS blocks keeps its row, and nothing is asked")
@@ -129,8 +106,45 @@ struct FileImagePreviewTests {
 }
 
 @MainActor
+private func checkOtherFiles() async throws {
+    _ = NSApplication.shared
+    stopWhenDialogOpens()
+    try await withRealTemporaryFolder { folder in
+        func add(_ name: String, _ data: Data) throws -> String {
+            let file = folder.appendingPathComponent(name)
+            try data.write(to: file)
+            return file.path
+        }
+        let pipe = folder.appendingPathComponent("pipe.png").path
+        try #require(mkfifo(pipe, 0o600) == 0)
+        let locked = try add("locked.png", try encodedImage(.png, width: 64, height: 48))
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: locked)
+        let image = try add("image.png", try encodedImage(.png, width: 64, height: 48))
+        let files = [
+            folder.appendingPathComponent("gone.png").path,
+            locked,
+            try add("text.png", Data("Only the name says picture".utf8)),
+            try add("damaged.png", try encodedImage(.png, width: 64, height: 48).prefix(40)),
+            pipe,
+            folder.path,
+            "\(image)\n\(locked)",
+            image
+        ]
+        let list = try HistoryList(files: files)
+        // Requests are served in order, so the others are done when the last one is.
+        try await list.waitUntil { list.picture(inRow: files.count - 1) != nil }
+        for row in 0..<(files.count - 1) {
+            #expect(list.picture(inRow: row) == nil, "\(files[row])")
+            #expect(list.height(ofRow: row) == ClipboardRowCellView.textRowHeight, "\(files[row])")
+        }
+        try await checkNothingIsShown()
+    }
+}
+
+@MainActor
 private func checkBlockedFile() async throws {
     _ = NSApplication.shared
+    stopWhenDialogOpens()
     try await withRealTemporaryFolder { folder in
         let blocked = folder.appendingPathComponent("blocked.png")
         let image = folder.appendingPathComponent("image.png")
@@ -144,8 +158,7 @@ private func checkBlockedFile() async throws {
         #expect(list.picture(inRow: 0) == nil)
         #expect(list.height(ofRow: 0) == ClipboardRowCellView.textRowHeight)
         #expect(list.texts(inRow: 0).contains("blocked.png"))
-        #expect(NSApp.modalWindow == nil)
-        #expect(NSApp.windows.filter(\.isVisible).isEmpty)
+        try await checkNothingIsShown()
     }
 }
 
@@ -170,6 +183,26 @@ private func checkProtectedFile() async throws {
         #expect(summary.previewImagePath == nil)
         #expect(ClipboardFormatting.fileIcon(for: summary.primaryEntry).size.width == 16)
     }
+}
+
+/// Ends the process when a dialog opens, which would otherwise wait for an answer forever.
+@MainActor
+private func stopWhenDialogOpens() {
+    let timer = Timer(timeInterval: 0.01, repeats: true) { _ in
+        MainActor.assumeIsolated {
+            if NSApp.modalWindow != nil { fatalError("Looking at the history opened a dialog") }
+        }
+    }
+    // The common modes include the one a dialog runs in.
+    RunLoop.main.add(timer, forMode: .common)
+}
+
+/// Call it only in an exit test: in the process they share, other tests show windows of their own.
+@MainActor
+private func checkNothingIsShown() async throws {
+    // A preview that fails could open something a moment later.
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(NSApp.windows.filter(\.isVisible).isEmpty)
 }
 
 /// The sandbox only understands the real path, without the /var link.
@@ -250,7 +283,8 @@ private struct HistoryList {
 
 @MainActor
 private func waitUntil(_ condition: () -> Bool) async throws {
-    let deadline = Date(timeIntervalSinceNow: 20)
+    // Only stops a test that never ends. Other suites can keep the main thread busy for seconds.
+    let deadline = Date(timeIntervalSinceNow: 60)
     while !condition() {
         try #require(Date() < deadline, "Timed out")
         try await Task.sleep(for: .milliseconds(5))

@@ -610,7 +610,7 @@ final class ClipPinCoreTests {
             var polls = 0
             PasteboardService.waitForTargetReadiness(
                 pollInterval: 0.010,
-                maxWait: 10.0,
+                maxWait: 60.0,
                 settleDelay: 0.010,
                 isTerminated: { false },
                 isReady: {

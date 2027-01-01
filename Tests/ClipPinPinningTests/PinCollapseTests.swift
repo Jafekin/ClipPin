@@ -53,8 +53,9 @@ struct PinCollapseTests {
 
             for collapsed in [true, false, true, false] {
                 pin.toggleCollapse(animated: animated)
-                // Yield to the main actor for the NSAnimationContext completion.
-                let deadline = ContinuousClock.now + .seconds(2)
+                // Yield to the main actor for the NSAnimationContext completion. On a slow machine, other
+                // suites can keep it busy for seconds, so the deadline only stops a test that never ends.
+                let deadline = ContinuousClock.now + .seconds(60)
                 while pin.isAnimatingCollapse && ContinuousClock.now < deadline {
                     try await Task.sleep(for: .milliseconds(10))
                 }
